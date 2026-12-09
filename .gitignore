@@ -42,6 +42,8 @@ docs/superpowers/
 !.claude/commands/
 .claude/commands/*
 !.claude/commands/review-rule-proposal.md
+!.claude/commands/propose-rule.md
+!.claude/commands/issue-proposal.md
 !.claude/settings.json
 !.claude/hooks/
 .claude/hooks/*
