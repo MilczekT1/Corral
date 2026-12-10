@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -18,6 +19,8 @@ class CheckIT {
     private static final String RULES = "architecture-rules/src/main/java/com/acme/architecture/ArchitectureRules.java";
     private static final String PRICE_CALCULATOR = "core/src/main/java/com/acme/core/PriceCalculator.java";
     private static final String RULES_IMPORT = "import com.tngtech.archunit.junit.ArchTests;\n";
+    // Split so this source file never carries the marker line that check's line 11 looks for.
+    private static final String MARKER_LINE = "// corral-setup:" + "temporary. Setup deletes this file; delete it if you find it.";
 
     @BeforeAll
     static void corralIsFreshlyInstalled() {
@@ -85,6 +88,81 @@ class CheckIT {
                     </plugins>
                   </build>
                 </project>""".formatted(configuration)));
+    }
+
+    private static void ignoreTheSharedLoggingRules(Path repo) {
+        FixtureRepo.edit(repo.resolve(RULES), source -> source
+                .replace(RULES_IMPORT, "import com.tngtech.archunit.junit.ArchIgnore;\n" + RULES_IMPORT)
+                .replace("    @ArchTest\n    public static final ArchTests logging",
+                        "    @ArchIgnore\n    @ArchTest\n    public static final ArchTests logging"));
+        assertThat(FixtureRepo.read(repo.resolve(RULES))).contains("@ArchIgnore\n");
+    }
+
+    /** Turns gradle-kts-per-module into the shared wiring that configure writes, selection Testing and Logging. */
+    private static void shareTheRules(Path repo) {
+        FixtureRepo.edit(repo.resolve("settings.gradle.kts"),
+                settings -> settings.replace("include(\"core\", \"app\")", "include(\"architecture-rules\", \"core\", \"app\")"));
+        FixtureRepo.write(repo.resolve("architecture-rules/build.gradle.kts"), """
+                plugins {
+                    `java-library`
+                }
+
+                repositories {
+                    mavenLocal()
+                    mavenCentral()
+                }
+
+                dependencies {
+                    api("io.github.milczekt1:corral-rules:%s")
+                }
+
+                tasks.withType<JavaCompile>().configureEach {
+                    options.release.set(17)
+                }
+                """.formatted(VERSION));
+        FixtureRepo.write(repo.resolve(RULES), """
+                package com.acme.architecture;
+
+                import com.tngtech.archunit.junit.ArchTest;
+                import com.tngtech.archunit.junit.ArchTests;
+                import io.github.milczekt1.corral.groups.LoggingRulesGroup;
+                import io.github.milczekt1.corral.groups.TestingRulesGroup;
+
+                public final class ArchitectureRules {
+
+                    @ArchTest
+                    public static final ArchTests testing = ArchTests.in(TestingRulesGroup.class);
+
+                    @ArchTest
+                    public static final ArchTests logging = ArchTests.in(LoggingRulesGroup.class);
+
+                    private ArchitectureRules() {
+                    }
+                }
+                """);
+        for (String module : List.of("core", "app")) {
+            Path build = repo.resolve(module).resolve("build.gradle.kts");
+            FixtureRepo.edit(build, text -> text.replace("testImplementation(\"io.github.milczekt1:corral-rules:" + VERSION
+                    + "\")", "testImplementation(project(\":architecture-rules\"))"));
+            assertThat(FixtureRepo.read(build)).contains("project(\":architecture-rules\")").doesNotContain("corral-rules");
+            FixtureRepo.write(repo.resolve(module).resolve("src/test/java/com/acme/" + module
+                    + "/architecture/ArchitectureTest.java"), """
+                    package com.acme.%s.architecture;
+
+                    import com.acme.architecture.ArchitectureRules;
+                    import com.tngtech.archunit.junit.AnalyzeClasses;
+                    import com.tngtech.archunit.junit.ArchTest;
+                    import com.tngtech.archunit.junit.ArchTests;
+                    import io.github.milczekt1.corral.scope.CurrentModuleLocations;
+
+                    @AnalyzeClasses(locations = CurrentModuleLocations.class)
+                    class ArchitectureTest {
+
+                        @ArchTest
+                        static final ArchTests rules = ArchTests.in(ArchitectureRules.class);
+                    }
+                    """.formatted(module));
+        }
     }
 
     private static void wire(Path repo, String className, String field) {
@@ -159,11 +237,7 @@ class CheckIT {
     @Test
     void skippedRulesFailLine5() {
         Path repo = seeded("maven-shared");
-        FixtureRepo.edit(repo.resolve(RULES), source -> source
-                .replace(RULES_IMPORT, "import com.tngtech.archunit.junit.ArchIgnore;\n" + RULES_IMPORT)
-                .replace("    @ArchTest\n    public static final ArchTests logging",
-                        "    @ArchIgnore\n    @ArchTest\n    public static final ArchTests logging"));
-        assertThat(FixtureRepo.read(repo.resolve(RULES))).contains("@ArchIgnore\n");
+        ignoreTheSharedLoggingRules(repo);
 
         Result result = check(repo);
 
@@ -237,5 +311,77 @@ class CheckIT {
         assertThat(result.output()).contains("[3] UNVERIFIED").contains("[6] UNVERIFIED").contains("[4] PASS");
         assertThat(detailsOf(result, "[3]")).contains("upgrade first");
         assertThat(detailsOf(result, "[6]")).contains("upgrade first");
+    }
+
+    @Test
+    void leftoverCanaryLeavesTheBuildLinesUnverified() {
+        Path repo = seeded("maven-shared");
+        Path leftover = repo.resolve("core/src/main/java/corralsetup/canary/CorralSetupCanaryLoggingRulesGroup.java");
+        FixtureRepo.write(leftover, MARKER_LINE + "\npackage corralsetup.canary;\n\n"
+                + "public final class CorralSetupCanaryLoggingRulesGroup {\n"
+                + "    void run() {\n        System.out.println(\"x\");\n    }\n}\n");
+
+        Result result = SetupProgram.runProcess(repo, Map.of(), "check", repo.toString());
+        Result onlyLine4 = SetupProgram.runProcess(repo, Map.of(), "check", repo.toString(), "--only", "4");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[11] FAIL");
+        for (String line : List.of("[4] UNVERIFIED", "[5] UNVERIFIED", "[6] UNVERIFIED")) {
+            assertThat(result.lines()).as(result.output())
+                    .anyMatch(text -> text.startsWith(line) && text.contains("run clean"));
+        }
+        assertThat(result.lines()).as(result.output()).anyMatch(text -> text.startsWith("result: "));
+        assertThat(onlyLine4.output()).as(onlyLine4.output()).contains("[4] UNVERIFIED");
+        assertThat(FixtureRepo.markedFiles(repo)).containsExactly(leftover);
+    }
+
+    @Test
+    void brokenBuildLeavesLine5Unverified() {
+        Path repo = seeded("maven-shared");
+        FixtureRepo.edit(repo.resolve(PRICE_CALCULATOR), source -> source.replace(
+                "    public BigDecimal withTax(BigDecimal net) {\n",
+                "    public BigDecimal withTax(BigDecimal net) {\n        notDefinedAnywhere();\n"));
+        assertThat(FixtureRepo.read(repo.resolve(PRICE_CALCULATOR))).contains("notDefinedAnywhere();");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[4] FAIL").contains("[5] UNVERIFIED");
+        assertThat(detailsOf(result, "[5]")).contains("core").contains("see line 4");
+    }
+
+    @Test
+    void gradleSharedWiringPassesEveryLine() {
+        Path repo = seeded("gradle-kts-per-module", CheckIT::shareTheRules);
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).as(result.output()).contains(EVERY_LINE_PASSED);
+        assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
+    }
+
+    @Test
+    void gradleSharedWiringMissingStoreEntryFailsLine4() {
+        Path repo = seeded("gradle-kts-per-module", CheckIT::shareTheRules);
+        dropStoreEntry(repo, "core", "corral.logging.no-system-out");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[4] FAIL");
+        assertThat(detailsOf(result, "[4]")).contains(":core").contains("commit the store");
+    }
+
+    @Test
+    void gradleSharedWiringSkippedRulesFailLine5() {
+        Path repo = seeded("gradle-kts-per-module", CheckIT::shareTheRules);
+        ignoreTheSharedLoggingRules(repo);
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[5] FAIL");
+        assertThat(detailsOf(result, "[5]")).contains("skipped");
     }
 }

@@ -2239,9 +2239,8 @@ final class Check {
         Map<Module, String> olderCorral = Map.of();
         BuildChecks.Outcome built = null;
         if (selected.stream().anyMatch(BUILD_LINES::contains)) {
-            ClasspathQuery query = Build.compileAndQuery(repo);
-            olderCorral = olderCorral(repo, query);
-            built = BuildChecks.run(repo, tests, query, olderCorral, selected.contains(6));
+            built = BuildChecks.run(repo, tests, selected.contains(6));
+            olderCorral = built.olderCorral();
         }
         for (int number : selected) {
             if (AFTER_QUERY.contains(number)) {
@@ -2262,17 +2261,6 @@ final class Check {
         out.println("result: " + failed + " failed, " + unverified + " unverified, "
                 + counts[Status.PASS.ordinal()] + " passed");
         return failed > 0 || strict && unverified > 0 ? 1 : 0;
-    }
-
-    private static Map<Module, String> olderCorral(Repo repo, ClasspathQuery query) {
-        Map<Module, String> older = new LinkedHashMap<>();
-        for (Module module : repo.modulesWithCode()) {
-            query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY).corralVersion()
-                    .filter(version -> Versions.below(version, CorralSetup.VERSION))
-                    .ifPresent(version -> older.put(module, "Corral " + version + " is older than this plugin's "
-                            + CorralSetup.VERSION + "; upgrade first"));
-        }
-        return older;
     }
 
     /** {@code built} is null unless a line in {@link #BUILD_LINES} is selected. */
@@ -2378,8 +2366,8 @@ final class BuildChecks {
             Map.of("archunit.freeze.store.default.allowStoreUpdate", "false");
     private static final Pattern CORRAL_FAILURE = Pattern.compile("Architecture Violation \\[([^\\]\\s]+)\\] \\[Priority:");
 
-    /** {@code lines} holds 4 and 5, and 6 when the canaries were asked for. */
-    record Outcome(Map<Integer, LineResult> lines, List<Path> logs) {
+    /** {@code lines} holds 4 and 5, and 6 when the canaries were asked for; {@code olderCorral} is empty when no query ran. */
+    record Outcome(Map<Integer, LineResult> lines, Map<Module, String> olderCorral, List<Path> logs) {
     }
 
     private record Planted(Module module, CatalogEntry entry) {
@@ -2399,17 +2387,22 @@ final class BuildChecks {
     private BuildChecks() {
     }
 
-    static Outcome run(Repo repo, List<ArchitectureTest> tests, ClasspathQuery query, Map<Module, String> olderCorral,
-            boolean withCanaries) {
-        List<Path> logs = new ArrayList<>(List.of(query.result().log()));
-        Map<Integer, LineResult> lines = new TreeMap<>();
-        if (tests.isEmpty()) {
-            for (int number : withCanaries ? List.of(4, 5, 6) : List.of(4, 5)) {
-                lines.put(number, new LineResult(number, Status.UNVERIFIED, "no Corral architecture test to run",
-                        List.of("see line 1")));
-            }
-            return new Outcome(lines, logs);
+    static Outcome run(Repo repo, List<ArchitectureTest> tests, boolean withCanaries) {
+        List<Integer> numbers = withCanaries ? List.of(4, 5, 6) : List.of(4, 5);
+        List<Path> leftovers = Marker.find(repo.root());
+        if (!leftovers.isEmpty()) {
+            return new Outcome(unverified(numbers,
+                    "a temporary file from an earlier run is in the way; run clean, then check again",
+                    leftovers.stream().map(repo::relative).toList()), Map.of(), List.of());
         }
+        ClasspathQuery query = Build.compileAndQuery(repo);
+        Map<Module, String> olderCorral = olderCorral(repo, query);
+        List<Path> logs = new ArrayList<>(List.of(query.result().log()));
+        if (tests.isEmpty()) {
+            return new Outcome(unverified(numbers, "no Corral architecture test to run", List.of("see line 1")),
+                    olderCorral, logs);
+        }
+        Map<Integer, LineResult> lines = new TreeMap<>();
         List<String> classes = tests.stream().map(ArchitectureTest::className).distinct().toList();
         CanaryRun canaries = null;
         if (withCanaries) {
@@ -2426,7 +2419,24 @@ final class BuildChecks {
         if (canaries != null) {
             lines.put(6, line6(canaries, query.result(), build, lines.get(4)));
         }
-        return new Outcome(lines, logs);
+        return new Outcome(lines, olderCorral, logs);
+    }
+
+    private static Map<Module, String> olderCorral(Repo repo, ClasspathQuery query) {
+        Map<Module, String> older = new LinkedHashMap<>();
+        for (Module module : repo.modulesWithCode()) {
+            query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY).corralVersion()
+                    .filter(version -> Versions.below(version, CorralSetup.VERSION))
+                    .ifPresent(version -> older.put(module, "Corral " + version + " is older than this plugin's "
+                            + CorralSetup.VERSION + "; upgrade first"));
+        }
+        return older;
+    }
+
+    private static Map<Integer, LineResult> unverified(List<Integer> numbers, String summary, List<String> details) {
+        Map<Integer, LineResult> lines = new TreeMap<>();
+        numbers.forEach(number -> lines.put(number, new LineResult(number, Status.UNVERIFIED, summary, details)));
+        return lines;
     }
 
     private static CanaryRun plantAndBuild(Repo repo, List<ArchitectureTest> tests, List<String> classes,
@@ -2539,21 +2549,30 @@ final class BuildChecks {
             return notStarted(5, build);
         }
         List<String> failures = new ArrayList<>();
+        List<String> unverified = new ArrayList<>();
         for (ArchitectureTest test : tests) {
             Optional<TestClassResult> report = Reports.read(repo, test.module(), test.className());
             String where = test.module().name() + " " + test.className() + ": ";
-            if (report.isEmpty() || report.get().tests() < 1) {
+            if (report.isEmpty() && build.failure().isPresent()) {
+                unverified.add(where + "no report, " + build.failure().get() + "; see line 4");
+            } else if (report.isEmpty() || report.get().tests() < 1) {
                 failures.add(where + "0 tests ran");
             } else if (report.get().skipped() > 0) {
                 failures.add(where + report.get().skipped() + " skipped");
             }
         }
-        if (failures.isEmpty()) {
-            return new LineResult(5, Status.PASS,
-                    "every Corral architecture test ran with no rule skipped (" + tests.size() + ")", failures);
+        List<String> details = new ArrayList<>(failures);
+        details.addAll(unverified);
+        if (!failures.isEmpty()) {
+            return new LineResult(5, Status.FAIL, failures.size() + " architecture test(s) did not run every rule",
+                    details);
         }
-        return new LineResult(5, Status.FAIL, failures.size() + " architecture test(s) did not run every rule",
-                failures);
+        if (!unverified.isEmpty()) {
+            return new LineResult(5, Status.UNVERIFIED, unverified.size() + " architecture test(s) left no report",
+                    details);
+        }
+        return new LineResult(5, Status.PASS,
+                "every Corral architecture test ran with no rule skipped (" + tests.size() + ")", details);
     }
 
     private static LineResult line6(CanaryRun canaries, BuildResult query, BuildResult build, LineResult line4) {
