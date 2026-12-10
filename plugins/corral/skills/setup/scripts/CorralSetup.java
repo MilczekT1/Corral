@@ -1,14 +1,31 @@
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.xml.sax.SAXException;
 
 public final class CorralSetup {
 
@@ -20,7 +37,9 @@ public final class CorralSetup {
             + "commands:\n"
             + "  version    print the Corral version and the documentation URL\n"
             + "  catalog    list every group and standalone rule, one TAB-separated line each;\n"
-            + "             --canaries <dir> also writes each entry's canary files there";
+            + "             --canaries <dir> also writes each entry's canary files there\n"
+            + "  check      verify the wiring in [repo]; --only <n,...> selects lines, --strict fails on\n"
+            + "             UNVERIFIED, --build maven|gradle picks the build tool";
 
     private CorralSetup() {
     }
@@ -35,12 +54,38 @@ public final class CorralSetup {
             switch (parsed.command()) {
                 case "version" -> version(out);
                 case "catalog" -> catalog(parsed, out);
+                case "check" -> {
+                    return check(parsed, out);
+                }
                 default -> throw new SetupException("unknown command: " + parsed.command() + "\n" + USAGE);
             }
             return 0;
         } catch (SetupException e) {
             out.println("error: " + e.getMessage());
             return 2;
+        }
+    }
+
+    private static int check(Args args, PrintStream out) {
+        Set<Integer> only = new TreeSet<>();
+        for (String value : args.options("only")) {
+            for (String part : value.split(",")) {
+                only.add(parseLine(part.trim()));
+            }
+        }
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        return Check.run(repo, only, args.flag("strict"), out);
+    }
+
+    private static int parseLine(String text) {
+        try {
+            int number = Integer.parseInt(text);
+            if (!Check.implemented().contains(number)) {
+                throw new SetupException("check line " + number + " is not available; lines: " + Check.implemented());
+            }
+            return number;
+        } catch (NumberFormatException e) {
+            throw new SetupException("--only takes line numbers, not '" + text + "'");
         }
     }
 
@@ -514,12 +559,48 @@ record Args(String command, Path repo, Map<String, List<String>> options, Set<St
 final class Marker {
 
     private static final String LINE = "// corral-setup:" + "temporary. Setup deletes this file; delete it if you find it.";
+    private static final Set<String> SKIPPED_DIRECTORIES =
+            Set.of(".git", "target", "build", "out", ".gradle", "node_modules");
+    private static final long MAX_BYTES = 1024 * 1024;
 
     private Marker() {
     }
 
     static String line() {
         return LINE;
+    }
+
+    static List<Path> find(Path root) {
+        List<Path> found = new ArrayList<>();
+        try {
+            Files.walkFileTree(root, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    boolean skipped = !dir.equals(root) && SKIPPED_DIRECTORIES.contains(dir.getFileName().toString());
+                    return skipped ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (attrs.isRegularFile() && attrs.size() <= MAX_BYTES && containsMarker(file)) {
+                        found.add(file);
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            throw new SetupException("cannot scan " + root + ": " + e.getMessage());
+        }
+        Collections.sort(found);
+        return found;
+    }
+
+    private static boolean containsMarker(Path file) {
+        try {
+            return Files.readString(file, StandardCharsets.UTF_8).contains(LINE);
+        } catch (IOException e) {
+            return false;
+        }
     }
 }
 
@@ -826,5 +907,481 @@ final class Canaries {
         return new Canary(ruleId, set, List.of(), List.of(
                 new CanaryFile(PACKAGE.replace('.', '/') + "/" + type + ".java", user),
                 new CanaryFile(directory + "/" + standIn + ".java", stub)));
+    }
+}
+
+enum BuildTool { MAVEN, GRADLE }
+
+record Module(String name, Path dir, boolean hasMainCode, boolean hasTestCode, boolean rulesModule) {
+}
+
+record Repo(Path root, BuildTool tool, List<String> wrapper, List<Module> modules) {
+
+    static Repo load(Path root, String buildOption) {
+        Path absolute = root.toAbsolutePath().normalize();
+        boolean pom = Files.isRegularFile(absolute.resolve("pom.xml"));
+        boolean gradle = Files.isRegularFile(absolute.resolve("settings.gradle"))
+                || Files.isRegularFile(absolute.resolve("settings.gradle.kts"));
+        BuildTool tool = chooseTool(absolute, buildOption, pom, gradle);
+        if (tool == BuildTool.GRADLE) {
+            throw new SetupException("Gradle repositories are not supported yet");
+        }
+        return new Repo(absolute, tool, mavenWrapper(absolute), new MavenModules(absolute).load());
+    }
+
+    private static BuildTool chooseTool(Path root, String buildOption, boolean pom, boolean gradle) {
+        if (buildOption != null) {
+            return switch (buildOption) {
+                case "maven" -> BuildTool.MAVEN;
+                case "gradle" -> BuildTool.GRADLE;
+                default -> throw new SetupException("--build takes maven or gradle, not '" + buildOption + "'");
+            };
+        }
+        if (pom && gradle) {
+            throw new SetupException(root + " has both pom.xml and Gradle settings; pass --build maven or --build gradle");
+        }
+        if (pom) {
+            return BuildTool.MAVEN;
+        }
+        if (gradle) {
+            return BuildTool.GRADLE;
+        }
+        throw new SetupException(root + " has neither pom.xml nor settings.gradle(.kts)");
+    }
+
+    private static List<String> mavenWrapper(Path root) {
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        Path wrapper = root.resolve(windows ? "mvnw.cmd" : "mvnw");
+        if (Files.isRegularFile(wrapper)) {
+            return List.of(wrapper.toString());
+        }
+        return List.of(windows ? "mvn.cmd" : "mvn");
+    }
+
+    List<Module> modulesWithCode() {
+        return modules.stream().filter(module -> module.hasMainCode() && !module.rulesModule()).toList();
+    }
+
+    String relative(Path path) {
+        return root.relativize(path.toAbsolutePath().normalize()).toString().replace('\\', '/');
+    }
+}
+
+final class MavenModules {
+
+    private final Path root;
+    private final List<Module> modules = new ArrayList<>();
+    private final Set<Path> seen = new LinkedHashSet<>();
+
+    MavenModules(Path root) {
+        this.root = root;
+    }
+
+    List<Module> load() {
+        visit(root.resolve("pom.xml"));
+        return List.copyOf(modules);
+    }
+
+    private void visit(Path pom) {
+        Path normalized = pom.toAbsolutePath().normalize();
+        if (!seen.add(normalized)) {
+            return;
+        }
+        if (!Files.isRegularFile(normalized)) {
+            throw new SetupException("module POM not found: " + root.relativize(normalized).toString().replace('\\', '/'));
+        }
+        Path dir = normalized.getParent();
+        modules.add(ModuleScan.scan(name(dir), dir));
+        for (String child : children(normalized)) {
+            Path target = dir.resolve(child.trim());
+            visit(child.trim().endsWith(".xml") ? target : target.resolve("pom.xml"));
+        }
+    }
+
+    private String name(Path dir) {
+        String relative = root.relativize(dir).toString().replace('\\', '/');
+        return relative.isEmpty() ? "." : relative;
+    }
+
+    private static List<String> children(Path pom) {
+        List<String> names = new ArrayList<>();
+        try {
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            Element project = factory.newDocumentBuilder().parse(pom.toFile()).getDocumentElement();
+            for (Node group = project.getFirstChild(); group != null; group = group.getNextSibling()) {
+                String groupName = group.getNodeName();
+                if (groupName.equals("modules") || groupName.equals("subprojects")) {
+                    String itemName = groupName.equals("modules") ? "module" : "subproject";
+                    for (Node item = group.getFirstChild(); item != null; item = item.getNextSibling()) {
+                        if (item.getNodeName().equals(itemName) && !item.getTextContent().isBlank()) {
+                            names.add(item.getTextContent());
+                        }
+                    }
+                }
+            }
+        } catch (ParserConfigurationException | SAXException | IOException e) {
+            throw new SetupException("cannot parse " + pom + ": " + e.getMessage());
+        }
+        return names;
+    }
+}
+
+final class ModuleScan {
+
+    private ModuleScan() {
+    }
+
+    static Module scan(String name, Path dir) {
+        List<Path> mainJava = sources(dir, "src/main/java", ".java");
+        List<Path> mainKotlin = sources(dir, "src/main/kotlin", ".kt");
+        boolean hasMain = !mainJava.isEmpty() || !mainKotlin.isEmpty();
+        boolean hasTest = !sources(dir, "src/test/java", ".java").isEmpty()
+                || !sources(dir, "src/test/kotlin", ".kt").isEmpty()
+                || !sources(dir, "src/test/java", ".kt").isEmpty();
+        boolean rules = hasMain && mainKotlin.isEmpty() && mainJava.stream().allMatch(file -> read(file).contains("@ArchTest"));
+        return new Module(name, dir, hasMain, hasTest, rules);
+    }
+
+    static List<Path> sources(Path moduleDir, String sourceDir, String extension) {
+        Path base = moduleDir.resolve(sourceDir);
+        if (!Files.isDirectory(base)) {
+            return List.of();
+        }
+        try (Stream<Path> walk = Files.walk(base)) {
+            return walk.filter(file -> Files.isRegularFile(file) && file.getFileName().toString().endsWith(extension))
+                    .sorted()
+                    .toList();
+        } catch (IOException e) {
+            throw new SetupException("cannot read " + base + ": " + e.getMessage());
+        }
+    }
+
+    static String read(Path file) {
+        try {
+            return Files.readString(file, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new SetupException("cannot read " + file + ": " + e.getMessage());
+        }
+    }
+}
+
+record ArchitectureTest(Module module, Path source, String className, boolean onCurrentModuleLocations,
+        List<String> forbiddenAttributes, Set<String> wiredCatalogClasses) {
+}
+
+final class Wiring {
+
+    private static final int MAX_DEPTH = 5;
+    private static final List<String> FORBIDDEN = List.of("packages", "packagesOf", "importOptions");
+    private static final String CORRAL_PACKAGE = "io.github.milczekt1.corral.";
+    private static final Pattern ANALYZE = Pattern.compile("@AnalyzeClasses(?!\\w)");
+    private static final Pattern REFERENCE = Pattern.compile("ArchTests\\s*\\.\\s*in\\s*\\(\\s*([\\w.]+?)\\s*\\.\\s*class\\s*\\)");
+    private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
+    private static final Pattern IMPORT = Pattern.compile("^\\s*import\\s+([\\w.]+?)(\\.\\*)?\\s*;", Pattern.MULTILINE);
+    private static final Pattern CURRENT_MODULE_IMPORT = Pattern.compile(
+            "^\\s*import\\s+io\\.github\\.milczekt1\\.corral\\.scope\\.CurrentModuleLocations\\s*;", Pattern.MULTILINE);
+    private static final Pattern ATTRIBUTE = Pattern.compile("^\\s*(\\w+)\\s*=(?!=)\\s*(.*)$", Pattern.DOTALL);
+
+    private final Map<String, Path> projectSources = new LinkedHashMap<>();
+    private final Map<String, CatalogEntry> catalog = new LinkedHashMap<>();
+
+    private Wiring(Repo repo) {
+        for (CatalogEntry entry : Catalog.entries()) {
+            catalog.put(entry.className(), entry);
+        }
+        for (Module module : repo.modules()) {
+            for (SourceSet set : SourceSet.values()) {
+                Path base = module.dir().resolve(set.javaDir());
+                for (Path file : ModuleScan.sources(module.dir(), set.javaDir(), ".java")) {
+                    String name = base.relativize(file).toString().replace('\\', '.').replace('/', '.');
+                    projectSources.putIfAbsent(name.substring(0, name.length() - ".java".length()), file);
+                }
+            }
+        }
+    }
+
+    static List<ArchitectureTest> find(Repo repo) {
+        Wiring wiring = new Wiring(repo);
+        List<ArchitectureTest> found = new ArrayList<>();
+        for (Module module : repo.modules()) {
+            for (Path file : ModuleScan.sources(module.dir(), "src/test/java", ".java")) {
+                String text = ModuleScan.read(file);
+                Matcher analyze = ANALYZE.matcher(text);
+                if (analyze.find()) {
+                    wiring.candidate(module, file, text, analyze.end()).ifPresent(found::add);
+                }
+            }
+        }
+        return found;
+    }
+
+    static List<Path> kotlinAnalyzeClasses(Module module) {
+        List<Path> files = new ArrayList<>(ModuleScan.sources(module.dir(), "src/test/kotlin", ".kt"));
+        files.addAll(ModuleScan.sources(module.dir(), "src/test/java", ".kt"));
+        return files.stream().filter(file -> ANALYZE.matcher(ModuleScan.read(file)).find()).sorted().toList();
+    }
+
+    private Optional<ArchitectureTest> candidate(Module module, Path file, String text, int annotationEnd) {
+        boolean currentModule = false;
+        Set<String> present = new LinkedHashSet<>();
+        for (String attribute : splitTopLevel(arguments(text, annotationEnd))) {
+            Matcher named = ATTRIBUTE.matcher(attribute);
+            boolean isNamed = named.matches();
+            String name = isNamed ? named.group(1) : "value";
+            String value = isNamed ? named.group(2) : attribute;
+            present.add(name.equals("value") ? "packages" : name);
+            if (name.equals("locations") && value.contains("CurrentModuleLocations.class")) {
+                currentModule = true;
+            }
+        }
+        List<String> forbidden = FORBIDDEN.stream().filter(present::contains).toList();
+        Walk walk = new Walk();
+        follow(file, 0, walk);
+        if (!walk.mentionsCorral) {
+            return Optional.empty();
+        }
+        Matcher pkg = PACKAGE.matcher(text);
+        String simple = file.getFileName().toString().replaceFirst("\\.java$", "");
+        String className = pkg.find() ? pkg.group(1) + "." + simple : simple;
+        return Optional.of(new ArchitectureTest(module, file, className, currentModule,
+                forbidden, Collections.unmodifiableSet(walk.wired)));
+    }
+
+    private static final class Walk {
+        final Set<Path> visited = new LinkedHashSet<>();
+        final Set<String> wired = new LinkedHashSet<>();
+        boolean mentionsCorral;
+    }
+
+    private void follow(Path file, int depth, Walk walk) {
+        if (!walk.visited.add(file)) {
+            return;
+        }
+        String text = ModuleScan.read(file);
+        if (CURRENT_MODULE_IMPORT.matcher(text).replaceAll("").contains(CORRAL_PACKAGE)) {
+            walk.mentionsCorral = true;
+        }
+        Matcher references = REFERENCE.matcher(text);
+        while (references.find()) {
+            for (String candidate : candidates(text, references.group(1))) {
+                if (catalog.containsKey(candidate)) {
+                    walk.wired.add(candidate);
+                } else if (depth < MAX_DEPTH) {
+                    projectSource(candidate).ifPresent(next -> follow(next, depth + 1, walk));
+                }
+            }
+        }
+    }
+
+    private static List<String> candidates(String text, String name) {
+        int dot = name.indexOf('.');
+        String head = dot < 0 ? name : name.substring(0, dot);
+        String tail = dot < 0 ? "" : name.substring(dot);
+        List<String> result = new ArrayList<>();
+        List<String> wildcards = new ArrayList<>();
+        Matcher imports = IMPORT.matcher(text);
+        while (imports.find()) {
+            if (imports.group(2) != null) {
+                wildcards.add(imports.group(1) + "." + head + tail);
+            } else if (imports.group(1).endsWith("." + head)) {
+                result.add(imports.group(1) + tail);
+            }
+        }
+        result.addAll(wildcards);
+        Matcher pkg = PACKAGE.matcher(text);
+        result.add((pkg.find() ? pkg.group(1) + "." : "") + head + tail);
+        if (dot >= 0) {
+            result.add(name);
+        }
+        return result;
+    }
+
+    private Optional<Path> projectSource(String qualifiedName) {
+        String name = qualifiedName;
+        while (true) {
+            Path file = projectSources.get(name);
+            if (file != null) {
+                return Optional.of(file);
+            }
+            int dot = name.lastIndexOf('.');
+            if (dot < 0) {
+                return Optional.empty();
+            }
+            name = name.substring(0, dot);
+        }
+    }
+
+    private static String arguments(String text, int from) {
+        int start = from;
+        while (start < text.length() && Character.isWhitespace(text.charAt(start))) {
+            start++;
+        }
+        if (start >= text.length() || text.charAt(start) != '(') {
+            return "";
+        }
+        int depth = 0;
+        boolean inString = false;
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (inString) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    inString = false;
+                }
+            } else if (c == '"') {
+                inString = true;
+            } else if (c == '(') {
+                depth++;
+            } else if (c == ')' && --depth == 0) {
+                return text.substring(start + 1, i);
+            }
+        }
+        return text.substring(start + 1);
+    }
+
+    private static List<String> splitTopLevel(String arguments) {
+        List<String> parts = new ArrayList<>();
+        int depth = 0;
+        boolean inString = false;
+        int last = 0;
+        for (int i = 0; i < arguments.length(); i++) {
+            char c = arguments.charAt(i);
+            if (inString) {
+                if (c == '\\') {
+                    i++;
+                } else if (c == '"') {
+                    inString = false;
+                }
+            } else if (c == '"') {
+                inString = true;
+            } else if (c == '(' || c == '{' || c == '[') {
+                depth++;
+            } else if (c == ')' || c == '}' || c == ']') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                parts.add(arguments.substring(last, i));
+                last = i + 1;
+            }
+        }
+        parts.add(arguments.substring(last));
+        return parts.stream().filter(part -> !part.isBlank()).toList();
+    }
+}
+
+enum Status { PASS, FAIL, UNVERIFIED }
+
+record LineResult(int number, Status status, String summary, List<String> details) {
+}
+
+final class Check {
+
+    private static final List<Integer> IMPLEMENTED = List.of(1, 9);
+
+    private Check() {
+    }
+
+    static List<Integer> implemented() {
+        return IMPLEMENTED;
+    }
+
+    static int run(Repo repo, Set<Integer> only, boolean strict, PrintStream out) {
+        List<ArchitectureTest> tests = Wiring.find(repo);
+        Map<Integer, LineResult> results = new TreeMap<>();
+        for (int number : IMPLEMENTED) {
+            if (only.isEmpty() || only.contains(number)) {
+                results.put(number, number == 1 ? line1(repo, tests) : line9(repo, tests));
+            }
+        }
+        int[] counts = new int[Status.values().length];
+        for (LineResult result : results.values()) {
+            counts[result.status().ordinal()]++;
+            out.println("[" + result.number() + "] " + result.status() + " " + result.summary());
+            result.details().forEach(detail -> out.println("    " + detail));
+        }
+        int failed = counts[Status.FAIL.ordinal()];
+        int unverified = counts[Status.UNVERIFIED.ordinal()];
+        out.println("result: " + failed + " failed, " + unverified + " unverified, "
+                + counts[Status.PASS.ordinal()] + " passed");
+        return failed > 0 || strict && unverified > 0 ? 1 : 0;
+    }
+
+    private static LineResult line1(Repo repo, List<ArchitectureTest> tests) {
+        List<String> failures = new ArrayList<>();
+        List<String> unverified = new ArrayList<>();
+        for (Module module : repo.modulesWithCode()) {
+            List<ArchitectureTest> own = tests.stream().filter(test -> test.module().equals(module)).toList();
+            if (own.isEmpty()) {
+                List<Path> kotlin = Wiring.kotlinAnalyzeClasses(module);
+                if (kotlin.isEmpty()) {
+                    failures.add(module.name() + ": no architecture test wires Corral");
+                } else {
+                    unverified.add(module.name() + ": " + repo.relative(kotlin.get(0))
+                            + " is Kotlin; read it to confirm it wires Corral with locations = CurrentModuleLocations.class");
+                }
+            }
+            for (ArchitectureTest test : own) {
+                String where = module.name() + ": " + repo.relative(test.source());
+                if (!test.onCurrentModuleLocations()) {
+                    failures.add(where + " does not use locations = CurrentModuleLocations.class");
+                }
+                if (!test.forbiddenAttributes().isEmpty()) {
+                    failures.add(where + " sets " + String.join(", ", test.forbiddenAttributes())
+                            + " beside CurrentModuleLocations; remove it");
+                }
+            }
+        }
+        List<String> details = new ArrayList<>(failures);
+        details.addAll(unverified);
+        if (!failures.isEmpty()) {
+            return new LineResult(1, Status.FAIL,
+                    failures.size() + " problem(s) wiring Corral on each module's own classes", details);
+        }
+        if (!unverified.isEmpty()) {
+            return new LineResult(1, Status.UNVERIFIED,
+                    unverified.size() + " module(s) wired in Kotlin cannot be read", details);
+        }
+        return new LineResult(1, Status.PASS,
+                "every module with code wires Corral on its own classes (" + repo.modulesWithCode().size() + ")", details);
+    }
+
+    private static LineResult line9(Repo repo, List<ArchitectureTest> tests) {
+        List<String> details = new ArrayList<>();
+        Map<Module, List<ArchitectureTest>> byModule = new LinkedHashMap<>();
+        for (ArchitectureTest test : tests) {
+            byModule.computeIfAbsent(test.module(), module -> new ArrayList<>()).add(test);
+        }
+        for (Map.Entry<Module, List<ArchitectureTest>> module : byModule.entrySet()) {
+            details.addAll(overlaps(repo, module.getKey(), module.getValue()));
+        }
+        if (!details.isEmpty()) {
+            return new LineResult(9, Status.FAIL, details.size() + " group(s) run the same rules twice", details);
+        }
+        return new LineResult(9, Status.PASS, "no rule is wired twice in one module", details);
+    }
+
+    private static List<String> overlaps(Repo repo, Module module, List<ArchitectureTest> tests) {
+        Map<String, List<String>> carriers = new LinkedHashMap<>();
+        for (ArchitectureTest test : tests) {
+            for (String className : test.wiredCatalogClasses()) {
+                CatalogEntry entry = Catalog.entries().stream()
+                        .filter(candidate -> candidate.className().equals(className)).findFirst().orElseThrow();
+                for (String ruleId : entry.ruleIds()) {
+                    carriers.computeIfAbsent(ruleId, id -> new ArrayList<>())
+                            .add(entry.simpleName() + " in " + repo.relative(test.source()));
+                }
+            }
+        }
+        Map<String, String> reported = new LinkedHashMap<>();
+        carriers.forEach((ruleId, from) -> {
+            if (from.size() > 1) {
+                reported.putIfAbsent(String.join(" and ", from), ruleId);
+            }
+        });
+        List<String> details = new ArrayList<>();
+        reported.forEach((pair, ruleId) -> details.add(module.name() + ": " + pair + " both run " + ruleId));
+        return details;
     }
 }
