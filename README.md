@@ -176,6 +176,18 @@ passing it once (a lost store then silently re-freezes everything). Both are cov
 [Configuration](docs/configuration.md); its [CI](docs/configuration.md#ci) section makes the first fail
 the build.
 
+## Using Corral with a coding agent
+
+The `setup` skill adds Corral to a Maven or Gradle repository and proves the result enforces its rules.
+
+```text
+/plugin marketplace add MilczekT1/Corral
+/plugin install corral@corral
+```
+
+Then ask the agent to set up Corral. For other agents that read `SKILL.md` folders, copy
+`plugins/corral/skills/setup` from the release tag of the Corral version you depend on.
+
 ## Break it yourself
 
 The fastest way to see what an agent sees. Clone the repository and add a line to any service in

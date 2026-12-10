@@ -78,6 +78,20 @@ them — no credentials:
 </repository>
 ```
 
+## The agent plugin
+
+`plugins/corral/.claude-plugin/plugin.json` and `CorralSetup.VERSION` carry the same version as the
+POMs, and both release commits move them together.
+
+The "Prepare next release" commit also writes `.claude-plugin/marketplace.json`, whose single entry
+pins `ref: v<release>`. The tag does not exist until **Publish release** pushes it, so the entry
+resolves only after that.
+
+Never point the entry at `./plugins/corral`: users would get the unreleased skills on `main` instead of
+the ones that match a published Corral.
+
+Updating the plugin is the user's action: `/plugin marketplace update corral`.
+
 ## Signing and credentials
 
 Signing and upload happen only under the `central` Maven profile, which only the workflows

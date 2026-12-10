@@ -92,7 +92,9 @@ jobs:
         run: git checkout -b "$RELEASE_BRANCH"
 
       - name: Set release version
-        run: ./mvnw versions:set -DnewVersion="$RELEASE_VERSION" -DprocessAllModules=true -DgenerateBackupPoms=false ${{ env.MVN_CONFIG }}
+        run: |
+          ./mvnw versions:set -DnewVersion="$RELEASE_VERSION" -DprocessAllModules=true -DgenerateBackupPoms=false ${{ env.MVN_CONFIG }}
+          node .github/scripts/plugin-release.js set-version "$RELEASE_VERSION"
 
       # Fails when the snippets no longer match the pattern, so a reshaped README cannot silently keep
       # an old version.
@@ -114,7 +116,11 @@ jobs:
             -m "Co-authored-by: ${TRIGGER_ACTOR} <${TRIGGER_ACTOR_ID}+${TRIGGER_ACTOR}@users.noreply.github.com>"
 
       - name: Set next development version
-        run: ./mvnw versions:set -DnewVersion="$NEXT_VERSION-SNAPSHOT" -DprocessAllModules=true -DgenerateBackupPoms=false ${{ env.MVN_CONFIG }}
+        run: |
+          ./mvnw versions:set -DnewVersion="$NEXT_VERSION-SNAPSHOT" -DprocessAllModules=true -DgenerateBackupPoms=false ${{ env.MVN_CONFIG }}
+          node .github/scripts/plugin-release.js set-version "$NEXT_VERSION-SNAPSHOT"
+          node .github/scripts/plugin-release.js write-marketplace "$RELEASE_VERSION"
+          git add .claude-plugin/marketplace.json
 
       - name: Commit next development version
         run: git commit -a -m "Prepare next release Corral $NEXT_VERSION-SNAPSHOT"
