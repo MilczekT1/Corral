@@ -3,6 +3,8 @@ package io.github.milczekt1.corral.plugin.setup;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
@@ -70,5 +72,57 @@ class SeedIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("corral.property-prefix");
+    }
+
+    @Test
+    void seedFailsWhenAWiredRuleHasNoStoreEntry() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Path store = repo.resolve("core").resolve(STORE).getParent();
+        FixtureRepo.write(store.resolve("stored.rules"), "corral.logging.no-system-out=0.txt\n");
+        FixtureRepo.write(store.resolve("0.txt"), "");
+        FixtureRepo.edit(repo.resolve("core/src/test/resources/archunit.properties"),
+                properties -> properties + "freeze.store.default.allowStoreUpdate=false\n");
+        FixtureRepo.commit(repo);
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("missing: core corral.java."));
+    }
+
+    @Test
+    void seedFailsWhenAModuleTestDidNotRun() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("</project>", """
+                  <build>
+                    <plugins>
+                      <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                          <skipTests>true</skipTests>
+                        </configuration>
+                      </plugin>
+                    </plugins>
+                  </build>
+                </project>"""));
+        FixtureRepo.commit(repo);
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("not-run: core com.acme.core.architecture.ArchitectureTest ("));
+    }
+
+    @Test
+    void seedFailsForAModuleWithoutAnArchitectureTest() throws IOException {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Files.delete(repo.resolve("app/src/test/java/com/acme/app/architecture/ArchitectureTest.java"));
+        FixtureRepo.commit(repo);
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).contains("no-test: app");
     }
 }

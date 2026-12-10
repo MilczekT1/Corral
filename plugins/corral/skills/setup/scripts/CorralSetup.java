@@ -3475,6 +3475,9 @@ final class Seed {
         if (tests.isEmpty()) {
             throw new SetupException("no Corral architecture test found; run configure first");
         }
+        for (ArchitectureTest test : tests) {
+            Reports.delete(repo, test.module(), test.className());
+        }
         BuildResult result = Build.runTests(repo, tests.stream().map(ArchitectureTest::className).distinct().toList(),
                 Map.of("archunit.freeze.store.default.allowStoreCreation", "true"));
         List<String> problems = new ArrayList<>();
@@ -3484,29 +3487,65 @@ final class Seed {
         for (ArchitectureTest test : tests) {
             Module module = test.module();
             if (seen.add(module)) {
-                Path storeDir = ModuleConfig.read(module).storeDir();
-                Optional<Map<String, Integer>> store = Store.count(storeDir);
-                if (store.isPresent()) {
-                    out.println("store: " + module.name() + " " + repo.relative(storeDir.resolve("stored.rules"))
-                            + " (" + store.get().size() + " rules)");
-                    store.get().forEach((id, count) -> {
-                        if (count > 0) {
-                            frozen.add("frozen: " + module.name() + " " + id + "=" + count);
-                        }
-                    });
-                } else {
-                    problems.add("no-store: " + module.name() + " (no stored.rules in " + repo.relative(storeDir) + ")");
-                }
+                seed(repo, module, tests, out, frozen, problems);
             }
-            for (Reports.Failure failure : Reports.failures(repo, module, test.className())) {
-                problems.add("failed: " + module.name() + " " + failure.testName() + ": "
-                        + failure.message().lines().findFirst().orElse("").strip());
+            notRun(repo, test).ifPresentOrElse(
+                    reason -> problems.add("not-run: " + module.name() + " " + test.className() + " (" + reason + ")"),
+                    () -> Reports.failures(repo, module, test.className()).forEach(failure -> problems.add(
+                            "failed: " + module.name() + " " + failure.testName() + ": "
+                                    + failure.message().lines().findFirst().orElse("").strip())));
+        }
+        for (Module module : repo.modulesWithCode()) {
+            if (!seen.contains(module)) {
+                problems.add("no-test: " + module.name());
             }
         }
         frozen.forEach(out::println);
         problems.forEach(out::println);
         out.println("log: " + result.log());
         return problems.isEmpty() ? 0 : 1;
+    }
+
+    private static void seed(Repo repo, Module module, List<ArchitectureTest> tests, PrintStream out,
+            List<String> frozen, List<String> problems) {
+        ModuleConfig config = ModuleConfig.read(module);
+        Optional<Map<String, Integer>> store = Store.count(config.storeDir());
+        if (store.isEmpty()) {
+            problems.add("no-store: " + module.name() + " (no stored.rules in " + repo.relative(config.storeDir()) + ")");
+            return;
+        }
+        out.println("store: " + module.name() + " " + repo.relative(config.storeDir().resolve("stored.rules"))
+                + " (" + store.get().size() + " rules)");
+        store.get().forEach((id, count) -> {
+            if (count > 0) {
+                frozen.add("frozen: " + module.name() + " " + id + "=" + count);
+            }
+        });
+        Set<String> wired = new TreeSet<>();
+        for (ArchitectureTest test : tests) {
+            if (test.module().equals(module)) {
+                for (String className : test.wiredCatalogClasses()) {
+                    Catalog.entries().stream().filter(entry -> entry.className().equals(className))
+                            .forEach(entry -> wired.addAll(entry.ruleIds()));
+                }
+            }
+        }
+        for (String id : wired) {
+            if (!store.get().containsKey(id) && !config.corral().containsKey("corral.exclude." + id)) {
+                problems.add("missing: " + module.name() + " " + id);
+            }
+        }
+    }
+
+    private static Optional<String> notRun(Repo repo, ArchitectureTest test) {
+        Optional<TestClassResult> report = Reports.read(repo, test.module(), test.className());
+        if (report.isEmpty() || report.get().tests() < 1) {
+            return Optional.of("no report after the build");
+        }
+        if (report.get().skipped() > 0) {
+            return Optional.of(report.get().skipped() + " of " + report.get().tests() + " tests skipped");
+        }
+        return Optional.empty();
     }
 }
 
