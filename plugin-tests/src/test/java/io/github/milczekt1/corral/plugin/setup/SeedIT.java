@@ -1,0 +1,74 @@
+package io.github.milczekt1.corral.plugin.setup;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
+import java.nio.file.Path;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+class SeedIT {
+
+    private static final String STORE = "src/test/resources/archunit/frozen/stored.rules";
+
+    @BeforeAll
+    static void corralIsFreshlyInstalled() {
+        FixtureRepo.assertFreshCorralInstalled();
+    }
+
+    private static Result seed(Path repo) {
+        return SetupProgram.runProcess(repo, Map.of(), "seed", repo.toString());
+    }
+
+    @Test
+    void seedsEveryModuleOnMaven() {
+        Path repo = FixtureRepo.copy("maven-shared");
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(repo.resolve("core").resolve(STORE)).isRegularFile();
+        assertThat(repo.resolve("app").resolve(STORE)).isRegularFile();
+        assertThat(result.lines()).contains(
+                "frozen: core corral.logging.no-system-out=1",
+                "frozen: core corral.java.no-bigdecimal-double-constructor=1",
+                "frozen: app corral.test.no-thread-sleep=1");
+        assertThat(result.lines()).anyMatch(line -> line.matches("store: core \\S*" + STORE + " \\(\\d+ rules\\)"));
+        assertThat(result.lines()).anyMatch(line -> line.matches("store: app \\S*" + STORE + " \\(\\d+ rules\\)"));
+        assertThat(result.lines().get(result.lines().size() - 1)).startsWith("log: ");
+        assertThat(FixtureRepo.gitStatus(repo)).doesNotContain("archunit.properties");
+    }
+
+    @Test
+    void seedsEveryModuleOnGradle() {
+        Path repo = FixtureRepo.copy("gradle-kts-per-module");
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(repo.resolve("core").resolve(STORE)).isRegularFile();
+        assertThat(repo.resolve("app").resolve(STORE)).isRegularFile();
+        assertThat(result.lines()).contains(
+                "frozen: :core corral.logging.no-system-out=1",
+                "frozen: :app corral.test.no-thread-sleep=1");
+    }
+
+    @Test
+    void seedReportsARuleThatCannotRun() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Path rules = repo.resolve("architecture-rules/src/main/java/com/acme/architecture/ArchitectureRules.java");
+        FixtureRepo.edit(rules, source -> source
+                .replace("import com.tngtech.archunit.junit.ArchTests;\n", "import com.tngtech.archunit.junit.ArchTests;\n"
+                        + "import io.github.milczekt1.corral.rules.spring.configurationpropertiesmustuseprojectprefix.ConfigurationPropertiesMustUseProjectPrefixRule;\n")
+                .replace("    private ArchitectureRules() {", "    @ArchTest\n    public static final ArchTests prefix ="
+                        + " ArchTests.in(ConfigurationPropertiesMustUseProjectPrefixRule.class);\n\n"
+                        + "    private ArchitectureRules() {"));
+        FixtureRepo.commit(repo);
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("corral.property-prefix");
+    }
+}

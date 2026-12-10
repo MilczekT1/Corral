@@ -54,6 +54,8 @@ public final class CorralSetup {
             + "             --build maven|gradle picks the build tool\n"
             + "  dry-run    wire every rule for one test run and count the violations each would freeze;\n"
             + "             --build maven|gradle picks the build tool\n"
+            + "  seed       run the Corral architecture tests once, creating each module's freeze store;\n"
+            + "             --build maven|gradle picks the build tool\n"
             + "  configure  write the architecture tests and the properties files;\n"
             + "             --select <Name,...> --shared <module> --shared-package <pkg> --package <module>=<pkg>\n"
             + "             --property-prefix <p> --build maven|gradle\n"
@@ -79,6 +81,9 @@ public final class CorralSetup {
                 }
                 case "dry-run" -> {
                     return DryRun.run(parsed, out);
+                }
+                case "seed" -> {
+                    return Seed.run(parsed, out);
                 }
                 case "configure" -> {
                     return Configure.run(parsed, out);
@@ -3456,6 +3461,52 @@ final class DryRun {
 
     private static String firstLine(Reports.Failure failure) {
         return failure.message().lines().findFirst().orElse("").strip();
+    }
+}
+
+final class Seed {
+
+    private Seed() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        List<ArchitectureTest> tests = Wiring.find(repo);
+        if (tests.isEmpty()) {
+            throw new SetupException("no Corral architecture test found; run configure first");
+        }
+        BuildResult result = Build.runTests(repo, tests.stream().map(ArchitectureTest::className).distinct().toList(),
+                Map.of("archunit.freeze.store.default.allowStoreCreation", "true"));
+        List<String> problems = new ArrayList<>();
+        result.failure().ifPresent(failure -> problems.add("failed: " + failure));
+        List<String> frozen = new ArrayList<>();
+        Set<Module> seen = new LinkedHashSet<>();
+        for (ArchitectureTest test : tests) {
+            Module module = test.module();
+            if (seen.add(module)) {
+                Path storeDir = ModuleConfig.read(module).storeDir();
+                Optional<Map<String, Integer>> store = Store.count(storeDir);
+                if (store.isPresent()) {
+                    out.println("store: " + module.name() + " " + repo.relative(storeDir.resolve("stored.rules"))
+                            + " (" + store.get().size() + " rules)");
+                    store.get().forEach((id, count) -> {
+                        if (count > 0) {
+                            frozen.add("frozen: " + module.name() + " " + id + "=" + count);
+                        }
+                    });
+                } else {
+                    problems.add("no-store: " + module.name() + " (no stored.rules in " + repo.relative(storeDir) + ")");
+                }
+            }
+            for (Reports.Failure failure : Reports.failures(repo, module, test.className())) {
+                problems.add("failed: " + module.name() + " " + failure.testName() + ": "
+                        + failure.message().lines().findFirst().orElse("").strip());
+            }
+        }
+        frozen.forEach(out::println);
+        problems.forEach(out::println);
+        out.println("log: " + result.log());
+        return problems.isEmpty() ? 0 : 1;
     }
 }
 
