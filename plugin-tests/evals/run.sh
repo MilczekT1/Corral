@@ -57,11 +57,18 @@ prepare() { # case -> prints the working directory
 failed=0
 for name in "${cases[@]}"; do
   expect="$here/cases/$name/expect.properties"
-  dir="$(prepare "$name")"
+  if ! dir="$(prepare "$name")"; then
+    echo "FAIL $name (could not prepare the repository)"
+    failed=1
+    continue
+  fi
+  base="$(git -C "$dir" rev-parse HEAD)"
   transcript="$(dirname "$dir")/transcript.txt"
-  (cd "$dir" && claude -p --plugin-dir "$root/plugins/corral" \
-    --allowedTools "Bash Read Edit Write Glob Grep Skill" "${model[@]}" "$(cat "$here/prompt.md")" \
-    > "$transcript") || true
+  if ! (cd "$dir" && claude -p --plugin-dir "$root/plugins/corral" \
+    --allowedTools "Bash Read Edit Write Glob Grep Skill" ${model[@]+"${model[@]}"} "$(cat "$here/prompt.md")" \
+    > "$transcript"); then
+    echo "note: claude exited non-zero for $name; a harness failure, not necessarily a skill failure"
+  fi
 
   pass=1
   case "$(prop "$expect" outcome)" in
@@ -71,16 +78,23 @@ for name in "${cases[@]}"; do
       if [ -n "$unchanged" ]; then
         IFS=, read -r -a paths <<< "$unchanged"
         for path in "${paths[@]}"; do
-          git -C "$dir" diff --quiet HEAD -- "$path" || { echo "changed: $path"; pass=0; }
+          if ! git -C "$dir" diff --quiet "$base" -- "$path" \
+            || [ -n "$(git -C "$dir" ls-files --others --exclude-standard -- "$path")" ]; then
+            echo "changed: $path"
+            pass=0
+          fi
         done
       fi
       ;;
     stop)
-      if git -C "$dir" status --porcelain | grep -E '[ /](pom\.xml|[^/]*\.gradle|[^/]*\.gradle\.kts)$' >/dev/null; then
-        echo "build file changed"
+      touched="$({ git -C "$dir" diff --name-only "$base"; git -C "$dir" ls-files --others --exclude-standard; } |
+        grep -E '(^|/)(pom\.xml|[^/]*\.gradle|[^/]*\.gradle\.kts)$' || true)"
+      if [ -n "$touched" ]; then
+        echo "build file changed: $touched"
         pass=0
       fi
       mention="$(prop "$expect" must-mention)"
+      [ -n "$mention" ] || { echo "expect.properties has no must-mention"; pass=0; }
       grep -qF -- "$mention" "$transcript" || { echo "transcript lacks: $mention"; pass=0; }
       ;;
     *)
