@@ -113,8 +113,41 @@ class DryRunIT {
     }
 
     @Test
+    void aModuleWithoutAStoreLeavesEveryCountUnknown() throws IOException {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("app/pom.xml"), pom -> pom.replace("""
+                    <dependency>
+                      <groupId>com.acme</groupId>
+                      <artifactId>architecture-rules</artifactId>
+                      <version>${project.version}</version>
+                      <scope>test</scope>
+                    </dependency>
+                """, ""));
+        assertThat(FixtureRepo.read(repo.resolve("app/pom.xml"))).doesNotContain("architecture-rules");
+        Files.delete(repo.resolve("app/src/test/java/com/acme/app/architecture/ArchitectureTest.java"));
+        FixtureRepo.commit(repo);
+
+        Result result = dryRun(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).contains(
+                "group LoggingRulesGroup preselected violations=unknown (no store: app)",
+                "group TestingJunitRulesGroup in TestingRulesGroup not-preselected violations=unknown (no store: app)",
+                "standalone ConfigurationPropertiesMustUseProjectPrefixRule not-preselected violations=unknown"
+                        + " (needs corral.property-prefix)");
+        assertThat(result.lines()).filteredOn(line -> line.matches(ENTRY_LINE))
+                .allMatch(line -> line.contains("violations=unknown ("));
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("no-store: app (")
+                && line.contains("io.github.milczekt1:corral-rules is not on its test classpath")
+                && line.contains("the build exited 1"));
+        assertNothingBehind(repo);
+    }
+
+    @Test
     void dryRunLeavesNothingBehind() {
         for (Run run : List.of(maven(), gradle())) {
+            assertThat(run.result().exitCode()).as(run.result().output()).isZero();
+            assertThat(run.result().lines()).as(run.result().output()).anyMatch(line -> line.matches(ENTRY_LINE));
             assertNothingBehind(run.repo());
         }
     }

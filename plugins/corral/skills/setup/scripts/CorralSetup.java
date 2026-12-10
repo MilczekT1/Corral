@@ -1179,6 +1179,15 @@ record BuildResult(int exitCode, Path log) {
 
     static final int NOT_STARTED = -1;
     static final int TIMED_OUT = -2;
+
+    Optional<String> failure() {
+        return switch (exitCode) {
+            case 0 -> Optional.empty();
+            case NOT_STARTED -> Optional.of("the build could not start");
+            case TIMED_OUT -> Optional.of("the build timed out after " + Build.TIMEOUT_MINUTES + " minutes");
+            default -> Optional.of("the build exited " + exitCode);
+        };
+    }
 }
 
 /** {@code sourceSetsByModule} is filled by Gradle only. */
@@ -1192,7 +1201,7 @@ final class Build {
     private static final String DEPENDENCY_FILE = "corral-setup-dependencies.txt";
     private static final Set<String> MAIN_SCOPES = Set.of("compile", "provided", "system");
     private static final Set<String> SCOPES = Set.of("compile", "provided", "system", "test", "runtime");
-    private static final long TIMEOUT_MINUTES = 60;
+    static final long TIMEOUT_MINUTES = 60;
     private static final long STOP_GRACE_SECONDS = 10;
     private static final List<Process> RUNNING = new ArrayList<>();
     private static final String PROJECT_LINE = "corral-setup|project|";
@@ -3282,6 +3291,7 @@ final class DryRun {
     private static final String STORE_CLASS = "io.github.milczekt1.corral.store.EmptyOmittingViolationStore";
     private static final String STORE_DIR = "corral-setup-dry-run";
     private static final String TEST_NAME_SEPARATOR = " > ";
+    private static final String CORRAL_RULES = "io.github.milczekt1:corral-rules";
 
     private DryRun() {
     }
@@ -3293,9 +3303,9 @@ final class DryRun {
             throw new SetupException("no module with main code to run the rules on");
         }
         ClasspathQuery query = Build.compileAndQuery(repo);
-        if (query.result().exitCode() != 0) {
-            out.println("failed: the build exited " + query.result().exitCode() + " before the dry run; run detect"
-                    + " for the errors");
+        Optional<String> queryFailure = query.result().failure();
+        if (queryFailure.isPresent()) {
+            out.println("failed: " + queryFailure.get() + " before the dry run; run detect for the errors");
             out.println("log: " + query.result().log());
             return 1;
         }
@@ -3321,7 +3331,7 @@ final class DryRun {
                 if (store.isPresent()) {
                     stores.put(module, store.get());
                 } else {
-                    missing.put(module, noStoreReason(repo, module, own));
+                    missing.put(module, noStoreReason(repo, module, query, result, own));
                 }
             }
         } finally {
@@ -3329,19 +3339,30 @@ final class DryRun {
                 discard(repo, module, storePath);
             }
         }
+        List<String> withoutStore = missing.keySet().stream().map(Module::name).toList();
         for (CatalogEntry entry : Catalog.entries()) {
-            out.println(line(entry, preselected(entry, query), violations(entry, modules, stores, failures)));
+            out.println(line(entry, preselected(entry, query),
+                    violations(entry, modules, stores, withoutStore, failures)));
         }
         missing.forEach((module, reason) -> out.println("no-store: " + module.name() + " (" + reason + ")"));
         out.println("log: " + result.log());
         return missing.isEmpty() ? 0 : 1;
     }
 
-    private static String noStoreReason(Repo repo, Module module, List<Reports.Failure> failures) {
-        if (Reports.read(repo, module, TEST_CLASS).isEmpty()) {
-            return "the dry-run test did not run";
+    private static String noStoreReason(Repo repo, Module module, ClasspathQuery query, BuildResult result,
+            List<Reports.Failure> failures) {
+        List<String> reasons = new ArrayList<>();
+        ModuleClasspath classpath = query.byModule().get(module.name());
+        if (classpath != null && !classpath.testCompileHas(CORRAL_RULES)) {
+            reasons.add(CORRAL_RULES + " is not on its test classpath");
         }
-        return failures.isEmpty() ? "the dry-run test wrote no store" : "failed: " + firstLine(failures.get(0));
+        if (Reports.read(repo, module, TEST_CLASS).isEmpty()) {
+            reasons.add("the dry-run test did not run");
+        } else {
+            reasons.add(failures.isEmpty() ? "the dry-run test wrote no store" : "failed: " + firstLine(failures.get(0)));
+        }
+        result.failure().ifPresent(reasons::add);
+        return String.join("; ", reasons);
     }
 
     private static String source(List<CatalogEntry> wired) {
@@ -3395,7 +3416,7 @@ final class DryRun {
     }
 
     private static String violations(CatalogEntry entry, List<Module> modules, Map<Module, Map<String, Integer>> stores,
-            List<Reports.Failure> failures) {
+            List<String> withoutStore, List<Reports.Failure> failures) {
         if (!entry.requiredSettings().isEmpty()) {
             return "unknown (needs " + String.join(", ", entry.requiredSettings()) + ")";
         }
@@ -3404,10 +3425,13 @@ final class DryRun {
                 return "unknown (failed: " + firstLine(failure) + ")";
             }
         }
+        if (!withoutStore.isEmpty()) {
+            return "unknown (no store: " + String.join(", ", withoutStore) + ")";
+        }
         int total = 0;
         List<String> perModule = new ArrayList<>();
         for (Module module : modules) {
-            Map<String, Integer> store = stores.getOrDefault(module, Map.of());
+            Map<String, Integer> store = stores.get(module);
             int count = entry.ruleIds().stream().mapToInt(id -> store.getOrDefault(id, 0)).sum();
             if (count > 0) {
                 total += count;

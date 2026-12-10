@@ -23,6 +23,7 @@ final class SetupProgram {
 
     private static final Path CLASSES = Path.of("target", "setup-program");
 
+    private static URLClassLoader loader;
     private static Method runMethod;
 
     private SetupProgram() {
@@ -80,15 +81,24 @@ final class SetupProgram {
         }
     }
 
+    static synchronized Class<?> type(String name) {
+        try {
+            if (loader == null) {
+                compile();
+                loader = new URLClassLoader(new URL[] {CLASSES.toUri().toURL()}, SetupProgram.class.getClassLoader());
+            }
+            return loader.loadClass(name);
+        } catch (IOException | ClassNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     private static Method runMethod() {
         if (runMethod == null) {
             try {
-                compile();
-                URLClassLoader loader = new URLClassLoader(
-                        new URL[] {CLASSES.toUri().toURL()}, SetupProgram.class.getClassLoader());
-                runMethod = loader.loadClass("CorralSetup").getDeclaredMethod("run", String[].class, PrintStream.class);
+                runMethod = type("CorralSetup").getDeclaredMethod("run", String[].class, PrintStream.class);
                 runMethod.setAccessible(true);
-            } catch (IOException | ReflectiveOperationException e) {
+            } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(e);
             }
         }
