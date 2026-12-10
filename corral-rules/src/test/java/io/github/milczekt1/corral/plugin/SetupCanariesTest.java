@@ -23,7 +23,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
 import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
 import javax.tools.StandardJavaFileManager;
 import javax.tools.ToolProvider;
 import org.junit.jupiter.api.BeforeAll;
@@ -87,7 +90,7 @@ class SetupCanariesTest {
     @ParameterizedTest
     @MethodSource("entries")
     void canaryIsFlaggedByTheRuleItTargets(Entry e) throws Exception {
-        Path output = compile(e, "full", System.getProperty("java.class.path"));
+        Path output = compile(e, "full", System.getProperty("java.class.path"), "-Xlint:all,-classfile", true);
         JavaClasses classes = new ClassFileImporter().importPath(output);
 
         ArchRule definition = definitionOf(e);
@@ -112,7 +115,7 @@ class SetupCanariesTest {
             jars.addAll(found);
         }
 
-        compile(e, "declared", String.join(File.pathSeparator, jars));
+        compile(e, "declared", String.join(File.pathSeparator, jars), "-Xlint:all,-classfile", false);
     }
 
     @Test
@@ -130,7 +133,7 @@ class SetupCanariesTest {
         }
     }
 
-    private static Path compile(Entry e, String variant, String classpath) throws IOException {
+    private static Path compile(Entry e, String variant, String classpath, String lint, boolean strict) throws IOException {
         Path sources = canaryDir.resolve(e.simpleName());
         List<Path> files;
         try (Stream<Path> walk = Files.walk(sources)) {
@@ -141,13 +144,26 @@ class SetupCanariesTest {
         String outputDir = e.sourceSet().equals("test") ? "target/test-classes" : "target/classes";
         Path output = Files.createDirectories(work.resolve(variant).resolve(e.simpleName()).resolve(outputDir));
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-        java.io.StringWriter diagnostics = new java.io.StringWriter();
-        try (StandardJavaFileManager manager = compiler.getStandardFileManager(null, null, null)) {
-            boolean ok = compiler.getTask(diagnostics, manager, null,
-                    List.of("--release", "17", "-proc:none", "-d", output.toString(), "-classpath", classpath),
-                    null, manager.getJavaFileObjectsFromPaths(files)).call();
-            assertTrue(ok, () -> e + " does not compile:\n" + diagnostics);
+        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
+        List<String> options = new ArrayList<>(List.of("--release", "17", "-proc:none", lint,
+                "-d", output.toString(), "-classpath", classpath));
+        if (strict) {
+            options.add("-Werror");
         }
+        try (StandardJavaFileManager manager = compiler.getStandardFileManager(null, null, null)) {
+            boolean ok = compiler.getTask(null, manager, diagnostics, options, null,
+                    manager.getJavaFileObjectsFromPaths(files)).call();
+            assertTrue(ok, () -> e + " does not compile:\n" + diagnostics.getDiagnostics());
+        }
+        // An isolated classpath warns about annotations whose own classes are absent; any other warning
+        // would fail a consumer build that compiles with -Werror.
+        List<Diagnostic<? extends JavaFileObject>> unexpected = diagnostics.getDiagnostics().stream()
+                .filter(d -> d.getKind() == Diagnostic.Kind.WARNING || d.getKind() == Diagnostic.Kind.MANDATORY_WARNING)
+                .filter(d -> !d.getCode().contains("unknown.enum.constant")
+                        && !d.getCode().contains("annotation.method.not.found")
+                        && !d.getCode().contains("class.file"))
+                .toList();
+        assertTrue(unexpected.isEmpty(), () -> e + " compiles with warnings:\n" + unexpected);
         return output;
     }
 

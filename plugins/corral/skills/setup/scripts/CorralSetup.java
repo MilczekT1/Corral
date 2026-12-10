@@ -680,6 +680,7 @@ final class Canaries {
                     main("corral.java.serializable-must-declare-serial-version-uid", List.of(), type, """
                     import java.io.Serializable;
 
+                    @SuppressWarnings("serial")
                     public final class @@ implements Serializable {
                     }
                     """);
