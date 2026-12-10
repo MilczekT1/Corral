@@ -1,5 +1,6 @@
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -14,9 +15,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -1328,9 +1331,349 @@ enum Status { PASS, FAIL, UNVERIFIED }
 record LineResult(int number, Status status, String summary, List<String> details) {
 }
 
+record ModuleConfig(Module module, Path archunitFile, Map<String, String> archunit,
+        Path corralFile, Map<String, String> corral, Path storeDir) {
+
+    static final String STORE_PATH_KEY = "freeze.store.default.path";
+    private static final String DEFAULT_STORE = "archunit_store";
+
+    static ModuleConfig read(Module module) {
+        Path archunitFile = module.dir().resolve("src/test/resources/archunit.properties");
+        Path corralFile = module.dir().resolve("src/test/resources/corral.properties");
+        Map<String, String> archunit = properties(archunitFile);
+        Map<String, String> corral = properties(corralFile);
+        String configured = archunit.getOrDefault(STORE_PATH_KEY, "");
+        Path storeDir = module.dir().resolve(configured.isBlank() ? DEFAULT_STORE : configured).normalize();
+        return new ModuleConfig(module, archunitFile, archunit, corralFile, corral, storeDir);
+    }
+
+    private static Map<String, String> properties(Path file) {
+        if (!Files.isRegularFile(file)) {
+            return Map.of();
+        }
+        String text = ModuleScan.read(file);
+        Properties properties = new Properties();
+        try {
+            properties.load(new StringReader(text.startsWith("﻿") ? text.substring(1) : text));
+        } catch (IOException | IllegalArgumentException e) {
+            throw new SetupException("cannot parse " + file + ": " + e.getMessage());
+        }
+        Map<String, String> values = new TreeMap<>();
+        properties.stringPropertyNames().forEach(key -> values.put(key, properties.getProperty(key).strip()));
+        return values;
+    }
+}
+
+final class Ci {
+
+    private static final List<String> OTHER = List.of("Jenkinsfile", ".gitlab-ci.yml", ".circleci/config.yml",
+            "azure-pipelines.yml", "bitbucket-pipelines.yml", ".travis.yml");
+
+    private Ci() {
+    }
+
+    static List<Path> githubWorkflows(Path root) {
+        Path directory = root.resolve(".github/workflows");
+        if (!Files.isDirectory(directory)) {
+            return List.of();
+        }
+        try (Stream<Path> files = Files.list(directory)) {
+            return files.filter(file -> Files.isRegularFile(file)
+                            && (file.getFileName().toString().endsWith(".yml")
+                                    || file.getFileName().toString().endsWith(".yaml")))
+                    .sorted().toList();
+        } catch (IOException e) {
+            throw new SetupException("cannot read " + directory + ": " + e.getMessage());
+        }
+    }
+
+    static List<Path> otherCiFiles(Path root) {
+        return OTHER.stream().map(root::resolve).filter(Files::isRegularFile).toList();
+    }
+}
+
+final class FilesChecks {
+
+    private static final String FORMAT_CLASS = "io.github.milczekt1.corral.format.AgentFriendlyFailureDisplayFormat";
+    private static final List<String> STORE_WRITE_SWITCHES = List.of("freeze.store.default.allowStoreCreation",
+            "freeze.store.default.allowStoreUpdate", "freeze.refreeze");
+    private static final Set<String> CORRAL_KEYS = Set.of("corral.base-package", "corral.property-prefix",
+            "corral.ignore-patterns.fail", "corral.generated-sources");
+    private static final Pattern PACKAGE_NAME =
+            Pattern.compile("^[A-Za-z_$][A-Za-z0-9_$]*+(?:\\.[A-Za-z_$][A-Za-z0-9_$]*+)*+$");
+    private static final Pattern PROPERTY_NAME = Pattern.compile("^[a-z0-9][a-z0-9-]*+(?:\\.[a-z0-9][a-z0-9-]*+)*+$");
+    private static final Pattern RULE_ID = Pattern.compile("^[a-z0-9]++(?:\\.[a-z0-9-]++)++$");
+    private static final Pattern BUILD_LINE = Pattern.compile(
+            "(mvnw|mvn|gradlew|gradle)\\b.*\\b(test|verify|install|package|build|check)\\b");
+    private static final String ALLOW_STORE_UPDATE_OFF = "-Darchunit.freeze.store.default.allowStoreUpdate=false";
+    private static final int GIT_TIMEOUT_SECONDS = 30;
+
+    private FilesChecks() {
+    }
+
+    static LineResult line2(Repo repo) {
+        List<String> failures = new ArrayList<>();
+        for (Module module : repo.modulesWithCode()) {
+            String name = module.name();
+            ModuleConfig config;
+            try {
+                config = ModuleConfig.read(module);
+            } catch (SetupException e) {
+                failures.add(name + ": " + e.getMessage());
+                continue;
+            }
+            if (!Files.isRegularFile(config.archunitFile())) {
+                failures.add(name + ": " + repo.relative(config.archunitFile()) + " does not exist");
+                continue;
+            }
+            Map<String, String> values = config.archunit();
+            if (values.getOrDefault(ModuleConfig.STORE_PATH_KEY, "").isBlank()) {
+                failures.add(name + ": " + ModuleConfig.STORE_PATH_KEY + " is missing or blank");
+            }
+            if (!FORMAT_CLASS.equals(values.get("failureDisplayFormat"))) {
+                failures.add(name + ": failureDisplayFormat must be " + FORMAT_CLASS);
+            }
+            if (!values.containsKey("freeze.store")) {
+                failures.add(name + ": freeze.store is missing");
+            }
+            for (String key : STORE_WRITE_SWITCHES) {
+                if (values.containsKey(key)) {
+                    failures.add(name + ": " + key + " is set; remove it so the store stays read-only in CI");
+                }
+            }
+        }
+        return result(2, failures, "archunit.properties is complete and does not unlock the store",
+                " problem(s) in archunit.properties");
+    }
+
+    static LineResult line3(Repo repo, List<ArchitectureTest> tests) {
+        List<String> failures = new ArrayList<>();
+        for (Module module : repo.modulesWithCode()) {
+            ModuleConfig config;
+            try {
+                config = ModuleConfig.read(module);
+            } catch (SetupException e) {
+                failures.add(module.name() + ": " + e.getMessage());
+                continue;
+            }
+            Map<String, String> corral = config.corral();
+            Set<String> required = new TreeSet<>();
+            for (ArchitectureTest test : tests) {
+                if (test.module().equals(module)) {
+                    for (String className : test.wiredCatalogClasses()) {
+                        Catalog.entries().stream().filter(entry -> entry.className().equals(className))
+                                .forEach(entry -> required.addAll(entry.requiredSettings()));
+                    }
+                }
+            }
+            for (String key : required) {
+                if (corral.getOrDefault(key, "").isBlank()) {
+                    failures.add(module.name() + ": " + key + " is required by a wired rule and is missing or blank in "
+                            + repo.relative(config.corralFile()));
+                }
+            }
+            corral.forEach((key, value) -> problemWith(key, value)
+                    .ifPresent(problem -> failures.add(module.name() + ": " + key + " " + problem)));
+        }
+        return result(3, failures, "corral.properties holds every required setting and only valid keys",
+                " problem(s) in corral.properties");
+    }
+
+    private static Optional<String> problemWith(String key, String value) {
+        if (!key.startsWith("corral.")) {
+            return Optional.empty();
+        }
+        if (key.equals("corral.base-package")) {
+            return PACKAGE_NAME.matcher(value).matches() ? Optional.empty()
+                    : Optional.of("'" + value + "' is not a Java package name");
+        }
+        if (key.equals("corral.property-prefix")) {
+            return PROPERTY_NAME.matcher(value).matches() ? Optional.empty()
+                    : Optional.of("'" + value + "' is not a Spring Boot property name: dot-separated elements of"
+                            + " lower-case letters, digits and '-'");
+        }
+        if (key.equals("corral.generated-sources")) {
+            return value.isBlank() ? Optional.of("lists no directory") : Optional.empty();
+        }
+        if (key.startsWith("corral.exclude.")) {
+            String id = key.substring("corral.exclude.".length());
+            if (!RULE_ID.matcher(id).matches()) {
+                return Optional.of("is not the shape of an exclusion; '" + id + "' is not a rule id");
+            }
+            return value.isBlank() ? Optional.of("needs a reason as the value") : Optional.empty();
+        }
+        return CORRAL_KEYS.contains(key) ? Optional.empty() : Optional.of("is not a key Corral defines");
+    }
+
+    static LineResult line7(Repo repo) {
+        List<String> failures = new ArrayList<>();
+        List<String> unverified = new ArrayList<>();
+        for (Module module : repo.modulesWithCode()) {
+            ModuleConfig config;
+            try {
+                config = ModuleConfig.read(module);
+            } catch (SetupException e) {
+                unverified.add(module.name() + ": " + e.getMessage());
+                continue;
+            }
+            String stored = repo.relative(config.storeDir()) + "/stored.rules";
+            int exit = gitCheckIgnore(repo.root(), stored);
+            if (exit == 0) {
+                failures.add(module.name() + ": git ignores " + stored + "; remove the matching .gitignore rule");
+            } else if (exit != 1) {
+                unverified.add(module.name() + ": git cannot check " + stored + " (not a git work tree?)");
+            }
+        }
+        List<String> details = new ArrayList<>(failures);
+        details.addAll(unverified);
+        if (!failures.isEmpty()) {
+            return new LineResult(7, Status.FAIL, failures.size() + " freeze store(s) ignored by git", details);
+        }
+        if (!unverified.isEmpty()) {
+            return new LineResult(7, Status.UNVERIFIED, "git could not check the freeze store", details);
+        }
+        return new LineResult(7, Status.PASS, "no freeze store is ignored by git", details);
+    }
+
+    private static int gitCheckIgnore(Path root, String path) {
+        try {
+            Process process = new ProcessBuilder("git", "-C", root.toString(), "check-ignore", "-q", "--", path)
+                    .redirectErrorStream(true).start();
+            process.getInputStream().readAllBytes();
+            if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return -1;
+            }
+            return process.exitValue();
+        } catch (IOException e) {
+            return -1;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return -1;
+        }
+    }
+
+    static LineResult line8(Repo repo) {
+        List<String> found = new ArrayList<>();
+        for (Module module : repo.modules()) {
+            Path src = module.dir().resolve("src");
+            if (!Files.isDirectory(src)) {
+                continue;
+            }
+            try (Stream<Path> sets = Files.list(src)) {
+                for (Path resources : (Iterable<Path>) sets.map(set -> set.resolve("resources")).sorted()::iterator) {
+                    if (Files.isDirectory(resources)) {
+                        try (Stream<Path> walk = Files.walk(resources)) {
+                            walk.filter(file -> file.getFileName().toString().equals("archunit_ignore_patterns.txt"))
+                                    .forEach(file -> found.add(repo.relative(file)));
+                        }
+                    }
+                }
+            } catch (IOException e) {
+                throw new SetupException("cannot scan " + src + ": " + e.getMessage());
+            }
+        }
+        Collections.sort(found);
+        return result(8, found, "no archunit_ignore_patterns.txt", " archunit_ignore_patterns.txt file(s)");
+    }
+
+    static LineResult line10(Repo repo) {
+        List<Path> workflows = Ci.githubWorkflows(repo.root());
+        if (workflows.isEmpty()) {
+            List<Path> others = Ci.otherCiFiles(repo.root());
+            if (others.isEmpty()) {
+                return new LineResult(10, Status.UNVERIFIED, "no CI found", List.of());
+            }
+            return new LineResult(10, Status.UNVERIFIED, "CI is not GitHub Actions; read it to confirm the store guard",
+                    others.stream().map(repo::relative).toList());
+        }
+        List<String> storePaths = new ArrayList<>();
+        for (Module module : repo.modulesWithCode()) {
+            Path store = ModuleConfig.read(module).storeDir();
+            storePaths.add(module.dir().relativize(store).toString().replace('\\', '/'));
+        }
+        for (Path workflow : workflows) {
+            for (List<String> job : jobs(ModuleScan.read(workflow))) {
+                if (guards(job, storePaths, repo.tool() == BuildTool.MAVEN)) {
+                    return new LineResult(10, Status.PASS,
+                            "CI fails when the build changes a freeze store (" + repo.relative(workflow) + ")", List.of());
+                }
+            }
+        }
+        return new LineResult(10, Status.FAIL, "no GitHub workflow job fails when the build changes a freeze store",
+                List.of("after the build step, run git status --porcelain over " + String.join(", ", storePaths)
+                        + " and fail on output, in the same job"));
+    }
+
+    private static boolean guards(List<String> job, List<String> storePaths, boolean maven) {
+        for (int build = 0; build < job.size(); build++) {
+            String line = job.get(build);
+            if (!BUILD_LINE.matcher(line).find()) {
+                continue;
+            }
+            if (maven && line.contains(ALLOW_STORE_UPDATE_OFF)) {
+                return true;
+            }
+            for (int diff = build + 1; diff < job.size(); diff++) {
+                if (job.get(diff).contains("git status --porcelain") && namesEvery(job.subList(diff, job.size()), storePaths)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean namesEvery(List<String> lines, List<String> storePaths) {
+        return storePaths.stream().allMatch(path -> lines.stream().anyMatch(line -> line.contains(path)));
+    }
+
+    private static List<List<String>> jobs(String workflow) {
+        List<List<String>> jobs = new ArrayList<>();
+        List<String> current = null;
+        boolean inJobs = false;
+        int jobIndent = -1;
+        for (String raw : workflow.split("\\R", -1)) {
+            String trimmed = raw.strip();
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            int indent = raw.length() - raw.stripLeading().length();
+            if (indent == 0) {
+                inJobs = trimmed.equals("jobs:");
+                current = null;
+                jobIndent = -1;
+            } else if (inJobs) {
+                if (jobIndent < 0) {
+                    jobIndent = indent;
+                }
+                if (indent == jobIndent) {
+                    current = new ArrayList<>();
+                    jobs.add(current);
+                }
+                if (current != null) {
+                    current.add(raw);
+                }
+            }
+        }
+        return jobs;
+    }
+
+    static LineResult line11(Repo repo) {
+        List<String> found = Marker.find(repo.root()).stream().map(repo::relative).toList();
+        return result(11, found, "no temporary setup file is left behind", " leftover setup file(s); delete them");
+    }
+
+    private static LineResult result(int number, List<String> failures, String passSummary, String failSuffix) {
+        if (failures.isEmpty()) {
+            return new LineResult(number, Status.PASS, passSummary, List.of());
+        }
+        return new LineResult(number, Status.FAIL, failures.size() + failSuffix, failures);
+    }
+}
+
 final class Check {
 
-    private static final List<Integer> IMPLEMENTED = List.of(1, 9);
+    private static final List<Integer> IMPLEMENTED = List.of(1, 2, 3, 7, 8, 9, 10, 11);
 
     private Check() {
     }
@@ -1344,7 +1687,7 @@ final class Check {
         Map<Integer, LineResult> results = new TreeMap<>();
         for (int number : IMPLEMENTED) {
             if (only.isEmpty() || only.contains(number)) {
-                results.put(number, number == 1 ? line1(repo, tests) : line9(repo, tests));
+                results.put(number, line(number, repo, tests));
             }
         }
         int[] counts = new int[Status.values().length];
@@ -1358,6 +1701,19 @@ final class Check {
         out.println("result: " + failed + " failed, " + unverified + " unverified, "
                 + counts[Status.PASS.ordinal()] + " passed");
         return failed > 0 || strict && unverified > 0 ? 1 : 0;
+    }
+
+    private static LineResult line(int number, Repo repo, List<ArchitectureTest> tests) {
+        return switch (number) {
+            case 1 -> line1(repo, tests);
+            case 2 -> FilesChecks.line2(repo);
+            case 3 -> FilesChecks.line3(repo, tests);
+            case 7 -> FilesChecks.line7(repo);
+            case 8 -> FilesChecks.line8(repo);
+            case 9 -> line9(repo, tests);
+            case 10 -> FilesChecks.line10(repo);
+            default -> FilesChecks.line11(repo);
+        };
     }
 
     private static LineResult line1(Repo repo, List<ArchitectureTest> tests) {
