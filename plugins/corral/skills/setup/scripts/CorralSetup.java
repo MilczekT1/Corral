@@ -50,6 +50,9 @@ public final class CorralSetup {
             + "             --canaries <dir> also writes each entry's canary files there\n"
             + "  detect     report the build tool, the modules and what each module's build resolves;\n"
             + "             --build maven|gradle picks the build tool\n"
+            + "  configure  write the architecture tests and the properties files;\n"
+            + "             --select <Name,...> --shared <module> --shared-package <pkg> --package <module>=<pkg>\n"
+            + "             --property-prefix <p> --build maven|gradle\n"
             + "  check      verify the wiring in [repo]; --only <n,...> selects lines, --strict fails on\n"
             + "             UNVERIFIED, --build maven|gradle picks the build tool";
 
@@ -68,6 +71,9 @@ public final class CorralSetup {
                 case "catalog" -> catalog(parsed, out);
                 case "detect" -> {
                     return Detect.run(parsed.repo(), parsed.option("build"), out);
+                }
+                case "configure" -> {
+                    return Configure.run(parsed, out);
                 }
                 case "check" -> {
                     return check(parsed, out);
@@ -1786,7 +1792,7 @@ final class FilesChecks {
             "freeze.store.default.allowStoreUpdate", "freeze.refreeze");
     private static final Set<String> CORRAL_KEYS = Set.of("corral.base-package", "corral.property-prefix",
             "corral.ignore-patterns.fail", "corral.generated-sources");
-    private static final Pattern PACKAGE_NAME =
+    static final Pattern PACKAGE_NAME =
             Pattern.compile("^[A-Za-z_$][A-Za-z0-9_$]*+(?:\\.[A-Za-z_$][A-Za-z0-9_$]*+)*+$");
     private static final Pattern PROPERTY_NAME = Pattern.compile("^[a-z0-9][a-z0-9-]*+(?:\\.[a-z0-9][a-z0-9-]*+)*+$");
     private static final Pattern RULE_ID = Pattern.compile("^[a-z0-9]++(?:\\.[a-z0-9-]++)++$");
@@ -1866,7 +1872,7 @@ final class FilesChecks {
                 " problem(s) in corral.properties");
     }
 
-    private static Optional<String> problemWith(String key, String value) {
+    static Optional<String> problemWith(String key, String value) {
         if (!key.startsWith("corral.")) {
             return Optional.empty();
         }
@@ -2486,7 +2492,7 @@ final class Detect {
         }
     }
 
-    private static String basePackage(Module module) {
+    static String basePackage(Module module) {
         List<Path> files = new ArrayList<>(ModuleScan.sources(module.dir(), "src/main/java", ".java"));
         files.addAll(ModuleScan.sources(module.dir(), "src/main/java", ".kt"));
         files.addAll(ModuleScan.sources(module.dir(), "src/main/kotlin", ".kt"));
@@ -2520,5 +2526,381 @@ final class Detect {
             }
         }
         return common == null || common.isEmpty() ? null : String.join(".", common);
+    }
+}
+
+final class PropertiesFile {
+
+    private static final Pattern LINE = Pattern.compile("[^\\r\\n]*(?:\\r\\n|\\r|\\n|$)");
+
+    private record Entry(String key, String text) {
+
+        String terminator() {
+            int end = text.length();
+            int start = end;
+            while (start > 0 && (text.charAt(start - 1) == '\r' || text.charAt(start - 1) == '\n')) {
+                start--;
+            }
+            return text.substring(start);
+        }
+    }
+
+    private final List<Entry> entries = new ArrayList<>();
+    private final String separator;
+
+    private PropertiesFile(String text) {
+        List<String> physical = new ArrayList<>();
+        Matcher matcher = LINE.matcher(text);
+        while (matcher.find() && matcher.end() > matcher.start()) {
+            physical.add(matcher.group());
+        }
+        String first = physical.stream().map(line -> new Entry(null, line).terminator())
+                .filter(terminator -> !terminator.isEmpty()).findFirst().orElse("\n");
+        separator = first;
+        for (int i = 0; i < physical.size(); i++) {
+            StringBuilder logical = new StringBuilder(physical.get(i));
+            while (continues(logical.toString()) && i + 1 < physical.size()) {
+                logical.append(physical.get(++i));
+            }
+            entries.add(new Entry(keyOf(logical.toString()), logical.toString()));
+        }
+    }
+
+    static PropertiesFile parse(String text) {
+        return new PropertiesFile(text);
+    }
+
+    private static boolean continues(String logical) {
+        String body = logical.substring(0, logical.length() - new Entry(null, logical).terminator().length());
+        String stripped = body.stripLeading();
+        if (stripped.startsWith("#") || stripped.startsWith("!")) {
+            return false;
+        }
+        int slashes = 0;
+        for (int i = body.length() - 1; i >= 0 && body.charAt(i) == '\\'; i--) {
+            slashes++;
+        }
+        return slashes % 2 == 1;
+    }
+
+    private static String keyOf(String logical) {
+        Properties properties = loaded(logical);
+        return properties.isEmpty() ? null : properties.stringPropertyNames().iterator().next();
+    }
+
+    private static Properties loaded(String text) {
+        Properties properties = new Properties();
+        try {
+            properties.load(new StringReader(text));
+        } catch (IOException | IllegalArgumentException e) {
+            throw new SetupException("cannot parse properties: " + e.getMessage());
+        }
+        return properties;
+    }
+
+    boolean has(String key) {
+        return entries.stream().anyMatch(entry -> key.equals(entry.key()));
+    }
+
+    String get(String key) {
+        for (int i = entries.size() - 1; i >= 0; i--) {
+            if (key.equals(entries.get(i).key())) {
+                return loaded(entries.get(i).text()).getProperty(key).strip();
+            }
+        }
+        return null;
+    }
+
+    void set(String key, String value) {
+        for (int i = entries.size() - 1; i >= 0; i--) {
+            if (key.equals(entries.get(i).key())) {
+                entries.set(i, new Entry(key, key + "=" + value + entries.get(i).terminator()));
+                return;
+            }
+        }
+        if (!entries.isEmpty() && entries.get(entries.size() - 1).terminator().isEmpty()) {
+            Entry last = entries.remove(entries.size() - 1);
+            entries.add(new Entry(last.key(), last.text() + separator));
+        }
+        entries.add(new Entry(key, key + "=" + value + separator));
+    }
+
+    boolean remove(String key) {
+        return entries.removeIf(entry -> key.equals(entry.key()));
+    }
+
+    String text() {
+        return entries.stream().map(Entry::text).collect(Collectors.joining());
+    }
+}
+
+record PlannedFile(Path path, String content, List<String> messages) {
+}
+
+final class Configure {
+
+    private static final String PREFIX_KEY = "corral.property-prefix";
+    private static final String FORMAT_KEY = "failureDisplayFormat";
+    private static final String STORE_PATH_KEY = ModuleConfig.STORE_PATH_KEY;
+    private static final String STORE_KEY = "freeze.store";
+    private static final String FORMAT_CLASS = "io.github.milczekt1.corral.format.AgentFriendlyFailureDisplayFormat";
+    private static final String STORE_CLASS = "io.github.milczekt1.corral.store.EmptyOmittingViolationStore";
+    private static final String STORE_PATH = "src/test/resources/archunit/frozen";
+    private static final List<String> STORE_WRITE_SWITCHES = List.of("freeze.store.default.allowStoreCreation",
+            "freeze.store.default.allowStoreUpdate", "freeze.refreeze");
+    private static final String RULES_CLASS = "ArchitectureRules";
+    private static final String TEST_FILE = "ArchitectureTest.java";
+    private static final String ARCH_TEST = "com.tngtech.archunit.junit.ArchTest";
+    private static final String ARCH_TESTS = "com.tngtech.archunit.junit.ArchTests";
+
+    private Configure() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        List<CatalogEntry> selection = selection(args);
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        String sharedModule = args.option("shared");
+        if (sharedModule != null && repo.modules().stream().noneMatch(module -> module.name().equals(sharedModule))) {
+            throw new SetupException("--shared " + sharedModule + " is not a module of the build; modules: "
+                    + repo.modules().stream().map(Module::name).toList());
+        }
+        String prefix = prefix(args, selection);
+        List<Module> modules = repo.modulesWithCode().stream()
+                .filter(module -> !module.name().equals(sharedModule)).toList();
+        if (modules.isEmpty()) {
+            throw new SetupException("no module with main code to configure");
+        }
+        Map<Module, String> packages = basePackages(args, repo, modules);
+        List<PlannedFile> plan = new ArrayList<>();
+        String sharedPackage = null;
+        if (sharedModule != null) {
+            sharedPackage = sharedPackage(args, packages);
+            plan.add(sharedRules(repo, sharedModule, sharedPackage, selection));
+        }
+        for (Module module : modules) {
+            plan.add(architectureTest(repo, module, packages.get(module), selection, sharedPackage));
+            plan.add(archunitProperties(repo, module));
+            if (prefix != null) {
+                plan.add(corralProperties(repo, module, prefix));
+            }
+        }
+        for (PlannedFile file : plan) {
+            write(repo, file, out);
+        }
+        return 0;
+    }
+
+    private static List<CatalogEntry> selection(Args args) {
+        Set<String> names = new LinkedHashSet<>();
+        for (String value : args.options("select")) {
+            for (String name : value.split(",")) {
+                if (!name.isBlank()) {
+                    names.add(name.strip());
+                }
+            }
+        }
+        if (names.isEmpty()) {
+            throw new SetupException("--select <Name,...> is required; run 'catalog' for the names");
+        }
+        for (String name : names) {
+            if (Catalog.entries().stream().noneMatch(entry -> entry.simpleName().equals(name))) {
+                throw new SetupException("--select names an unknown rule or group: " + name
+                        + "; run 'catalog' for the names");
+            }
+        }
+        List<CatalogEntry> selected = Catalog.entries().stream()
+                .filter(entry -> names.contains(entry.simpleName())).toList();
+        for (CatalogEntry entry : selected) {
+            for (CatalogEntry parent : selected) {
+                if (parent.className().equals(entry.nestedIn())) {
+                    throw new SetupException("--select names " + parent.simpleName() + " together with "
+                            + entry.simpleName() + ", which it contains; select one of them");
+                }
+            }
+        }
+        return selected;
+    }
+
+    private static String prefix(Args args, List<CatalogEntry> selection) {
+        String prefix = args.option("property-prefix");
+        boolean required = selection.stream().anyMatch(entry -> entry.requiredSettings().contains(PREFIX_KEY));
+        if (required && prefix == null) {
+            throw new SetupException("the selection needs " + PREFIX_KEY + "; pass --property-prefix <prefix>");
+        }
+        if (!required) {
+            return null;
+        }
+        FilesChecks.problemWith(PREFIX_KEY, prefix).ifPresent(problem -> {
+            throw new SetupException("--property-prefix '" + prefix + "' " + problem);
+        });
+        return prefix;
+    }
+
+    private static Map<Module, String> basePackages(Args args, Repo repo, List<Module> modules) {
+        Map<String, String> overrides = new LinkedHashMap<>();
+        for (String value : args.options("package")) {
+            int equals = value.indexOf('=');
+            if (equals <= 0 || equals == value.length() - 1) {
+                throw new SetupException("--package takes <module>=<package>, not '" + value + "'");
+            }
+            String module = value.substring(0, equals);
+            String name = value.substring(equals + 1);
+            if (repo.modules().stream().noneMatch(candidate -> candidate.name().equals(module))) {
+                throw new SetupException("--package names a module that is not in the build: " + module);
+            }
+            if (!FilesChecks.PACKAGE_NAME.matcher(name).matches()) {
+                throw new SetupException("--package " + value + ": '" + name + "' is not a Java package name");
+            }
+            overrides.put(module, name);
+        }
+        Map<Module, String> packages = new LinkedHashMap<>();
+        for (Module module : modules) {
+            String base = overrides.getOrDefault(module.name(), Detect.basePackage(module));
+            if (base == null) {
+                throw new SetupException("module " + module.name() + " has no common base package; pass --package "
+                        + module.name() + "=<package>");
+            }
+            packages.put(module, base);
+        }
+        return packages;
+    }
+
+    private static String sharedPackage(Args args, Map<Module, String> packages) {
+        String name = args.option("shared-package");
+        if (name == null) {
+            String common = Detect.commonPackage(new ArrayList<>(packages.values()));
+            if (common == null) {
+                throw new SetupException("the modules share no base package; pass --shared-package <package>");
+            }
+            return common + ".architecture";
+        }
+        if (!FilesChecks.PACKAGE_NAME.matcher(name).matches()) {
+            throw new SetupException("--shared-package '" + name + "' is not a Java package name");
+        }
+        return name;
+    }
+
+    private static PlannedFile sharedRules(Repo repo, String sharedModule, String packageName,
+            List<CatalogEntry> selection) {
+        Module module = repo.modules().stream().filter(candidate -> candidate.name().equals(sharedModule))
+                .findFirst().orElseThrow();
+        Path path = sourceFile(repo, module, "src/main/java", packageName, RULES_CLASS + ".java");
+        Set<String> imports = new TreeSet<>(List.of(ARCH_TEST, ARCH_TESTS));
+        selection.forEach(entry -> imports.add(entry.className()));
+        StringBuilder text = new StringBuilder("package " + packageName + ";\n\n");
+        imports.forEach(line -> text.append("import ").append(line).append(";\n"));
+        text.append("\npublic final class ").append(RULES_CLASS).append(" {\n");
+        selection.forEach(entry -> text.append(field("public static final", entry)));
+        text.append("\n    private ").append(RULES_CLASS).append("() {\n    }\n}\n");
+        return new PlannedFile(path, text.toString(), List.of());
+    }
+
+    private static PlannedFile architectureTest(Repo repo, Module module, String base, List<CatalogEntry> selection,
+            String sharedPackage) {
+        String packageName = base + ".architecture";
+        Path path = sourceFile(repo, module, "src/test/java", packageName, TEST_FILE);
+        Set<String> imports = new TreeSet<>(List.of("com.tngtech.archunit.junit.AnalyzeClasses", ARCH_TEST, ARCH_TESTS,
+                "io.github.milczekt1.corral.scope.CurrentModuleLocations"));
+        StringBuilder body = new StringBuilder();
+        if (sharedPackage != null) {
+            if (!sharedPackage.equals(packageName)) {
+                imports.add(sharedPackage + "." + RULES_CLASS);
+            }
+            body.append("\n    @ArchTest\n    static final ArchTests rules = ArchTests.in(").append(RULES_CLASS)
+                    .append(".class);\n");
+        } else {
+            selection.forEach(entry -> imports.add(entry.className()));
+            selection.forEach(entry -> body.append(field("static final", entry)));
+        }
+        StringBuilder text = new StringBuilder("package " + packageName + ";\n\n");
+        imports.forEach(line -> text.append("import ").append(line).append(";\n"));
+        text.append("\n@AnalyzeClasses(locations = CurrentModuleLocations.class)\nclass ArchitectureTest {\n")
+                .append(body).append("}\n");
+        return new PlannedFile(path, text.toString(), List.of());
+    }
+
+    private static Path sourceFile(Repo repo, Module module, String sourceDir, String packageName, String file) {
+        Path path = module.dir().resolve(sourceDir).resolve(packageName.replace('.', '/')).resolve(file);
+        if (Files.exists(path)) {
+            throw new SetupException(repo.relative(path) + " already exists; configure does not overwrite it."
+                    + " Delete it or wire the rules by hand");
+        }
+        return path;
+    }
+
+    private static String field(String modifiers, CatalogEntry entry) {
+        return "\n    @ArchTest\n    " + modifiers + " ArchTests " + fieldName(entry) + " = ArchTests.in("
+                + entry.simpleName() + ".class);\n";
+    }
+
+    private static String fieldName(CatalogEntry entry) {
+        String name = entry.simpleName();
+        for (String suffix : List.of("RulesGroup", "Rule")) {
+            if (name.endsWith(suffix) && name.length() > suffix.length()) {
+                name = name.substring(0, name.length() - suffix.length());
+                break;
+            }
+        }
+        return Character.toLowerCase(name.charAt(0)) + name.substring(1);
+    }
+
+    private static PlannedFile archunitProperties(Repo repo, Module module) {
+        Path path = module.dir().resolve("src/test/resources/archunit.properties");
+        if (!Files.isRegularFile(path)) {
+            return new PlannedFile(path, STORE_PATH_KEY + "=" + STORE_PATH + "\n" + FORMAT_KEY + "=" + FORMAT_CLASS
+                    + "\n" + STORE_KEY + "=" + STORE_CLASS + "\n", List.of("wrote: " + repo.relative(path)));
+        }
+        PropertiesFile file = PropertiesFile.parse(ModuleScan.read(path));
+        List<String> changed = new ArrayList<>();
+        if (!file.has(STORE_PATH_KEY)) {
+            file.set(STORE_PATH_KEY, STORE_PATH);
+            changed.add(STORE_PATH_KEY);
+        }
+        if (!FORMAT_CLASS.equals(file.get(FORMAT_KEY))) {
+            file.set(FORMAT_KEY, FORMAT_CLASS);
+            changed.add(FORMAT_KEY);
+        }
+        if (!file.has(STORE_KEY)) {
+            file.set(STORE_KEY, STORE_CLASS);
+            changed.add(STORE_KEY);
+        }
+        List<String> messages = new ArrayList<>();
+        if (!changed.isEmpty()) {
+            messages.add("updated: " + repo.relative(path) + " (" + String.join(", ", changed) + ")");
+        }
+        for (String key : STORE_WRITE_SWITCHES) {
+            if (file.remove(key)) {
+                messages.add("removed: " + repo.relative(path) + " " + key);
+            }
+        }
+        return new PlannedFile(path, file.text(), messages);
+    }
+
+    private static PlannedFile corralProperties(Repo repo, Module module, String prefix) {
+        Path path = module.dir().resolve("src/test/resources/corral.properties");
+        if (!Files.isRegularFile(path)) {
+            return new PlannedFile(path, PREFIX_KEY + "=" + prefix + "\n", List.of("wrote: " + repo.relative(path)));
+        }
+        PropertiesFile file = PropertiesFile.parse(ModuleScan.read(path));
+        if (prefix.equals(file.get(PREFIX_KEY))) {
+            return new PlannedFile(path, file.text(), List.of());
+        }
+        file.set(PREFIX_KEY, prefix);
+        return new PlannedFile(path, file.text(), List.of("updated: " + repo.relative(path) + " (" + PREFIX_KEY + ")"));
+    }
+
+    private static void write(Repo repo, PlannedFile file, PrintStream out) {
+        List<String> messages = file.messages().isEmpty() && !Files.exists(file.path())
+                ? List.of("wrote: " + repo.relative(file.path())) : file.messages();
+        try {
+            if (Files.isRegularFile(file.path()) && ModuleScan.read(file.path()).equals(file.content())) {
+                return;
+            }
+            Files.createDirectories(file.path().getParent());
+            Files.writeString(file.path(), file.content(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new SetupException("cannot write " + file.path() + ": " + e.getMessage());
+        }
+        messages.forEach(out::println);
     }
 }
