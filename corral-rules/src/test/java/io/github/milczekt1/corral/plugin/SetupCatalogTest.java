@@ -9,6 +9,7 @@ import io.github.milczekt1.corral.groups.EveryPublishedGroup;
 import io.github.milczekt1.corral.groups.EveryStandaloneRule;
 import io.github.milczekt1.corral.reflect.PublishedRules;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -64,7 +65,7 @@ class SetupCatalogTest {
         }
 
         String line() {
-            return String.join("\t", fields);
+            return String.join("\t", Arrays.copyOf(fields, 7)) + "\t-\t-\t-";
         }
     }
 
