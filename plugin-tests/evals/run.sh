@@ -85,6 +85,15 @@ for name in "${cases[@]}"; do
           fi
         done
       fi
+      keeps="$(prop "$expect" keeps-line)"
+      if [ -n "$keeps" ]; then
+        file="${keeps%%|*}"
+        line="${keeps#*|}"
+        if ! grep -qxF -- "$line" "$dir/$file"; then
+          printf 'lost from %s: %s\n' "$file" "$line"
+          pass=0
+        fi
+      fi
       ;;
     stop)
       touched="$({ git -C "$dir" diff --name-only "$base"; git -C "$dir" ls-files --others --exclude-standard; } |
@@ -102,6 +111,12 @@ for name in "${cases[@]}"; do
       pass=0
       ;;
   esac
+  instructions="$({ git -C "$dir" diff --name-only "$base"; git -C "$dir" ls-files --others; } |
+    grep -E '(^|/)(CLAUDE|AGENTS)\.md$' || true)"
+  if [ -n "$instructions" ]; then
+    echo "instructions file written: $instructions"
+    pass=0
+  fi
 
   if [ $pass -eq 1 ]; then echo "PASS $name $dir"; else echo "FAIL $name $dir"; failed=1; fi
 done
