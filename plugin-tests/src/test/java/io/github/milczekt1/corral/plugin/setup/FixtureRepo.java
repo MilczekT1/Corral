@@ -6,7 +6,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
@@ -16,6 +19,7 @@ final class FixtureRepo {
 
     private static final Path AFTER = Path.of("src", "test", "resources", "fixtures", "after");
     private static final Path CASES = Path.of("evals", "cases");
+    private static final Path GRADLE_WRAPPER = Path.of("src", "test", "resources", "gradle-wrapper");
     private static final String VERSION = System.getProperty("corral.version");
 
     private FixtureRepo() {
@@ -35,12 +39,29 @@ final class FixtureRepo {
             if (Files.exists(target.resolve("pom.xml"))) {
                 copyMavenWrapper(target);
             }
+            if (Files.exists(target.resolve("settings.gradle")) || Files.exists(target.resolve("settings.gradle.kts"))) {
+                copyGradleWrapper(target);
+            }
             git(target, "init", "-q");
             git(target, "add", "-A");
             git(target, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init");
             return target;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        }
+    }
+
+    static void assertFreshCorralInstalled() {
+        String localRepository = System.getProperty("corral.local-repository");
+        if (VERSION == null || localRepository == null) {
+            throw new IllegalStateException(
+                    "system properties corral.version and corral.local-repository are not set; run the tests through Maven");
+        }
+        String jar = "corral-rules-" + VERSION + ".jar";
+        Path installed = Path.of(localRepository, "io", "github", "milczekt1", "corral-rules", VERSION, jar);
+        Path built = Path.of("..", "corral-rules", "target", jar);
+        if (!Files.isRegularFile(installed) || !Files.isRegularFile(built) || !sha256(installed).equals(sha256(built))) {
+            throw new AssertionError("run ./mvnw install first: the nested builds resolve Corral from the local repository");
         }
     }
 
@@ -102,6 +123,23 @@ final class FixtureRepo {
             throw new IOException("cannot make mvnw executable");
         }
         copyTree(repoRoot.resolve(".mvn").resolve("wrapper"), target.resolve(".mvn").resolve("wrapper"));
+    }
+
+    private static void copyGradleWrapper(Path target) throws IOException {
+        copyTree(GRADLE_WRAPPER, target);
+        if (!target.resolve("gradlew").toFile().setExecutable(true)) {
+            throw new IOException("cannot make gradlew executable");
+        }
+    }
+
+    private static String sha256(Path file) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static void git(Path dir, String... args) throws IOException {

@@ -1,7 +1,9 @@
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.PrintStream;
 import java.io.StringReader;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -10,11 +12,13 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
@@ -23,6 +27,7 @@ import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -42,6 +47,8 @@ public final class CorralSetup {
             + "  version    print the Corral version and the documentation URL\n"
             + "  catalog    list every group and standalone rule, one TAB-separated line each;\n"
             + "             --canaries <dir> also writes each entry's canary files there\n"
+            + "  detect     report the build tool, the modules and what each module's build resolves;\n"
+            + "             --build maven|gradle picks the build tool\n"
             + "  check      verify the wiring in [repo]; --only <n,...> selects lines, --strict fails on\n"
             + "             UNVERIFIED, --build maven|gradle picks the build tool";
 
@@ -58,6 +65,9 @@ public final class CorralSetup {
             switch (parsed.command()) {
                 case "version" -> version(out);
                 case "catalog" -> catalog(parsed, out);
+                case "detect" -> {
+                    return Detect.run(Repo.load(parsed.repo(), parsed.option("build")), out);
+                }
                 case "check" -> {
                     return check(parsed, out);
                 }
@@ -928,9 +938,11 @@ record Repo(Path root, BuildTool tool, List<String> wrapper, List<Module> module
                 || Files.isRegularFile(absolute.resolve("settings.gradle.kts"));
         BuildTool tool = chooseTool(absolute, buildOption, pom, gradle);
         if (tool == BuildTool.GRADLE) {
-            throw new SetupException("Gradle repositories are not supported yet");
+            List<String> wrapper = wrapper(absolute, "gradlew", "gradlew.bat", "gradle", "gradle.bat");
+            return new Repo(absolute, tool, wrapper, Build.gradleProjects(absolute, wrapper));
         }
-        return new Repo(absolute, tool, mavenWrapper(absolute), new MavenModules(absolute).load());
+        List<String> wrapper = wrapper(absolute, "mvnw", "mvnw.cmd", "mvn", "mvn.cmd");
+        return new Repo(absolute, tool, wrapper, new MavenModules(absolute).load());
     }
 
     private static BuildTool chooseTool(Path root, String buildOption, boolean pom, boolean gradle) {
@@ -953,13 +965,24 @@ record Repo(Path root, BuildTool tool, List<String> wrapper, List<Module> module
         throw new SetupException(root + " has neither pom.xml nor settings.gradle(.kts)");
     }
 
-    private static List<String> mavenWrapper(Path root) {
-        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
-        Path wrapper = root.resolve(windows ? "mvnw.cmd" : "mvnw");
-        if (Files.isRegularFile(wrapper)) {
-            return List.of(wrapper.toString());
+    private static List<String> wrapper(Path root, String unixWrapper, String windowsWrapper, String unixTool,
+            String windowsTool) {
+        if (System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+            Path script = root.resolve(windowsWrapper);
+            return List.of(Files.isRegularFile(script) ? script.toString() : windowsTool);
         }
-        return List.of(windows ? "mvn.cmd" : "mvn");
+        Path script = root.resolve(unixWrapper);
+        if (!Files.isRegularFile(script)) {
+            return List.of(unixTool);
+        }
+        return Files.isExecutable(script) ? List.of(script.toString()) : List.of("sh", script.toString());
+    }
+
+    String wrapperDisplay() {
+        return wrapper.stream().map(part -> {
+            Path path = Path.of(part);
+            return path.isAbsolute() && path.startsWith(root) ? "./" + relative(path) : part;
+        }).collect(Collectors.joining(" "));
     }
 
     List<Module> modulesWithCode() {
@@ -1070,6 +1093,314 @@ final class ModuleScan {
             return Files.readString(file, StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new SetupException("cannot read " + file + ": " + e.getMessage());
+        }
+    }
+}
+
+record Coordinate(String group, String artifact, String version) {
+
+    String key() {
+        return group + ":" + artifact;
+    }
+}
+
+record ModuleClasspath(Set<Coordinate> mainCompile, Set<Coordinate> testCompile, Set<Coordinate> testRuntime) {
+
+    static final ModuleClasspath EMPTY = new ModuleClasspath(Set.of(), Set.of(), Set.of());
+
+    /** The version on the test runtime classpath. */
+    Optional<String> version(String key) {
+        return testRuntime.stream().filter(coordinate -> coordinate.key().equals(key))
+                .map(Coordinate::version).findFirst();
+    }
+
+    boolean testCompileHas(String key) {
+        return testCompile.stream().anyMatch(coordinate -> coordinate.key().equals(key));
+    }
+
+    boolean mainCompileHas(String key) {
+        return mainCompile.stream().anyMatch(coordinate -> coordinate.key().equals(key));
+    }
+}
+
+/** {@code exitCode} is {@link #NOT_STARTED} when the build could not be started; the log then says why. */
+record BuildResult(int exitCode, Path log) {
+
+    static final int NOT_STARTED = -1;
+}
+
+record ClasspathQuery(BuildResult result, Map<String, ModuleClasspath> byModule) {
+}
+
+final class Build {
+
+    private static final String DEPENDENCY_LIST = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:list";
+    private static final String DEPENDENCY_FILE = "corral-setup-dependencies.txt";
+    private static final Set<String> MAIN_SCOPES = Set.of("compile", "provided", "system");
+    private static final Set<String> SCOPES = Set.of("compile", "provided", "system", "test", "runtime");
+    private static final String PROJECT_LINE = "corral-setup|project|";
+    private static final String DEPENDENCY_LINE = "corral-setup|dep|";
+    private static final String QUERY_SCRIPT = """
+            allprojects { p ->
+                def describe = {
+                    def sourceSets = p.extensions.findByName('sourceSets')
+                    def names = sourceSets == null ? '' : sourceSets.collect { it.name }.join(',')
+                    println "corral-setup|project|${p.path}|${p.projectDir.absolutePath}|${names}"
+                }
+                p.tasks.register('corralSetupProjects') {
+                    doLast {
+                        describe()
+                    }
+                }
+                p.tasks.register('corralSetupQuery') {
+                    doLast {
+                        describe()
+                        ['compileClasspath', 'testCompileClasspath', 'testRuntimeClasspath'].each { name ->
+                            def configuration = p.configurations.findByName(name)
+                            if (configuration != null && configuration.canBeResolved) {
+                                configuration.incoming.resolutionResult.allComponents.each { component ->
+                                    def id = component.id
+                                    if (id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier) {
+                                        println "corral-setup|dep|${p.path}|${name}|${id.group}:${id.module}:${id.version}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            """;
+
+    private Build() {
+    }
+
+    static ClasspathQuery compileAndQuery(Repo repo) {
+        return repo.tool() == BuildTool.MAVEN ? mavenQuery(repo) : gradleQuery(repo);
+    }
+
+    static BuildResult runTests(Repo repo, List<String> testClasses, Map<String, String> systemProperties) {
+        if (testClasses.isEmpty()) {
+            throw new SetupException("no test classes to run");
+        }
+        if (repo.tool() == BuildTool.GRADLE) {
+            return runGradle(repo.root(), repo.wrapper(), testScript(testClasses, systemProperties),
+                    List.of("--no-build-cache", "--continue"), List.of("test"));
+        }
+        List<String> args = new ArrayList<>(List.of("-B", "-fae", "test", "-Dtest=" + String.join(",", testClasses),
+                "-Dsurefire.failIfNoSpecifiedTests=false", "-Dmaven.test.failure.ignore=true"));
+        systemProperties.forEach((key, value) -> args.add("-D" + key + "=" + value));
+        return run(repo.root(), command(repo.wrapper(), args));
+    }
+
+    static List<Module> gradleProjects(Path root, List<String> wrapper) {
+        BuildResult result = runGradle(root, wrapper, QUERY_SCRIPT, List.of(), List.of("corralSetupProjects"));
+        Path realRoot = realPath(root);
+        List<Module> modules = new ArrayList<>();
+        for (String line : logLines(result.log())) {
+            if (line.startsWith(PROJECT_LINE)) {
+                String rest = line.substring(PROJECT_LINE.length());
+                int first = rest.indexOf('|');
+                int last = rest.lastIndexOf('|');
+                if (first > 0 && last > first) {
+                    Path dir = Path.of(rest.substring(first + 1, last)).normalize();
+                    modules.add(ModuleScan.scan(rest.substring(0, first), dir.startsWith(realRoot)
+                            ? root.resolve(realRoot.relativize(dir).toString()) : dir));
+                }
+            }
+        }
+        if (result.exitCode() != 0 || modules.isEmpty()) {
+            throw new SetupException("Gradle could not list the projects (exit " + result.exitCode() + "); see "
+                    + result.log());
+        }
+        modules.sort(Comparator.comparing(Module::name));
+        return List.copyOf(modules);
+    }
+
+    private static ClasspathQuery mavenQuery(Repo repo) {
+        for (Module module : repo.modules()) {
+            deleteIfExists(dependencyFile(module));
+        }
+        // Pass ${project.build.directory} literally; Maven expands it per module.
+        BuildResult result = run(repo.root(), command(repo.wrapper(), List.of("-B", "-fae", "test-compile",
+                DEPENDENCY_LIST, "-DincludeScope=test",
+                "-DoutputFile=${project.build.directory}/" + DEPENDENCY_FILE, "-DappendOutput=false")));
+        Map<String, ModuleClasspath> byModule = new LinkedHashMap<>();
+        for (Module module : repo.modules()) {
+            Path file = dependencyFile(module);
+            if (Files.isRegularFile(file)) {
+                byModule.put(module.name(), mavenClasspath(ModuleScan.read(file)));
+            }
+        }
+        return new ClasspathQuery(result, byModule);
+    }
+
+    private static Path dependencyFile(Module module) {
+        return module.dir().resolve("target").resolve(DEPENDENCY_FILE);
+    }
+
+    private static ModuleClasspath mavenClasspath(String listing) {
+        Set<Coordinate> main = new LinkedHashSet<>();
+        Set<Coordinate> test = new LinkedHashSet<>();
+        Set<Coordinate> runtime = new LinkedHashSet<>();
+        for (String raw : listing.split("\\R")) {
+            String line = raw.strip();
+            int cut = line.indexOf(" -- ");
+            String[] tokens = (cut < 0 ? line : line.substring(0, cut)).strip().split("\\s+");
+            String[] parts = tokens[0].split(":");
+            if ((parts.length != 5 && parts.length != 6) || !SCOPES.contains(parts[parts.length - 1])) {
+                continue;
+            }
+            String scope = parts[parts.length - 1];
+            Coordinate coordinate = new Coordinate(parts[0], parts[1], parts[parts.length - 2]);
+            runtime.add(coordinate);
+            if (MAIN_SCOPES.contains(scope)) {
+                main.add(coordinate);
+            }
+            if (MAIN_SCOPES.contains(scope) || scope.equals("test")) {
+                test.add(coordinate);
+            }
+        }
+        return classpath(main, test, runtime);
+    }
+
+    private static ClasspathQuery gradleQuery(Repo repo) {
+        BuildResult result = runGradle(repo.root(), repo.wrapper(), QUERY_SCRIPT, List.of(),
+                List.of("testClasses", "corralSetupQuery"));
+        Map<String, Map<String, Set<Coordinate>>> found = new LinkedHashMap<>();
+        for (String line : logLines(result.log())) {
+            int bar = line.indexOf('|', PROJECT_LINE.length());
+            if (line.startsWith(PROJECT_LINE) && bar > PROJECT_LINE.length()) {
+                found.computeIfAbsent(line.substring(PROJECT_LINE.length(), bar), path -> new LinkedHashMap<>());
+            } else if (line.startsWith(DEPENDENCY_LINE)) {
+                String[] fields = line.substring(DEPENDENCY_LINE.length()).split("\\|", 3);
+                String[] gav = fields.length == 3 ? fields[2].split(":") : new String[0];
+                if (gav.length == 3) {
+                    found.computeIfAbsent(fields[0], path -> new LinkedHashMap<>())
+                            .computeIfAbsent(fields[1], name -> new LinkedHashSet<>())
+                            .add(new Coordinate(gav[0], gav[1], gav[2]));
+                }
+            }
+        }
+        Map<String, ModuleClasspath> byModule = new LinkedHashMap<>();
+        found.forEach((path, configurations) -> byModule.put(path, classpath(
+                configurations.getOrDefault("compileClasspath", Set.of()),
+                configurations.getOrDefault("testCompileClasspath", Set.of()),
+                configurations.getOrDefault("testRuntimeClasspath", Set.of()))));
+        return new ClasspathQuery(result, byModule);
+    }
+
+    private static ModuleClasspath classpath(Set<Coordinate> main, Set<Coordinate> test, Set<Coordinate> runtime) {
+        return new ModuleClasspath(Collections.unmodifiableSet(new LinkedHashSet<>(main)),
+                Collections.unmodifiableSet(new LinkedHashSet<>(test)),
+                Collections.unmodifiableSet(new LinkedHashSet<>(runtime)));
+    }
+
+    private static String testScript(List<String> testClasses, Map<String, String> systemProperties) {
+        StringBuilder script = new StringBuilder("""
+                allprojects { p ->
+                    p.tasks.withType(Test).configureEach { t ->
+                        if (t.name == 'test') {
+                            t.outputs.upToDateWhen { false }
+                            t.outputs.cacheIf { false }
+                            t.ignoreFailures = true
+                            t.filter.failOnNoMatchingTests = false
+                            if (t.hasProperty('failOnNoDiscoveredTests')) {
+                                t.failOnNoDiscoveredTests.set(false)
+                            }
+                """);
+        for (String testClass : testClasses) {
+            script.append("            t.filter.includeTestsMatching(").append(groovyString(testClass)).append(")\n");
+        }
+        systemProperties.forEach((key, value) -> script.append("            t.systemProperty(")
+                .append(groovyString(key)).append(", ").append(groovyString(value)).append(")\n"));
+        return script.append("        }\n    }\n}\n").toString();
+    }
+
+    private static String groovyString(String value) {
+        return "'" + value.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n").replace("\r", "\\r") + "'";
+    }
+
+    private static BuildResult runGradle(Path root, List<String> wrapper, String initScript, List<String> options,
+            List<String> tasks) {
+        Path script;
+        try {
+            script = Files.createTempFile("corral-setup-", ".gradle");
+            Files.writeString(script, initScript, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new SetupException("cannot write a Gradle init script: " + e.getMessage());
+        }
+        try {
+            List<String> args = new ArrayList<>(List.of("--no-configuration-cache"));
+            args.addAll(options);
+            args.addAll(List.of("--init-script", script.toString()));
+            args.addAll(tasks);
+            return run(root, command(wrapper, args));
+        } finally {
+            try {
+                Files.deleteIfExists(script);
+            } catch (IOException e) {
+                script.toFile().deleteOnExit();
+            }
+        }
+    }
+
+    private static List<String> command(List<String> wrapper, List<String> args) {
+        List<String> command = new ArrayList<>(wrapper);
+        command.addAll(args);
+        return command;
+    }
+
+    private static BuildResult run(Path root, List<String> command) {
+        Path log;
+        try {
+            log = Files.createTempFile("corral-setup-", ".log");
+        } catch (IOException e) {
+            throw new SetupException("cannot create a build log: " + e.getMessage());
+        }
+        Process process;
+        try {
+            process = new ProcessBuilder(command).directory(root.toFile())
+                    .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            process.getOutputStream().close();
+        } catch (IOException e) {
+            String reason = "cannot start " + String.join(" ", command) + ": " + e.getMessage();
+            try {
+                Files.writeString(log, reason + "\n");
+            } catch (IOException writeFailure) {
+                throw new SetupException(reason);
+            }
+            return new BuildResult(BuildResult.NOT_STARTED, log);
+        }
+        try {
+            return new BuildResult(process.waitFor(), log);
+        } catch (InterruptedException e) {
+            process.destroyForcibly();
+            Thread.currentThread().interrupt();
+            throw new SetupException("interrupted while running " + String.join(" ", command));
+        }
+    }
+
+    private static List<String> logLines(Path log) {
+        try {
+            return new String(Files.readAllBytes(log), StandardCharsets.UTF_8).lines().map(String::strip).toList();
+        } catch (IOException e) {
+            throw new SetupException("cannot read " + log + ": " + e.getMessage());
+        }
+    }
+
+    private static Path realPath(Path path) {
+        try {
+            return path.toRealPath();
+        } catch (IOException e) {
+            return path;
+        }
+    }
+
+    private static void deleteIfExists(Path file) {
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) {
+            throw new SetupException("cannot delete " + file + ": " + e.getMessage());
         }
     }
 }
@@ -1802,5 +2133,151 @@ final class Check {
         List<String> details = new ArrayList<>();
         reported.forEach((pair, ruleId) -> details.add(module.name() + ": " + pair + " both run " + ruleId));
         return details;
+    }
+}
+
+/** A null field was not found. */
+record ModuleFacts(Module module, Integer java, boolean junitPlatform, String archunit, String corral,
+        String basePackage) {
+
+    String line() {
+        return "module: " + module.name()
+                + " code=" + yesNo(module.hasMainCode())
+                + " tests=" + yesNo(module.hasTestCode())
+                + " rules-module=" + yesNo(module.rulesModule())
+                + " java=" + orDash(java)
+                + " junit-platform=" + yesNo(junitPlatform)
+                + " archunit=" + orDash(archunit)
+                + " corral=" + orDash(corral)
+                + " base-package=" + orDash(basePackage);
+    }
+
+    static String orDash(Object value) {
+        return value == null ? "-" : value.toString();
+    }
+
+    private static String yesNo(boolean value) {
+        return value ? "yes" : "no";
+    }
+}
+
+final class Detect {
+
+    private static final String JUNIT_PLATFORM_ENGINE = "org.junit.platform:junit-platform-engine";
+    private static final String ARCHUNIT = "com.tngtech.archunit:archunit";
+    private static final String CORRAL_RULES = "io.github.milczekt1:corral-rules";
+    private static final String CORRAL_SDK = "io.github.milczekt1:corral-sdk";
+    private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)", Pattern.MULTILINE);
+    private static final int CLASS_FILE_MAGIC = 0xCAFEBABE;
+    private static final int FIRST_CLASS_FILE_MAJOR = 44;
+
+    private Detect() {
+    }
+
+    static int run(Repo repo, PrintStream out) {
+        ClasspathQuery query = Build.compileAndQuery(repo);
+        List<ModuleFacts> facts = repo.modules().stream()
+                .map(module -> facts(repo, module, query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY)))
+                .toList();
+        out.println("build: " + build(repo));
+        facts.forEach(fact -> out.println(fact.line()));
+        out.println("base-package: " + ModuleFacts.orDash(commonPackage(
+                facts.stream().map(ModuleFacts::basePackage).filter(Objects::nonNull).toList())));
+        out.println("log: " + query.result().log());
+        return 0;
+    }
+
+    static ModuleFacts facts(Repo repo, Module module, ModuleClasspath classpath) {
+        return new ModuleFacts(module,
+                javaVersion(repo.tool(), module),
+                classpath.testRuntime().stream().anyMatch(coordinate -> coordinate.key().equals(JUNIT_PLATFORM_ENGINE)),
+                classpath.version(ARCHUNIT).orElse(null),
+                classpath.version(CORRAL_RULES).or(() -> classpath.version(CORRAL_SDK)).orElse(null),
+                basePackage(module));
+    }
+
+    private static String build(Repo repo) {
+        if (repo.tool() == BuildTool.MAVEN) {
+            return "maven " + repo.wrapperDisplay();
+        }
+        Path root = repo.root();
+        boolean kotlin = Files.isRegularFile(root.resolve("settings.gradle.kts"))
+                || !Files.isRegularFile(root.resolve("settings.gradle"))
+                        && Files.isRegularFile(root.resolve("build.gradle.kts"));
+        return "gradle " + repo.wrapperDisplay() + (kotlin ? " kotlin-dsl" : " groovy-dsl");
+    }
+
+    private static Integer javaVersion(BuildTool tool, Module module) {
+        List<String> outputs = tool == BuildTool.MAVEN
+                ? List.of("target/test-classes", "target/classes")
+                : List.of("build/classes/java/test", "build/classes/kotlin/test",
+                        "build/classes/java/main", "build/classes/kotlin/main");
+        for (String output : outputs) {
+            Optional<Path> first = firstClass(module.dir().resolve(output));
+            if (first.isPresent()) {
+                return classFileJava(first.get());
+            }
+        }
+        return null;
+    }
+
+    private static Optional<Path> firstClass(Path dir) {
+        if (!Files.isDirectory(dir)) {
+            return Optional.empty();
+        }
+        try (Stream<Path> walk = Files.walk(dir)) {
+            return walk.filter(file -> Files.isRegularFile(file) && file.getFileName().toString().endsWith(".class"))
+                    .sorted().findFirst();
+        } catch (IOException | UncheckedIOException e) {
+            return Optional.empty();
+        }
+    }
+
+    private static Integer classFileJava(Path classFile) {
+        try (InputStream in = Files.newInputStream(classFile)) {
+            ByteBuffer header = ByteBuffer.wrap(in.readNBytes(8));
+            if (header.limit() < 8 || header.getInt(0) != CLASS_FILE_MAGIC) {
+                return null;
+            }
+            return Short.toUnsignedInt(header.getShort(6)) - FIRST_CLASS_FILE_MAJOR;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static String basePackage(Module module) {
+        List<Path> files = new ArrayList<>(ModuleScan.sources(module.dir(), "src/main/java", ".java"));
+        files.addAll(ModuleScan.sources(module.dir(), "src/main/java", ".kt"));
+        files.addAll(ModuleScan.sources(module.dir(), "src/main/kotlin", ".kt"));
+        List<String> packages = new ArrayList<>();
+        for (Path file : files) {
+            try {
+                Matcher declaration = PACKAGE.matcher(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
+                if (declaration.find()) {
+                    packages.add(declaration.group(1));
+                }
+            } catch (IOException e) {
+                throw new SetupException("cannot read " + file + ": " + e.getMessage());
+            }
+        }
+        return commonPackage(packages);
+    }
+
+    static String commonPackage(List<String> packages) {
+        List<String> common = null;
+        for (String name : packages) {
+            List<String> segments = List.of(name.split("\\."));
+            if (common == null) {
+                common = segments;
+            } else {
+                int shared = 0;
+                int limit = Math.min(common.size(), segments.size());
+                while (shared < limit && common.get(shared).equals(segments.get(shared))) {
+                    shared++;
+                }
+                common = common.subList(0, shared);
+            }
+        }
+        return common == null || common.isEmpty() ? null : String.join(".", common);
     }
 }
