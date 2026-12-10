@@ -4,20 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
 import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class DryRunIT {
 
-    private static final Set<String> UNSCANNED = Set.of(".git", ".gradle");
     private static final String ENTRY_LINE =
             "(group|standalone) \\S+( experimental)?( in \\S+)? (preselected|not-preselected) violations=.*";
 
@@ -153,41 +148,9 @@ class DryRunIT {
     }
 
     private static void assertNothingBehind(Path repo) {
-        assertThat(markedFiles(repo)).as(repo.toString()).isEmpty();
-        assertThat(directoriesNamed(repo, "corral-setup-dry-run")).as(repo.toString()).isEmpty();
-        assertThat(directoriesNamed(repo, "corralsetup")).as(repo.toString()).isEmpty();
+        assertThat(FixtureRepo.markedFiles(repo)).as(repo.toString()).isEmpty();
+        assertThat(FixtureRepo.directoriesNamed(repo, "corral-setup-dry-run")).as(repo.toString()).isEmpty();
+        assertThat(FixtureRepo.directoriesNamed(repo, "corralsetup")).as(repo.toString()).isEmpty();
         assertThat(FixtureRepo.gitStatus(repo)).as(repo.toString()).isEmpty();
-    }
-
-    private static List<Path> markedFiles(Path repo) {
-        String marker = "// corral-setup:" + "temporary.";
-        return scanned(repo).filter(Files::isRegularFile).filter(file -> read(file).contains(marker)).toList();
-    }
-
-    private static List<Path> directoriesNamed(Path repo, String name) {
-        return scanned(repo).filter(Files::isDirectory).filter(dir -> dir.getFileName().toString().equals(name)).toList();
-    }
-
-    private static Stream<Path> scanned(Path repo) {
-        try (Stream<Path> paths = Files.walk(repo)) {
-            return paths.filter(path -> {
-                for (Path part : repo.relativize(path)) {
-                    if (UNSCANNED.contains(part.toString())) {
-                        return false;
-                    }
-                }
-                return true;
-            }).toList().stream();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private static String read(Path file) {
-        try {
-            return new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
     }
 }

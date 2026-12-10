@@ -1177,6 +1177,44 @@ record ModuleClasspath(Set<Coordinate> mainCompile, Set<Coordinate> testCompile,
     boolean mainCompileHas(String key) {
         return mainCompile.stream().anyMatch(coordinate -> coordinate.key().equals(key));
     }
+
+    Optional<String> corralVersion() {
+        return version("io.github.milczekt1:corral-rules").or(() -> version("io.github.milczekt1:corral-sdk"));
+    }
+}
+
+final class Versions {
+
+    private Versions() {
+    }
+
+    /** Compares the numeric parts; a {@code -SNAPSHOT} sorts below its release. */
+    static boolean below(String version, String other) {
+        int[] have = numbers(version);
+        int[] need = numbers(other);
+        for (int i = 0; i < Math.max(have.length, need.length); i++) {
+            int actual = i < have.length ? have[i] : 0;
+            int wanted = i < need.length ? need[i] : 0;
+            if (actual != wanted) {
+                return actual < wanted;
+            }
+        }
+        return snapshot(version) && !snapshot(other);
+    }
+
+    private static boolean snapshot(String version) {
+        return version.endsWith("-SNAPSHOT");
+    }
+
+    private static int[] numbers(String version) {
+        return Stream.of(version.split("[^0-9]+")).filter(part -> !part.isEmpty()).mapToInt(part -> {
+            try {
+                return Integer.parseInt(part);
+            } catch (NumberFormatException e) {
+                return Integer.MAX_VALUE;
+            }
+        }).toArray();
+    }
 }
 
 /** {@code exitCode} is {@link #NOT_STARTED} or {@link #TIMED_OUT} when the build did not finish; the log then says why. */
@@ -1927,9 +1965,15 @@ final class FilesChecks {
                 " problem(s) in archunit.properties");
     }
 
-    static LineResult line3(Repo repo, List<ArchitectureTest> tests) {
+    /** {@code olderCorral} maps a module to the reason its Corral is too old to check against. */
+    static LineResult line3(Repo repo, List<ArchitectureTest> tests, Map<Module, String> olderCorral) {
         List<String> failures = new ArrayList<>();
+        List<String> unverified = new ArrayList<>();
         for (Module module : repo.modulesWithCode()) {
+            if (olderCorral.containsKey(module)) {
+                unverified.add(module.name() + ": " + olderCorral.get(module));
+                continue;
+            }
             ModuleConfig config;
             try {
                 config = ModuleConfig.read(module);
@@ -1956,8 +2000,17 @@ final class FilesChecks {
             corral.forEach((key, value) -> problemWith(key, value)
                     .ifPresent(problem -> failures.add(module.name() + ": " + key + " " + problem)));
         }
-        return result(3, failures, "corral.properties holds every required setting and only valid keys",
-                " problem(s) in corral.properties");
+        List<String> details = new ArrayList<>(failures);
+        details.addAll(unverified);
+        if (!failures.isEmpty()) {
+            return new LineResult(3, Status.FAIL, failures.size() + " problem(s) in corral.properties", details);
+        }
+        if (!unverified.isEmpty()) {
+            return new LineResult(3, Status.UNVERIFIED,
+                    unverified.size() + " module(s) use a Corral older than this plugin", details);
+        }
+        return new LineResult(3, Status.PASS, "corral.properties holds every required setting and only valid keys",
+                details);
     }
 
     static Optional<String> problemWith(String key, String value) {
@@ -2163,7 +2216,9 @@ final class FilesChecks {
 
 final class Check {
 
-    private static final List<Integer> IMPLEMENTED = List.of(1, 2, 3, 7, 8, 9, 10, 11);
+    private static final List<Integer> IMPLEMENTED = List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+    private static final Set<Integer> BUILD_LINES = Set.of(4, 5, 6);
+    private static final Set<Integer> AFTER_QUERY = Set.of(3, 4, 5, 6);
 
     private Check() {
     }
@@ -2174,10 +2229,23 @@ final class Check {
 
     static int run(Repo repo, Set<Integer> only, boolean strict, PrintStream out) {
         List<ArchitectureTest> tests = Wiring.find(repo);
+        List<Integer> selected = IMPLEMENTED.stream().filter(number -> only.isEmpty() || only.contains(number)).toList();
         Map<Integer, LineResult> results = new TreeMap<>();
-        for (int number : IMPLEMENTED) {
-            if (only.isEmpty() || only.contains(number)) {
-                results.put(number, line(number, repo, tests));
+        for (int number : selected) {
+            if (!AFTER_QUERY.contains(number)) {
+                results.put(number, line(number, repo, tests, Map.of(), null));
+            }
+        }
+        Map<Module, String> olderCorral = Map.of();
+        BuildChecks.Outcome built = null;
+        if (selected.stream().anyMatch(BUILD_LINES::contains)) {
+            ClasspathQuery query = Build.compileAndQuery(repo);
+            olderCorral = olderCorral(repo, query);
+            built = BuildChecks.run(repo, tests, query, olderCorral, selected.contains(6));
+        }
+        for (int number : selected) {
+            if (AFTER_QUERY.contains(number)) {
+                results.put(number, line(number, repo, tests, olderCorral, built));
             }
         }
         int[] counts = new int[Status.values().length];
@@ -2186,6 +2254,9 @@ final class Check {
             out.println("[" + result.number() + "] " + result.status() + " " + result.summary());
             result.details().forEach(detail -> out.println("    " + detail));
         }
+        if (built != null) {
+            built.logs().forEach(log -> out.println("log: " + log));
+        }
         int failed = counts[Status.FAIL.ordinal()];
         int unverified = counts[Status.UNVERIFIED.ordinal()];
         out.println("result: " + failed + " failed, " + unverified + " unverified, "
@@ -2193,11 +2264,25 @@ final class Check {
         return failed > 0 || strict && unverified > 0 ? 1 : 0;
     }
 
-    private static LineResult line(int number, Repo repo, List<ArchitectureTest> tests) {
+    private static Map<Module, String> olderCorral(Repo repo, ClasspathQuery query) {
+        Map<Module, String> older = new LinkedHashMap<>();
+        for (Module module : repo.modulesWithCode()) {
+            query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY).corralVersion()
+                    .filter(version -> Versions.below(version, CorralSetup.VERSION))
+                    .ifPresent(version -> older.put(module, "Corral " + version + " is older than this plugin's "
+                            + CorralSetup.VERSION + "; upgrade first"));
+        }
+        return older;
+    }
+
+    /** {@code built} is null unless a line in {@link #BUILD_LINES} is selected. */
+    private static LineResult line(int number, Repo repo, List<ArchitectureTest> tests, Map<Module, String> olderCorral,
+            BuildChecks.Outcome built) {
         return switch (number) {
             case 1 -> line1(repo, tests);
             case 2 -> FilesChecks.line2(repo);
-            case 3 -> FilesChecks.line3(repo, tests);
+            case 3 -> FilesChecks.line3(repo, tests, olderCorral);
+            case 4, 5, 6 -> built.lines().get(number);
             case 7 -> FilesChecks.line7(repo);
             case 8 -> FilesChecks.line8(repo);
             case 9 -> line9(repo, tests);
@@ -2285,6 +2370,256 @@ final class Check {
     }
 }
 
+/** Lines 4, 5 and 6, read from builds of the Corral architecture tests with store writes forbidden. */
+final class BuildChecks {
+
+    private static final String STORE_UPDATE_DISABLED = "Updating frozen violations is disabled";
+    private static final Map<String, String> STORE_WRITES_FORBIDDEN =
+            Map.of("archunit.freeze.store.default.allowStoreUpdate", "false");
+    private static final Pattern CORRAL_FAILURE = Pattern.compile("Architecture Violation \\[([^\\]\\s]+)\\] \\[Priority:");
+
+    /** {@code lines} holds 4 and 5, and 6 when the canaries were asked for. */
+    record Outcome(Map<Integer, LineResult> lines, List<Path> logs) {
+    }
+
+    private record Planted(Module module, CatalogEntry entry) {
+
+        Canary canary() {
+            return entry.canary();
+        }
+    }
+
+    private record Plan(List<Planted> planted, List<String> unproven) {
+    }
+
+    /** {@code build} is null when nothing was planted. */
+    private record CanaryRun(Plan plan, BuildResult build, Map<Module, List<String>> messages) {
+    }
+
+    private BuildChecks() {
+    }
+
+    static Outcome run(Repo repo, List<ArchitectureTest> tests, ClasspathQuery query, Map<Module, String> olderCorral,
+            boolean withCanaries) {
+        List<Path> logs = new ArrayList<>(List.of(query.result().log()));
+        Map<Integer, LineResult> lines = new TreeMap<>();
+        if (tests.isEmpty()) {
+            for (int number : withCanaries ? List.of(4, 5, 6) : List.of(4, 5)) {
+                lines.put(number, new LineResult(number, Status.UNVERIFIED, "no Corral architecture test to run",
+                        List.of("see line 1")));
+            }
+            return new Outcome(lines, logs);
+        }
+        List<String> classes = tests.stream().map(ArchitectureTest::className).distinct().toList();
+        CanaryRun canaries = null;
+        if (withCanaries) {
+            canaries = plantAndBuild(repo, tests, classes, query, olderCorral);
+            if (canaries.build() != null) {
+                logs.add(canaries.build().log());
+            }
+        }
+        deleteReports(repo, tests);
+        BuildResult build = Build.runTests(repo, classes, STORE_WRITES_FORBIDDEN);
+        logs.add(build.log());
+        lines.put(4, line4(repo, tests, build));
+        lines.put(5, line5(repo, tests, build));
+        if (canaries != null) {
+            lines.put(6, line6(canaries, query.result(), build, lines.get(4)));
+        }
+        return new Outcome(lines, logs);
+    }
+
+    private static CanaryRun plantAndBuild(Repo repo, List<ArchitectureTest> tests, List<String> classes,
+            ClasspathQuery query, Map<Module, String> olderCorral) {
+        if (query.result().failure().isPresent()) {
+            return new CanaryRun(new Plan(List.of(), List.of()), null, Map.of());
+        }
+        Plan plan = plan(repo, tests, query, olderCorral);
+        if (plan.planted().isEmpty()) {
+            return new CanaryRun(plan, null, Map.of());
+        }
+        try (TemporaryFiles files = new TemporaryFiles(repo)) {
+            for (Planted planted : plan.planted()) {
+                for (CanaryFile file : planted.canary().files()) {
+                    files.write(planted.module(), planted.canary().sourceSet(), file.path(), file.content());
+                }
+            }
+            deleteReports(repo, tests);
+            BuildResult build = Build.runTests(repo, classes, STORE_WRITES_FORBIDDEN);
+            return new CanaryRun(plan, build, failureMessages(repo, tests));
+        }
+    }
+
+    private static Plan plan(Repo repo, List<ArchitectureTest> tests, ClasspathQuery query,
+            Map<Module, String> olderCorral) {
+        List<Planted> planted = new ArrayList<>();
+        List<String> unproven = new ArrayList<>();
+        for (Module module : repo.modulesWithCode()) {
+            if (olderCorral.containsKey(module)) {
+                unproven.add(module.name() + ": " + olderCorral.get(module));
+                continue;
+            }
+            Map<String, String> corral;
+            try {
+                corral = ModuleConfig.read(module).corral();
+            } catch (SetupException e) {
+                unproven.add(module.name() + ": " + e.getMessage());
+                continue;
+            }
+            Set<String> wired = tests.stream().filter(test -> test.module().equals(module))
+                    .flatMap(test -> test.wiredCatalogClasses().stream()).collect(Collectors.toSet());
+            List<CatalogEntry> entries = Catalog.entries().stream()
+                    .filter(entry -> wired.contains(entry.className())).toList();
+            if (entries.isEmpty()) {
+                unproven.add(module.name() + ": nothing planted; no Corral architecture test wires a catalog entry");
+            }
+            ModuleClasspath classpath = query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY);
+            for (CatalogEntry entry : entries) {
+                unplantable(module, entry.canary(), classpath, corral).ifPresentOrElse(
+                        reason -> unproven.add("unproven: " + entry.simpleName() + " in " + module.name()
+                                + " (" + reason + ")"),
+                        () -> planted.add(new Planted(module, entry)));
+            }
+        }
+        return new Plan(planted, unproven);
+    }
+
+    private static Optional<String> unplantable(Module module, Canary canary, ModuleClasspath classpath,
+            Map<String, String> corral) {
+        if (!Files.isDirectory(module.dir().resolve(canary.sourceSet().javaDir()))) {
+            return Optional.of("Kotlin-only sources");
+        }
+        List<String> missing = canary.requires().stream()
+                .filter(key -> canary.sourceSet() == SourceSet.MAIN ? !classpath.mainCompileHas(key)
+                        : !classpath.testCompileHas(key))
+                .toList();
+        if (!missing.isEmpty()) {
+            return Optional.of("missing " + String.join(", ", missing));
+        }
+        if (corral.containsKey("corral.exclude." + canary.ruleId())) {
+            return Optional.of("target rule excluded");
+        }
+        return Optional.empty();
+    }
+
+    private static LineResult line4(Repo repo, List<ArchitectureTest> tests, BuildResult build) {
+        if (build.exitCode() == BuildResult.NOT_STARTED) {
+            return notStarted(4, build);
+        }
+        List<String> failures = new ArrayList<>();
+        build.failure().ifPresent(failure -> failures.add(failure + "; see " + build.log()));
+        for (ArchitectureTest test : tests) {
+            for (Reports.Failure failure : Reports.failures(repo, test.module(), test.className())) {
+                failures.add(test.module().name() + ": " + describe(failure));
+            }
+        }
+        if (failures.isEmpty()) {
+            return new LineResult(4, Status.PASS, "the architecture tests pass with store writes forbidden", failures);
+        }
+        return new LineResult(4, Status.FAIL, failures.size() + " failure(s) with store writes forbidden", failures);
+    }
+
+    /** Never echo ArchUnit's store-update message: it names the switch that unlocks the store, the wrong fix. */
+    private static String describe(Reports.Failure failure) {
+        String message = failure.message();
+        Matcher corral = CORRAL_FAILURE.matcher(message);
+        boolean corralFormat = corral.find();
+        String rule = corralFormat ? corral.group(1) : failure.testName();
+        if (message.contains(STORE_UPDATE_DISABLED)) {
+            return rule + ": the store does not match the code; run the build locally and commit the store";
+        }
+        if (corralFormat) {
+            return rule + ": violations the store does not hold";
+        }
+        return rule + ": " + message.lines().findFirst().orElse("").strip();
+    }
+
+    private static LineResult line5(Repo repo, List<ArchitectureTest> tests, BuildResult build) {
+        if (build.exitCode() == BuildResult.NOT_STARTED) {
+            return notStarted(5, build);
+        }
+        List<String> failures = new ArrayList<>();
+        for (ArchitectureTest test : tests) {
+            Optional<TestClassResult> report = Reports.read(repo, test.module(), test.className());
+            String where = test.module().name() + " " + test.className() + ": ";
+            if (report.isEmpty() || report.get().tests() < 1) {
+                failures.add(where + "0 tests ran");
+            } else if (report.get().skipped() > 0) {
+                failures.add(where + report.get().skipped() + " skipped");
+            }
+        }
+        if (failures.isEmpty()) {
+            return new LineResult(5, Status.PASS,
+                    "every Corral architecture test ran with no rule skipped (" + tests.size() + ")", failures);
+        }
+        return new LineResult(5, Status.FAIL, failures.size() + " architecture test(s) did not run every rule",
+                failures);
+    }
+
+    private static LineResult line6(CanaryRun canaries, BuildResult query, BuildResult build, LineResult line4) {
+        if (build.exitCode() == BuildResult.NOT_STARTED) {
+            return notStarted(6, build);
+        }
+        List<String> failures = new ArrayList<>();
+        List<String> unverified = new ArrayList<>(canaries.plan().unproven());
+        if (line4.status() == Status.FAIL) {
+            failures.add("the build is not green without the canaries; see line 4");
+        }
+        query.failure().ifPresent(failure -> unverified.add("no canary was planted: " + failure
+                + " while resolving the classpaths; see " + query.log()));
+        BuildResult canaryBuild = canaries.build();
+        if (canaryBuild != null && canaryBuild.exitCode() == BuildResult.NOT_STARTED) {
+            unverified.add("the canary build could not start; see " + canaryBuild.log());
+        } else if (canaryBuild != null) {
+            canaryBuild.failure().ifPresent(failure -> failures.add("with the canaries planted, " + failure + "; see "
+                    + canaryBuild.log()));
+            for (Planted planted : canaries.plan().planted()) {
+                if (!fired(planted, canaries.messages())) {
+                    failures.add(planted.module().name() + ": the " + planted.entry().simpleName()
+                            + " canary did not fail with Architecture Violation [" + planted.canary().ruleId()
+                            + "] and WHY:");
+                }
+            }
+        }
+        if (canaries.plan().planted().isEmpty() && unverified.isEmpty()) {
+            unverified.add("no canary was planted");
+        }
+        List<String> details = new ArrayList<>(failures);
+        details.addAll(unverified);
+        if (!failures.isEmpty()) {
+            return new LineResult(6, Status.FAIL, failures.size() + " problem(s) proving the rules fire", details);
+        }
+        if (!unverified.isEmpty()) {
+            return new LineResult(6, Status.UNVERIFIED, unverified.size() + " item(s) not proven by a canary", details);
+        }
+        return new LineResult(6, Status.PASS, "every planted canary failed its module in Corral's format ("
+                + canaries.plan().planted().size() + ")", details);
+    }
+
+    private static boolean fired(Planted planted, Map<Module, List<String>> messages) {
+        String header = "Architecture Violation [" + planted.canary().ruleId() + "]";
+        return messages.getOrDefault(planted.module(), List.of()).stream()
+                .anyMatch(message -> message.contains(header) && message.contains("WHY:"));
+    }
+
+    private static Map<Module, List<String>> failureMessages(Repo repo, List<ArchitectureTest> tests) {
+        Map<Module, List<String>> messages = new LinkedHashMap<>();
+        for (ArchitectureTest test : tests) {
+            List<String> own = messages.computeIfAbsent(test.module(), module -> new ArrayList<>());
+            Reports.failures(repo, test.module(), test.className()).forEach(failure -> own.add(failure.message()));
+        }
+        return messages;
+    }
+
+    private static void deleteReports(Repo repo, List<ArchitectureTest> tests) {
+        tests.forEach(test -> Reports.delete(repo, test.module(), test.className()));
+    }
+
+    private static LineResult notStarted(int number, BuildResult build) {
+        return new LineResult(number, Status.UNVERIFIED, "the build could not start", List.of("see " + build.log()));
+    }
+}
+
 /** A null field was not found. */
 record ModuleFacts(Module module, Integer java, boolean junitPlatform, String archunit, String corral,
         String basePackage) {
@@ -2314,8 +2649,6 @@ final class Detect {
 
     private static final String JUNIT_PLATFORM_ENGINE = "org.junit.platform:junit-platform-engine";
     private static final String ARCHUNIT = "com.tngtech.archunit:archunit";
-    private static final String CORRAL_RULES = "io.github.milczekt1:corral-rules";
-    private static final String CORRAL_SDK = "io.github.milczekt1:corral-sdk";
     private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)", Pattern.MULTILINE);
     private static final int MIN_JAVA = 17;
     private static final String MIN_ARCHUNIT = "1.5.0";
@@ -2370,7 +2703,7 @@ final class Detect {
                 lines.add("STOP: module " + module + " compiles for Java " + fact.java() + ", below " + MIN_JAVA
                         + ". To continue: raise the module's release to " + MIN_JAVA + " or higher.");
             }
-            if (fact.archunit() != null && versionBelow(fact.archunit(), MIN_ARCHUNIT)) {
+            if (fact.archunit() != null && Versions.below(fact.archunit(), MIN_ARCHUNIT)) {
                 lines.add("STOP: module " + module + " uses ArchUnit " + fact.archunit() + ", below "
                         + MIN_ARCHUNIT + ". To continue: upgrade ArchUnit to " + MIN_ARCHUNIT + " or higher.");
             }
@@ -2411,28 +2744,6 @@ final class Detect {
             lines.add("  cannot read " + result.log());
         }
         return lines;
-    }
-
-    private static boolean versionBelow(String version, String minimum) {
-        int[] have = numbers(version);
-        int[] need = numbers(minimum);
-        for (int i = 0; i < need.length; i++) {
-            int actual = i < have.length ? have[i] : 0;
-            if (actual != need[i]) {
-                return actual < need[i];
-            }
-        }
-        return false;
-    }
-
-    private static int[] numbers(String version) {
-        return Stream.of(version.split("[^0-9]+")).filter(part -> !part.isEmpty()).mapToInt(part -> {
-            try {
-                return Integer.parseInt(part);
-            } catch (NumberFormatException e) {
-                return Integer.MAX_VALUE;
-            }
-        }).toArray();
     }
 
     private static List<String> existing(Repo repo, List<ArchitectureTest> corralTests) {
@@ -2530,7 +2841,7 @@ final class Detect {
                 javaVersion(repo.tool(), module),
                 classpath.testRuntime().stream().anyMatch(coordinate -> coordinate.key().equals(JUNIT_PLATFORM_ENGINE)),
                 classpath.version(ARCHUNIT).orElse(null),
-                classpath.version(CORRAL_RULES).or(() -> classpath.version(CORRAL_SDK)).orElse(null),
+                classpath.corralVersion().orElse(null),
                 basePackage(module));
     }
 
@@ -3239,14 +3550,13 @@ final class Reports {
         }
     }
 
-    /** Surefire gives an ArchUnit test case the simple class name; only its suite carries the full one. */
+    /**
+     * Surefire names an ArchUnit test case after the simple name of the class that declares its parent: the
+     * rules class, not the test class, for a skipped {@code ArchTests} field. Only the suite carries the test class.
+     */
     private static boolean belongs(Element testcase, String testClass) {
-        String className = testcase.getAttribute("classname");
-        if (isClass(className, testClass)) {
-            return true;
-        }
         String suite = testcase.getParentNode() instanceof Element parent ? parent.getAttribute("name") : "";
-        return isClass(suite, testClass) && isClass(className, testClass.substring(testClass.lastIndexOf('.') + 1));
+        return isClass(suite, testClass) || isClass(testcase.getAttribute("classname"), testClass);
     }
 
     private static boolean isClass(String name, String className) {

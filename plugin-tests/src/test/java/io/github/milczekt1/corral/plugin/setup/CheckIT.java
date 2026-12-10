@@ -1,0 +1,241 @@
+package io.github.milczekt1.corral.plugin.setup;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
+import java.nio.file.Path;
+import java.util.Map;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+class CheckIT {
+
+    private static final String VERSION = System.getProperty("corral.version");
+    private static final String EVERY_LINE_PASSED = "result: 0 failed, 0 unverified, 11 passed";
+    private static final String STORE = "src/test/resources/archunit/frozen/stored.rules";
+    private static final String RULES = "architecture-rules/src/main/java/com/acme/architecture/ArchitectureRules.java";
+    private static final String PRICE_CALCULATOR = "core/src/main/java/com/acme/core/PriceCalculator.java";
+    private static final String RULES_IMPORT = "import com.tngtech.archunit.junit.ArchTests;\n";
+
+    @BeforeAll
+    static void corralIsFreshlyInstalled() {
+        FixtureRepo.assertFreshCorralInstalled();
+    }
+
+    private static Path seeded(String fixture) {
+        Path repo = FixtureRepo.copy(fixture);
+        seed(repo);
+        return repo;
+    }
+
+    private static Path seeded(String fixture, Consumer<Path> beforeSeed) {
+        Path repo = FixtureRepo.copy(fixture);
+        beforeSeed.accept(repo);
+        FixtureRepo.commit(repo);
+        seed(repo);
+        return repo;
+    }
+
+    private static void seed(Path repo) {
+        Result seed = SetupProgram.runProcess(repo, Map.of(), "seed", repo.toString());
+        assertThat(seed.exitCode()).as(seed.output()).isZero();
+        FixtureRepo.commit(repo);
+    }
+
+    private static Result check(Path repo) {
+        Result result = SetupProgram.runProcess(repo, Map.of(), "check", repo.toString(), "--strict");
+        assertThat(FixtureRepo.markedFiles(repo)).as(result.output()).isEmpty();
+        assertThat(FixtureRepo.directoriesNamed(repo, "corralsetup")).as(result.output()).isEmpty();
+        return result;
+    }
+
+    private static String detailsOf(Result result, String line) {
+        StringBuilder details = new StringBuilder();
+        boolean inside = false;
+        for (String text : result.lines()) {
+            if (text.startsWith("[")) {
+                inside = text.startsWith(line);
+            } else if (inside && text.startsWith("    ")) {
+                details.append(text).append('\n');
+            }
+        }
+        return details.toString();
+    }
+
+    private static void dropStoreEntry(Path repo, String module, String ruleId) {
+        Path stored = repo.resolve(module).resolve(STORE);
+        FixtureRepo.edit(stored, text -> text.lines().filter(line -> !line.startsWith(ruleId + "="))
+                .collect(Collectors.joining("\n", "", "\n")));
+        assertThat(FixtureRepo.read(stored)).doesNotContain(ruleId + "=");
+    }
+
+    private static void configureSurefire(Path repo, String module, String configuration) {
+        FixtureRepo.edit(repo.resolve(module).resolve("pom.xml"), pom -> pom.replace("</project>", """
+                  <build>
+                    <plugins>
+                      <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                          %s
+                        </configuration>
+                      </plugin>
+                    </plugins>
+                  </build>
+                </project>""".formatted(configuration)));
+    }
+
+    private static void wire(Path repo, String className, String field) {
+        String simpleName = className.substring(className.lastIndexOf('.') + 1);
+        FixtureRepo.edit(repo.resolve(RULES), source -> source
+                .replace(RULES_IMPORT, RULES_IMPORT + "import " + className + ";\n")
+                .replace("    private ArchitectureRules() {", "    @ArchTest\n    public static final ArchTests " + field
+                        + " = ArchTests.in(" + simpleName + ".class);\n\n    private ArchitectureRules() {"));
+        assertThat(FixtureRepo.read(repo.resolve(RULES))).contains(simpleName + ".class");
+    }
+
+    @Test
+    void seededMavenRepositoryPassesEveryLine() {
+        Path repo = seeded("maven-shared");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).as(result.output()).contains(EVERY_LINE_PASSED);
+        assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
+    }
+
+    @Test
+    void seededGradleRepositoryPassesEveryLine() {
+        Path repo = seeded("gradle-kts-per-module");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).as(result.output()).contains(EVERY_LINE_PASSED);
+        assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
+    }
+
+    @Test
+    void missingStoreEntryFailsLine4() {
+        Path repo = seeded("maven-shared");
+        dropStoreEntry(repo, "core", "corral.logging.no-system-out");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[4] FAIL");
+        assertThat(detailsOf(result, "[4]")).contains("core").contains("commit the store");
+    }
+
+    @Test
+    void fixedDebtLeftInTheStoreFailsLine4() {
+        Path repo = seeded("maven-shared");
+        FixtureRepo.edit(repo.resolve(PRICE_CALCULATOR),
+                source -> source.replace("        System.out.println(\"pricing \" + net);\n", ""));
+        assertThat(FixtureRepo.read(repo.resolve(PRICE_CALCULATOR))).doesNotContain("System.out");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[4] FAIL");
+        assertThat(detailsOf(result, "[4]")).contains("commit the store");
+    }
+
+    @Test
+    void testFailureIgnoreInThePomStillFailsLine4() {
+        Path repo = seeded("maven-shared");
+        configureSurefire(repo, "core", "<testFailureIgnore>true</testFailureIgnore>");
+        dropStoreEntry(repo, "core", "corral.logging.no-system-out");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[4] FAIL");
+    }
+
+    @Test
+    void skippedRulesFailLine5() {
+        Path repo = seeded("maven-shared");
+        FixtureRepo.edit(repo.resolve(RULES), source -> source
+                .replace(RULES_IMPORT, "import com.tngtech.archunit.junit.ArchIgnore;\n" + RULES_IMPORT)
+                .replace("    @ArchTest\n    public static final ArchTests logging",
+                        "    @ArchIgnore\n    @ArchTest\n    public static final ArchTests logging"));
+        assertThat(FixtureRepo.read(repo.resolve(RULES))).contains("@ArchIgnore\n");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[5] FAIL");
+        assertThat(detailsOf(result, "[5]")).contains("skipped");
+    }
+
+    @Test
+    void tagFilterThatExcludesArchitectureTestsFailsLine5() {
+        Path repo = seeded("maven-shared");
+        configureSurefire(repo, "core", "<groups>fast</groups>");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[5] FAIL");
+        assertThat(detailsOf(result, "[5]")).contains("core").contains("0 tests");
+    }
+
+    @Test
+    void missingFailureDisplayFormatFailsLine6() {
+        Path repo = seeded("maven-shared");
+        FixtureRepo.edit(repo.resolve("app/src/test/resources/archunit.properties"), properties -> properties
+                .replace("failureDisplayFormat=io.github.milczekt1.corral.format.AgentFriendlyFailureDisplayFormat\n", ""));
+        assertThat(FixtureRepo.read(repo.resolve("app/src/test/resources/archunit.properties")))
+                .doesNotContain("failureDisplayFormat");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[6] FAIL").contains("[2] FAIL");
+    }
+
+    @Test
+    void canaryWithoutItsLibraryIsUnproven() {
+        Path repo = seeded("maven-shared",
+                fixture -> wire(fixture, "io.github.milczekt1.corral.groups.SpringRulesGroup", "spring"));
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[6] UNVERIFIED");
+        assertThat(detailsOf(result, "[6]")).contains("SpringRulesGroup")
+                .contains("missing org.springframework:spring-beans");
+    }
+
+    @Test
+    void gradleCachesDoNotHideTests() {
+        Path repo = seeded("gradle-kts-per-module");
+        FixtureRepo.write(repo.resolve("gradle.properties"),
+                "org.gradle.caching=true\norg.gradle.configuration-cache=true\n");
+
+        Result first = check(repo);
+        Result second = check(repo);
+
+        assertThat(first.lines()).as(first.output()).contains(EVERY_LINE_PASSED);
+        assertThat(second.lines()).as(second.output()).contains(EVERY_LINE_PASSED);
+    }
+
+    @Test
+    void olderCorralSkipsTheVersionBoundLines() {
+        Path repo = seeded("maven-shared", fixture -> {
+            Path pom = fixture.resolve("architecture-rules/pom.xml");
+            FixtureRepo.edit(pom, text -> text.replace("<version>" + VERSION + "</version>", "<version>0.6.1</version>"));
+            assertThat(FixtureRepo.read(pom)).contains("<version>0.6.1</version>").doesNotContain(VERSION);
+        });
+
+        Result result = check(repo);
+
+        assertThat(result.output()).contains("[3] UNVERIFIED").contains("[6] UNVERIFIED").contains("[4] PASS");
+        assertThat(detailsOf(result, "[3]")).contains("upgrade first");
+        assertThat(detailsOf(result, "[6]")).contains("upgrade first");
+    }
+}

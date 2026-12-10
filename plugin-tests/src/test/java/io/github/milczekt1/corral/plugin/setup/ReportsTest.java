@@ -88,6 +88,24 @@ class ReportsTest {
     }
 
     @Test
+    void skippedContainerNamedAfterTheRulesClassBelongsToItsSuite() {
+        FixtureRepo.write(root.resolve("core").resolve(SUREFIRE_DIR + "TEST-" + TEST_CLASS + ".xml"), """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <testsuite version="3.0.2" name="%s" tests="2" errors="0" skipped="1" failures="0">
+                  <testcase name="ArchitectureRules &gt; TestingRulesGroup &gt; NoThreadSleepRule &gt; rule" classname="ArchitectureTest" time="0.002"/>
+                  <testcase name="LoggingRulesGroup" classname="ArchitectureRules" time="0.0">
+                    <skipped/>
+                  </testcase>
+                </testsuite>
+                """.formatted(TEST_CLASS));
+
+        Object result = read("MAVEN", TEST_CLASS).orElseThrow();
+
+        assertThat(component(result, "tests")).isEqualTo(2);
+        assertThat(component(result, "skipped")).isEqualTo(1);
+    }
+
+    @Test
     void failuresCarryTheTestCaseName() {
         writeSurefire(TEST_CLASS, "ArchitectureTest");
 

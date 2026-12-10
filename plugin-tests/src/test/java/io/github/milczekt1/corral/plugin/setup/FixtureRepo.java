@@ -11,6 +11,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
@@ -21,6 +22,7 @@ final class FixtureRepo {
     private static final Path CASES = Path.of("evals", "cases");
     private static final Path GRADLE_WRAPPER = Path.of("src", "test", "resources", "gradle-wrapper");
     private static final String VERSION = System.getProperty("corral.version");
+    private static final Set<String> UNSCANNED = Set.of(".git", ".gradle");
 
     private FixtureRepo() {
     }
@@ -97,6 +99,39 @@ final class FixtureRepo {
         try {
             Files.createDirectories(file.getParent());
             Files.writeString(file, content, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /** Includes build output directories, which the program's own {@code Marker.find} skips. */
+    static List<Path> markedFiles(Path repo) {
+        String marker = "// corral-setup:" + "temporary.";
+        return scanned(repo).filter(Files::isRegularFile).filter(file -> readBytes(file).contains(marker)).toList();
+    }
+
+    static List<Path> directoriesNamed(Path repo, String name) {
+        return scanned(repo).filter(Files::isDirectory).filter(dir -> dir.getFileName().toString().equals(name)).toList();
+    }
+
+    private static Stream<Path> scanned(Path repo) {
+        try (Stream<Path> paths = Files.walk(repo)) {
+            return paths.filter(path -> {
+                for (Path part : repo.relativize(path)) {
+                    if (UNSCANNED.contains(part.toString())) {
+                        return false;
+                    }
+                }
+                return true;
+            }).toList().stream();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static String readBytes(Path file) {
+        try {
+            return new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
