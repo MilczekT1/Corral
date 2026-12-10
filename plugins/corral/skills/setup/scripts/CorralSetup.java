@@ -972,6 +972,7 @@ final class MavenModules {
     private final Path root;
     private final List<Module> modules = new ArrayList<>();
     private final Set<Path> seen = new LinkedHashSet<>();
+    private final Set<Path> seenDirs = new LinkedHashSet<>();
 
     MavenModules(Path root) {
         this.root = root;
@@ -991,7 +992,9 @@ final class MavenModules {
             throw new SetupException("module POM not found: " + root.relativize(normalized).toString().replace('\\', '/'));
         }
         Path dir = normalized.getParent();
-        modules.add(ModuleScan.scan(name(dir), dir));
+        if (seenDirs.add(dir)) {
+            modules.add(ModuleScan.scan(name(dir), dir));
+        }
         for (String child : children(normalized)) {
             Path target = dir.resolve(child.trim());
             visit(child.trim().endsWith(".xml") ? target : target.resolve("pom.xml"));
@@ -1107,10 +1110,9 @@ final class Wiring {
         List<ArchitectureTest> found = new ArrayList<>();
         for (Module module : repo.modules()) {
             for (Path file : ModuleScan.sources(module.dir(), "src/test/java", ".java")) {
-                String text = ModuleScan.read(file);
-                Matcher analyze = ANALYZE.matcher(text);
-                if (analyze.find()) {
-                    wiring.candidate(module, file, text, analyze.end()).ifPresent(found::add);
+                String text = withoutComments(ModuleScan.read(file));
+                if (ANALYZE.matcher(text).find()) {
+                    wiring.candidate(module, file, text).ifPresent(found::add);
                 }
             }
         }
@@ -1120,21 +1122,27 @@ final class Wiring {
     static List<Path> kotlinAnalyzeClasses(Module module) {
         List<Path> files = new ArrayList<>(ModuleScan.sources(module.dir(), "src/test/kotlin", ".kt"));
         files.addAll(ModuleScan.sources(module.dir(), "src/test/java", ".kt"));
-        return files.stream().filter(file -> ANALYZE.matcher(ModuleScan.read(file)).find()).sorted().toList();
+        return files.stream().filter(file -> ANALYZE.matcher(withoutComments(ModuleScan.read(file))).find())
+                .sorted().toList();
     }
 
-    private Optional<ArchitectureTest> candidate(Module module, Path file, String text, int annotationEnd) {
-        boolean currentModule = false;
+    private Optional<ArchitectureTest> candidate(Module module, Path file, String text) {
+        boolean currentModule = true;
         Set<String> present = new LinkedHashSet<>();
-        for (String attribute : splitTopLevel(arguments(text, annotationEnd))) {
-            Matcher named = ATTRIBUTE.matcher(attribute);
-            boolean isNamed = named.matches();
-            String name = isNamed ? named.group(1) : "value";
-            String value = isNamed ? named.group(2) : attribute;
-            present.add(name.equals("value") ? "packages" : name);
-            if (name.equals("locations") && value.contains("CurrentModuleLocations.class")) {
-                currentModule = true;
+        Matcher analyze = ANALYZE.matcher(text);
+        while (analyze.find()) {
+            boolean locations = false;
+            for (String attribute : splitTopLevel(arguments(text, analyze.end()))) {
+                Matcher named = ATTRIBUTE.matcher(attribute);
+                boolean isNamed = named.matches();
+                String name = isNamed ? named.group(1) : "value";
+                String value = isNamed ? named.group(2) : attribute;
+                present.add(name.equals("value") ? "packages" : name);
+                if (name.equals("locations") && value.contains("CurrentModuleLocations.class")) {
+                    locations = true;
+                }
             }
+            currentModule &= locations;
         }
         List<String> forbidden = FORBIDDEN.stream().filter(present::contains).toList();
         Walk walk = new Walk();
@@ -1159,7 +1167,7 @@ final class Wiring {
         if (!walk.visited.add(file)) {
             return;
         }
-        String text = ModuleScan.read(file);
+        String text = withoutComments(ModuleScan.read(file));
         if (CURRENT_MODULE_IMPORT.matcher(text).replaceAll("").contains(CORRAL_PACKAGE)) {
             walk.mentionsCorral = true;
         }
@@ -1211,6 +1219,50 @@ final class Wiring {
             }
             name = name.substring(0, dot);
         }
+    }
+
+    private static String withoutComments(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        int i = 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (text.startsWith("//", i)) {
+                while (i < text.length() && text.charAt(i) != '\n') {
+                    i++;
+                }
+            } else if (text.startsWith("/*", i)) {
+                int end = text.indexOf("*/", i + 2);
+                i = end < 0 ? text.length() : end + 2;
+                out.append(' ');
+            } else if (c == '"' || c == '\'') {
+                int end = literalEnd(text, i);
+                out.append(text, i, end);
+                i = end;
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    private static int literalEnd(String text, int start) {
+        char quote = text.charAt(start);
+        boolean block = quote == '"' && text.startsWith("\"\"\"", start);
+        int i = start + (block ? 3 : 1);
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (c == '\\') {
+                i += 2;
+            } else if (block ? text.startsWith("\"\"\"", i) : c == quote) {
+                return i + (block ? 3 : 1);
+            } else if (!block && c == '\n') {
+                return i;
+            } else {
+                i++;
+            }
+        }
+        return text.length();
     }
 
     private static String arguments(String text, int from) {

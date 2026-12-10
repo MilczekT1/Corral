@@ -22,6 +22,9 @@ final class FixtureRepo {
     }
 
     static Path copy(String fixture) {
+        if (VERSION == null) {
+            throw new IllegalStateException("system property corral.version is not set; run the tests through Maven");
+        }
         try {
             Path source = Files.isDirectory(AFTER.resolve(fixture))
                     ? AFTER.resolve(fixture)
@@ -34,19 +37,23 @@ final class FixtureRepo {
             }
             git(target, "init", "-q");
             git(target, "add", "-A");
-            git(target, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init");
+            git(target, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init");
             return target;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
     }
 
-    static void edit(Path file, UnaryOperator<String> change) {
+    static String read(Path file) {
         try {
-            write(file, change.apply(Files.readString(file, StandardCharsets.UTF_8)));
+            return Files.readString(file, StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    static void edit(Path file, UnaryOperator<String> change) {
+        write(file, change.apply(read(file)));
     }
 
     static void write(Path file, String content) {

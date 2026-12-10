@@ -137,6 +137,60 @@ class WiringCheckTest {
         assertThat(result.output()).contains("[1] UNVERIFIED");
     }
 
+    @Test
+    void javadocMentioningAnalyzeClassesDoesNotHideTheRealAnnotation() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("core").resolve(ARCHITECTURE_TEST.formatted("core")),
+                text -> text.replace("@AnalyzeClasses(",
+                        "/** Replaces a hand-written @AnalyzeClasses(packages = \"x\") test. */\n@AnalyzeClasses("));
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.output()).contains("[1] PASS");
+    }
+
+    @Test
+    void secondAnnotatedClassInAFileIsChecked() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("core").resolve(ARCHITECTURE_TEST.formatted("core")),
+                text -> text + "\n@AnalyzeClasses(packages = \"com.acme\")\nclass Second {\n}\n");
+
+        Result result = check(repo);
+
+        assertThat(result.output()).contains("[1] FAIL");
+        assertThat(detailsOf(result, "[1]")).contains("packages");
+    }
+
+    @Test
+    void commentedOutWiringDoesNotCountLine9() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("architecture-rules/src/main/java/com/acme/architecture/ArchitectureRules.java"),
+                text -> text.replace("    private ArchitectureRules",
+                        "    // ArchTests.in(io.github.milczekt1.corral.groups.TestingJunitRulesGroup.class)\n"
+                                + "    /* ArchTests.in(io.github.milczekt1.corral.groups.TestingJunitRulesGroup.class) */\n"
+                                + "    private ArchitectureRules"));
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.output()).contains("[9] PASS");
+    }
+
+    @Test
+    void aliasPomInAnExistingModuleDirectoryDoesNotDuplicateTheModule() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.write(repo.resolve("core/pom-alt.xml"), FixtureRepo.read(repo.resolve("core/pom.xml")));
+        FixtureRepo.edit(repo.resolve("pom.xml"),
+                text -> text.replace("<module>core</module>", "<module>core</module>\n    <module>core/pom-alt.xml</module>"));
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).isZero();
+        assertThat(result.output()).contains("[9] PASS");
+        assertThat(result.output()).contains("(2)");
+    }
+
     private static Path kotlinOnlyCore() throws IOException {
         Path repo = FixtureRepo.copy("maven-shared");
         Files.delete(repo.resolve("core").resolve(ARCHITECTURE_TEST.formatted("core")));
