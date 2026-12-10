@@ -55,18 +55,23 @@ final class SetupProgram {
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             List<String> command = new java.util.ArrayList<>(List.of(java, SOURCE.toAbsolutePath().toString()));
             command.addAll(List.of(args));
-            ProcessBuilder builder = new ProcessBuilder(command)
-                    .directory(workDir.toFile())
-                    .redirectErrorStream(true);
-            builder.environment().putAll(env);
-            Process process = builder.start();
-            process.getOutputStream().close();
-            byte[] output = process.getInputStream().readAllBytes();
-            if (!process.waitFor(30, TimeUnit.MINUTES)) {
-                process.destroyForcibly();
-                throw new IllegalStateException("timed out: " + command);
+            Path outputFile = Files.createTempFile("corral-setup-", ".out");
+            try {
+                ProcessBuilder builder = new ProcessBuilder(command)
+                        .directory(workDir.toFile())
+                        .redirectErrorStream(true)
+                        .redirectOutput(outputFile.toFile());
+                builder.environment().putAll(env);
+                Process process = builder.start();
+                process.getOutputStream().close();
+                if (!process.waitFor(30, TimeUnit.MINUTES)) {
+                    process.destroyForcibly();
+                    throw new IllegalStateException("timed out after 30 minutes: " + command);
+                }
+                return new Result(process.exitValue(), Files.readString(outputFile, StandardCharsets.UTF_8));
+            } finally {
+                Files.deleteIfExists(outputFile);
             }
-            return new Result(process.exitValue(), new String(output, StandardCharsets.UTF_8));
         } catch (IOException e) {
             throw new IllegalStateException(e);
         } catch (InterruptedException e) {
