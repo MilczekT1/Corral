@@ -10,6 +10,7 @@ import io.github.milczekt1.corral.settings.CorralSettings;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -100,7 +101,8 @@ class PluginTextDriftTest {
         List<Found> found = new ArrayList<>();
         try (Stream<Path> files = Files.walk(plugins())) {
             for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
-                Matcher matcher = pattern.matcher(Files.readString(file));
+                // Do not use Files.readString: it throws on a binary file such as an icon or .DS_Store.
+                Matcher matcher = pattern.matcher(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
                 while (matcher.find()) {
                     found.add(new Found(file, matcher.toMatchResult()));
                 }
