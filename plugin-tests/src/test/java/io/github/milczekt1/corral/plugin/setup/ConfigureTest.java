@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -275,5 +276,32 @@ class ConfigureTest {
 
         assertThat(result.exitCode()).isEqualTo(2);
         assertThat(result.output()).contains("nosuch");
+    }
+
+    @Test
+    void leftoverFromAnInterruptedRunIsRefused() {
+        Path repo = strippedCopy();
+        FixtureRepo.leftoverDryRunTest(repo, "core");
+
+        Result result = configureShared(repo);
+
+        assertThat(result.exitCode()).isEqualTo(2);
+        assertThat(result.output()).startsWith("error: ")
+                .contains("core/src/test/java/corralsetup/dryrun/CorralSetupDryRunTest.java").contains("run clean");
+        assertThat(repo.resolve(CORE_TEST)).doesNotExist();
+    }
+
+    @Test
+    void propertiesFileThatIsNotUtf8IsRefusedRatherThanRewritten() throws IOException {
+        Path repo = strippedCopy();
+        Path file = repo.resolve(CORE_PROPERTIES);
+        byte[] latin1 = "# Prüfung\ncustom.key=1\n".getBytes(StandardCharsets.ISO_8859_1);
+        Files.write(file, latin1);
+
+        Result result = configureShared(repo);
+
+        assertThat(result.exitCode()).isEqualTo(2);
+        assertThat(result.output()).contains(CORE_PROPERTIES).contains("UTF-8");
+        assertThat(Files.readAllBytes(file)).isEqualTo(latin1);
     }
 }

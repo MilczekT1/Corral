@@ -3,6 +3,8 @@ package io.github.milczekt1.corral.plugin.setup;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -19,8 +21,17 @@ class CheckIT {
     private static final String RULES = "architecture-rules/src/main/java/com/acme/architecture/ArchitectureRules.java";
     private static final String PRICE_CALCULATOR = "core/src/main/java/com/acme/core/PriceCalculator.java";
     private static final String RULES_IMPORT = "import com.tngtech.archunit.junit.ArchTests;\n";
-    // Split so this source file never carries the marker line that check's line 11 looks for.
-    private static final String MARKER_LINE = "// corral-setup:" + "temporary. Setup deletes this file; delete it if you find it.";
+    private static final String MARKER_LINE = FixtureRepo.markerLine();
+    private static final String STORE_DIFF_STEP = """
+                  - name: Check the build left the freeze stores unchanged
+                    run: |
+                      changed=$(git status --porcelain -- ':(glob)**/src/test/resources/archunit/frozen/**')
+                      if [ -n "$changed" ]; then
+                        echo "::error::The build changed the freeze store. Run the build locally and commit the store changes:"
+                        echo "$changed"
+                        exit 1
+                      fi
+            """;
 
     @BeforeAll
     static void corralIsFreshlyInstalled() {
@@ -51,6 +62,12 @@ class CheckIT {
         Result result = SetupProgram.runProcess(repo, Map.of(), "check", repo.toString(), "--strict");
         assertThat(FixtureRepo.markedFiles(repo)).as(result.output()).isEmpty();
         assertThat(FixtureRepo.directoriesNamed(repo, "corralsetup")).as(result.output()).isEmpty();
+        return result;
+    }
+
+    private static Result checkOnly(Path repo, String lines) {
+        Result result = SetupProgram.runProcess(repo, Map.of(), "check", repo.toString(), "--only", lines);
+        assertThat(FixtureRepo.markedFiles(repo)).as(result.output()).isEmpty();
         return result;
     }
 
@@ -348,6 +365,76 @@ class CheckIT {
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("[4] FAIL").contains("[5] UNVERIFIED");
         assertThat(detailsOf(result, "[5]")).contains("core").contains("see line 4");
+    }
+
+    @Test
+    void missingStoreIsReportedWithoutTheSwitchThatUnlocksIt() {
+        Path repo = FixtureRepo.copy("maven-shared");
+
+        Result result = checkOnly(repo, "4");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[4] FAIL").doesNotContain("allowStoreCreation");
+        assertThat(detailsOf(result, "[4]")).contains("core: no store: run seed").contains("app: no store: run seed");
+    }
+
+    @Test
+    void architectureTestOutsideSurefireDefaultIncludesFailsLine5() throws IOException {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Path test = repo.resolve("core/src/test/java/com/acme/core/architecture/ArchitectureTest.java");
+        FixtureRepo.write(test.resolveSibling("ArchitectureRulesCheck.java"),
+                FixtureRepo.read(test).replace("class ArchitectureTest {", "class ArchitectureRulesCheck {"));
+        Files.delete(test);
+
+        Result result = checkOnly(repo, "5");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[5] FAIL");
+        assertThat(detailsOf(result, "[5]")).contains("core com.acme.core.architecture.ArchitectureRulesCheck: ")
+                .contains("Surefire's default includes would not run ArchitectureRulesCheck")
+                .doesNotContain("app com.acme.app");
+    }
+
+    @Test
+    void ownSurefireIncludesLeaveLine5Unverified() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        configureSurefire(repo, "core", "<includes><include>**/*Test.java</include></includes>");
+
+        Result result = checkOnly(repo, "5");
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.output()).contains("[5] UNVERIFIED");
+        assertThat(detailsOf(result, "[5]")).contains("core com.acme.core.architecture.ArchitectureTest: ")
+                .contains("the project configures its own Surefire includes/excludes; confirm they run ArchitectureTest")
+                .doesNotContain("app com.acme.app");
+    }
+
+    @Test
+    void singleModuleRootRepositoryPassesEveryLine() {
+        Path repo = FixtureRepo.copy("maven-single");
+        FixtureRepo.edit(repo.resolve("pom.xml"), pom -> pom.replace("  </dependencies>", """
+                    <dependency>
+                      <groupId>io.github.milczekt1</groupId>
+                      <artifactId>corral-rules</artifactId>
+                      <version>%s</version>
+                      <scope>test</scope>
+                    </dependency>
+                  </dependencies>""".formatted(VERSION)));
+        assertThat(FixtureRepo.read(repo.resolve("pom.xml"))).contains("<artifactId>corral-rules</artifactId>");
+        Result configured = SetupProgram.run("configure", repo.toString(), "--select", "LoggingRulesGroup,TestingRulesGroup");
+        assertThat(configured.exitCode()).as(configured.output()).isZero();
+        assertThat(configured.lines()).contains("wrote: src/test/java/com/acme/shop/architecture/ArchitectureTest.java",
+                "wrote: src/test/resources/archunit.properties");
+        FixtureRepo.commit(repo);
+        seed(repo);
+        FixtureRepo.edit(repo.resolve(".github/workflows/build.yml"), workflow -> workflow + STORE_DIFF_STEP);
+        FixtureRepo.commit(repo);
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).as(result.output()).contains(EVERY_LINE_PASSED);
+        assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
     }
 
     @Test

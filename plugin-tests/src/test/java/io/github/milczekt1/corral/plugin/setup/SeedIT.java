@@ -12,7 +12,8 @@ import org.junit.jupiter.api.Test;
 
 class SeedIT {
 
-    private static final String STORE = "src/test/resources/archunit/frozen/stored.rules";
+    private static final String STORE_DIR = "src/test/resources/archunit/frozen";
+    private static final String STORE = STORE_DIR + "/stored.rules";
 
     @BeforeAll
     static void corralIsFreshlyInstalled() {
@@ -36,8 +37,8 @@ class SeedIT {
                 "frozen: core corral.logging.no-system-out=1",
                 "frozen: core corral.java.no-bigdecimal-double-constructor=1",
                 "frozen: app corral.test.no-thread-sleep=1");
-        assertThat(result.lines()).anyMatch(line -> line.matches("store: core \\S*" + STORE + " \\(\\d+ rules\\)"));
-        assertThat(result.lines()).anyMatch(line -> line.matches("store: app \\S*" + STORE + " \\(\\d+ rules\\)"));
+        assertThat(result.lines()).anyMatch(line -> line.matches("store: core core/" + STORE_DIR + " \\(\\d+ rules\\)"));
+        assertThat(result.lines()).anyMatch(line -> line.matches("store: app app/" + STORE_DIR + " \\(\\d+ rules\\)"));
         assertThat(result.lines().get(result.lines().size() - 1)).startsWith("log: ");
         assertThat(FixtureRepo.gitStatus(repo)).doesNotContain("archunit.properties");
     }
@@ -112,6 +113,19 @@ class SeedIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.lines()).anyMatch(line -> line.startsWith("not-run: core com.acme.core.architecture.ArchitectureTest ("));
+    }
+
+    @Test
+    void seedRefusesToRunBesideALeftoverDryRunTest() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.leftoverDryRunTest(repo, "core");
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("core/src/test/java/corralsetup/dryrun/CorralSetupDryRunTest.java")
+                .contains("run clean");
+        assertThat(repo.resolve("core").resolve(STORE)).doesNotExist();
     }
 
     @Test

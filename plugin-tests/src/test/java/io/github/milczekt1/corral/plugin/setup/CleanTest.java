@@ -43,7 +43,21 @@ class CleanTest {
         assertThat(repo.resolve(STALE_CLASSES)).doesNotExist();
     }
 
+    @Test
+    void aFileQuotingTheMarkerBelowItsFirstLineIsKept() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Path quoting = repo.resolve("core/src/test/java/com/acme/core/MarkerQuote.java");
+        FixtureRepo.write(quoting, "package com.acme.core;\n\nclass MarkerQuote {\n    // " + markerLine() + "\n}\n");
+
+        Result clean = SetupProgram.run("clean", repo.toString());
+        Result line11 = SetupProgram.run("check", repo.toString(), "--only", "11");
+
+        assertThat(clean.lines()).isEmpty();
+        assertThat(quoting).exists();
+        assertThat(line11.output()).contains("[11] PASS");
+    }
+
     private static String markerLine() {
-        return "// corral-setup:" + "temporary. Setup deletes this file; delete it if you find it.";
+        return FixtureRepo.markerLine();
     }
 }

@@ -110,6 +110,33 @@ final class FixtureRepo {
         return scanned(repo).filter(Files::isRegularFile).filter(file -> readBytes(file).contains(marker)).toList();
     }
 
+    /** Split so no source file of these tests carries the marker line that check's line 11 looks for. */
+    static String markerLine() {
+        return "// corral-setup:" + "temporary. Setup deletes this file; delete it if you find it.";
+    }
+
+    /** Writes the dry-run test an interrupted {@code dry-run} leaves in {@code module} and returns its path. */
+    static Path leftoverDryRunTest(Path repo, String module) {
+        Path file = repo.resolve(module).resolve("src/test/java/corralsetup/dryrun/CorralSetupDryRunTest.java");
+        write(file, markerLine() + "\n" + """
+                package corralsetup.dryrun;
+
+                import com.tngtech.archunit.junit.AnalyzeClasses;
+                import com.tngtech.archunit.junit.ArchTest;
+                import com.tngtech.archunit.junit.ArchTests;
+                import io.github.milczekt1.corral.groups.LoggingRulesGroup;
+                import io.github.milczekt1.corral.scope.CurrentModuleLocations;
+
+                @AnalyzeClasses(locations = CurrentModuleLocations.class)
+                class CorralSetupDryRunTest {
+
+                    @ArchTest
+                    static final ArchTests loggingRulesGroup = ArchTests.in(LoggingRulesGroup.class);
+                }
+                """);
+        return file;
+    }
+
     static List<Path> directoriesNamed(Path repo, String name) {
         return scanned(repo).filter(Files::isDirectory).filter(dir -> dir.getFileName().toString().equals(name)).toList();
     }

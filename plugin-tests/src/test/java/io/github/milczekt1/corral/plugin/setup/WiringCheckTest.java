@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
@@ -189,6 +190,33 @@ class WiringCheckTest {
         assertThat(result.exitCode()).isZero();
         assertThat(result.output()).contains("[9] PASS");
         assertThat(result.output()).contains("(2)");
+    }
+
+    @Test
+    void testSourceThatIsNotUtf8IsReadLikeAnyOther() throws IOException {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Path latin1 = repo.resolve("core/src/test/java/com/acme/core/ATest.java");
+        Files.write(latin1, "package com.acme.core;\n\n/** Prüfung der Preise. */\nclass ATest {\n}\n"
+                .getBytes(StandardCharsets.ISO_8859_1));
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.output()).contains("[1] PASS").contains("[9] PASS");
+        assertThat(result.lines()).last().isEqualTo("result: 0 failed, 0 unverified, 2 passed");
+    }
+
+    @Test
+    void leftoverDryRunTestIsNotTheModulesArchitectureTest() throws IOException {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Files.delete(repo.resolve("app").resolve(ARCHITECTURE_TEST.formatted("app")));
+        FixtureRepo.leftoverDryRunTest(repo, "app");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).isEqualTo(1);
+        assertThat(result.output()).contains("[1] FAIL");
+        assertThat(detailsOf(result, "[1]")).contains("app: no architecture test wires Corral");
     }
 
     private static Path kotlinOnlyCore() throws IOException {

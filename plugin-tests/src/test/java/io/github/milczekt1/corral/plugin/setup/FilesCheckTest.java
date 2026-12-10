@@ -10,6 +10,8 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class FilesCheckTest {
 
@@ -260,6 +262,35 @@ class FilesCheckTest {
         });
 
         assertThat(check(repo, "10").output()).contains("[10] FAIL");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"./mvnw -B package -DskipTests", "./mvnw -B deploy -Dmaven.test.skip=true",
+            "./gradlew build -x test", "./gradlew build --exclude-task test"})
+    void buildStepThatSkipsTheTestsFailsLine10(String command) {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve(WORKFLOW), text -> text.replace(BUILD_STEP, "      - run: " + command + "\n"));
+        assertThat(FixtureRepo.read(repo.resolve(WORKFLOW))).contains(command).doesNotContain(BUILD_STEP);
+
+        assertThat(check(repo, "10").output()).as(command).contains("[10] FAIL");
+    }
+
+    @Test
+    void buildCommandInAStepNameFailsLine10() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve(WORKFLOW),
+                text -> text.replace(BUILD_STEP, "      - name: ./mvnw -B verify\n        run: ./mvnw -B compile\n"));
+
+        assertThat(check(repo, "10").output()).contains("[10] FAIL");
+    }
+
+    @Test
+    void buildInARunBlockPassesLine10() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve(WORKFLOW),
+                text -> text.replace(BUILD_STEP, "      - name: Build\n        run: |\n          ./mvnw -B verify\n"));
+
+        assertThat(check(repo, "10").output()).contains("[10] PASS");
     }
 
     @Test

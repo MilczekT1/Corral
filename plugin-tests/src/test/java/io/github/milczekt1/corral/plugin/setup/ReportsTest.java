@@ -116,6 +116,17 @@ class ReportsTest {
                         .isEqualTo("ConfigurationPropertiesMustUseProjectPrefixRule > rule"));
     }
 
+    @Test
+    void anotherTestClassesMalformedReportIsNotRead() {
+        writeSurefire(TEST_CLASS, "ArchitectureTest");
+        FixtureRepo.write(root.resolve("core").resolve(SUREFIRE_DIR + "TEST-com.acme.core.Stale.xml"), "<testsuite");
+        FixtureRepo.write(root.resolve("core").resolve(GRADLE_DIR + "TEST-com.acme.core.Stale.xml"), "<testsuite");
+        FixtureRepo.write(root.resolve("core").resolve(GRADLE_DIR + "TEST-" + TEST_CLASS + ".xml"), GRADLE_REPORT);
+
+        assertThat(component(read("MAVEN", TEST_CLASS).orElseThrow(), "tests")).isEqualTo(3);
+        assertThat(component(read("GRADLE", TEST_CLASS).orElseThrow(), "tests")).isEqualTo(2);
+    }
+
     private void writeSurefire(String suite, String className) {
         FixtureRepo.write(root.resolve("core").resolve(SUREFIRE_DIR + "TEST-" + suite + ".xml"),
                 SUREFIRE_REPORT.formatted(suite, className, className, className));

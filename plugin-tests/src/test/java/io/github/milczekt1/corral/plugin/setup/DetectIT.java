@@ -146,6 +146,104 @@ class DetectIT {
     }
 
     @Test
+    void junit4OnlyModuleBesideAJupiterModuleStops() {
+        Path repo = FixtureRepo.copy("maven-multi-spring-boot");
+        String starterTest = """
+                  <dependencies>
+                    <dependency>
+                      <groupId>org.springframework.boot</groupId>
+                      <artifactId>spring-boot-starter-test</artifactId>
+                      <scope>test</scope>
+                    </dependency>
+                  </dependencies>
+                """;
+        FixtureRepo.edit(repo.resolve("pom.xml"), pom -> pom.replace("\n" + starterTest, ""));
+        assertThat(FixtureRepo.read(repo.resolve("pom.xml"))).doesNotContain("spring-boot-starter-test");
+        FixtureRepo.edit(repo.resolve("app/pom.xml"), pom -> pom.replace("  </dependencies>", """
+                    <dependency>
+                      <groupId>org.springframework.boot</groupId>
+                      <artifactId>spring-boot-starter-test</artifactId>
+                      <scope>test</scope>
+                    </dependency>
+                  </dependencies>"""));
+        FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("  </dependencies>", """
+                    <dependency>
+                      <groupId>junit</groupId>
+                      <artifactId>junit</artifactId>
+                      <version>4.13.2</version>
+                      <scope>test</scope>
+                    </dependency>
+                  </dependencies>"""));
+        assertThat(FixtureRepo.read(repo.resolve("core/pom.xml"))).contains("<artifactId>junit</artifactId>");
+        FixtureRepo.write(repo.resolve("core/src/test/java/com/acme/orders/core/OrderTest.java"), """
+                package com.acme.orders.core;
+
+                import static org.junit.Assert.assertEquals;
+
+                import java.math.BigDecimal;
+                import org.junit.Test;
+
+                public class OrderTest {
+
+                    @Test
+                    public void keepsItsTotal() {
+                        assertEquals(BigDecimal.TEN, new Order("1", BigDecimal.TEN).total());
+                    }
+                }
+                """);
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
+        assertThat(moduleLine(result, "core")).contains("tests=yes").contains("junit-platform=no");
+        assertThat(moduleLine(result, "app")).contains("junit-platform=yes");
+        assertThat(result.lines()).filteredOn(line -> line.startsWith("STOP:")).as(result.output())
+                .singleElement().asString().contains("module core ").contains("junit-vintage-engine");
+    }
+
+    @Test
+    void jupiterApiAloneRunsOnThePlatform() {
+        Path repo = FixtureRepo.copy("maven-single");
+        FixtureRepo.edit(repo.resolve("pom.xml"),
+                pom -> pom.replace("<artifactId>junit-jupiter</artifactId>", "<artifactId>junit-jupiter-api</artifactId>"));
+        assertThat(FixtureRepo.read(repo.resolve("pom.xml"))).contains("junit-jupiter-api");
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(moduleLine(result, ".")).contains("junit-platform=yes");
+        assertThat(result.lines()).noneMatch(line -> line.startsWith("STOP:"));
+    }
+
+    @Test
+    void leftoverDryRunTestStops() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Path leftover = FixtureRepo.leftoverDryRunTest(repo, "core");
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
+        assertThat(stopLine(result)).contains("core/src/test/java/corralsetup/dryrun/CorralSetupDryRunTest.java")
+                .contains("run clean");
+        assertThat(result.lines()).doesNotContain("mode: audit");
+        assertThat(leftover).exists();
+    }
+
+    @Test
+    void olderCorralGetsANote() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Path pom = repo.resolve("architecture-rules/pom.xml");
+        FixtureRepo.edit(pom, text -> text.replace("<version>" + VERSION + "</version>", "<version>0.6.1</version>"));
+        assertThat(FixtureRepo.read(pom)).contains("<version>0.6.1</version>").doesNotContain(VERSION);
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("NOTE: module core: Corral 0.6.1 is older than this plugin's " + VERSION
+                + "; upgrade first.");
+    }
+
+    @Test
     void uncompilableTestsStop() {
         Path repo = FixtureRepo.copy("maven-single");
         FixtureRepo.write(repo.resolve("src/test/java/Broken.java"), "class Broken {\n");

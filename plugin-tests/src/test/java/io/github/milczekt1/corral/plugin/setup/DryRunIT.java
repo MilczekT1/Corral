@@ -139,6 +139,22 @@ class DryRunIT {
     }
 
     @Test
+    void dryRunRefusesToRunBesideALeftoverCanary() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Path canary = repo.resolve("core/src/main/java/corralsetup/canary/CorralSetupCanaryLoggingRulesGroup.java");
+        FixtureRepo.write(canary, FixtureRepo.markerLine() + "\npackage corralsetup.canary;\n\n"
+                + "public final class CorralSetupCanaryLoggingRulesGroup {\n"
+                + "    void run() {\n        System.out.println(\"x\");\n    }\n}\n");
+
+        Result result = dryRun(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("core/src/main/java/corralsetup/canary/CorralSetupCanaryLoggingRulesGroup.java")
+                .contains("run clean");
+        assertThat(result.lines()).noneMatch(line -> line.matches(ENTRY_LINE));
+    }
+
+    @Test
     void dryRunLeavesNothingBehind() {
         for (Run run : List.of(maven(), gradle())) {
             assertThat(run.result().exitCode()).as(run.result().output()).isZero();
