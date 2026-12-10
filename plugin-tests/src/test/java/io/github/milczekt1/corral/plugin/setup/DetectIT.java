@@ -65,6 +65,171 @@ class DetectIT {
         assertThat(moduleLine(result, "architecture-rules")).contains("rules-module=yes");
     }
 
+    private static String stopLine(Result result) {
+        return result.lines().stream().filter(line -> line.startsWith("STOP:")).findFirst()
+                .orElseThrow(() -> new AssertionError("no STOP line in:\n" + result.output()));
+    }
+
+    private static void addTestDependency(Path repo, String dependency) {
+        FixtureRepo.edit(repo.resolve("pom.xml"), pom -> pom.replace("  </dependencies>", dependency + "  </dependencies>"));
+    }
+
+    @Test
+    void ignorePatternsFileStops() {
+        Result result = detect(FixtureRepo.copy("maven-ignore-patterns"));
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
+        assertThat(stopLine(result)).contains("archunit_ignore_patterns.txt").contains("person")
+                .contains("corral.ignore-patterns.fail=false");
+    }
+
+    @Test
+    void javaBelow17Stops() {
+        Path repo = FixtureRepo.copy("maven-single");
+        FixtureRepo.edit(repo.resolve("pom.xml"),
+                pom -> pom.replace("<maven.compiler.release>17<", "<maven.compiler.release>11<"));
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
+        assertThat(stopLine(result)).contains("Java 11");
+    }
+
+    @Test
+    void archUnitBelow15Stops() {
+        Path repo = FixtureRepo.copy("maven-single");
+        addTestDependency(repo, """
+                    <dependency>
+                      <groupId>com.tngtech.archunit</groupId>
+                      <artifactId>archunit-junit5</artifactId>
+                      <version>1.4.0</version>
+                      <scope>test</scope>
+                    </dependency>
+                """);
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
+        assertThat(stopLine(result)).contains("1.4.0");
+    }
+
+    @Test
+    void junit4OnlyStops() {
+        Path repo = FixtureRepo.copy("maven-single");
+        FixtureRepo.edit(repo.resolve("pom.xml"), pom -> pom
+                .replace("<groupId>org.junit.jupiter</groupId>", "<groupId>junit</groupId>")
+                .replace("<artifactId>junit-jupiter</artifactId>", "<artifactId>junit</artifactId>")
+                .replace("<version>5.11.3</version>", "<version>4.13.2</version>"));
+        FixtureRepo.write(repo.resolve("src/test/java/com/acme/shop/CartTest.java"), """
+                package com.acme.shop;
+
+                import static org.junit.Assert.assertEquals;
+
+                import java.math.BigDecimal;
+                import org.junit.Test;
+
+                public class CartTest {
+
+                    @Test
+                    public void addsUpThePrices() {
+                        Cart cart = new Cart();
+                        cart.add(BigDecimal.ONE);
+                        assertEquals(BigDecimal.ONE, cart.total());
+                    }
+                }
+                """);
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
+        assertThat(stopLine(result)).contains("JUnit Platform");
+    }
+
+    @Test
+    void uncompilableTestsStop() {
+        Path repo = FixtureRepo.copy("maven-single");
+        FixtureRepo.write(repo.resolve("src/test/java/Broken.java"), "class Broken {\n");
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
+        assertThat(stopLine(result)).contains("do not compile");
+        assertThat(result.lines()).anyMatch(line -> line.contains("Broken.java"));
+    }
+
+    @Test
+    void twoBuildToolsStop() {
+        Path repo = FixtureRepo.copy("maven-single");
+        FixtureRepo.write(repo.resolve("settings.gradle"), "rootProject.name = 'shop'\n");
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
+        assertThat(stopLine(result)).contains("--build");
+    }
+
+    @Test
+    void existingArchUnitStoreIsReported() {
+        Result result = detect(FixtureRepo.copy("maven-existing-store"));
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("existing: ")
+                && line.contains("src/test/resources/archunit_store") && line.contains("rules=1"));
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("existing: ")
+                && line.contains("src/test/java/com/acme/legacy/LegacyArchitectureTest.java"));
+        assertThat(result.lines()).contains("mode: setup");
+    }
+
+    @Test
+    void afterStateIsAuditMode() {
+        Result result = detect(FixtureRepo.copy("maven-shared"));
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("mode: audit",
+                "corral-tests: core com.acme.core.architecture.ArchitectureTest");
+    }
+
+    @Test
+    void moduleWithoutTestsGetsANote() {
+        Result result = detect(FixtureRepo.copy("gradle-kts-multi"));
+
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("NOTE:") && line.contains(":core")
+                && line.contains("gets the JUnit Platform test dependencies the other modules use"));
+    }
+
+    @Test
+    void integrationTestSourceSetIsUnchecked() {
+        Result result = detect(FixtureRepo.copy("gradle-kts-multi"));
+
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("UNCHECKED:") && line.contains(":app")
+                && line.contains("integrationTest"));
+    }
+
+    @Test
+    void githubActionsWithoutStoreDiff() {
+        Result result = detect(FixtureRepo.copy("maven-single"));
+
+        assertThat(result.lines()).contains("ci: github-actions .github/workflows/build.yml build=yes store-diff=no");
+    }
+
+    @Test
+    void groovyDslIsRecognised() {
+        Result result = detect(FixtureRepo.copy("gradle-groovy-single"));
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("build: gradle ./gradlew groovy-dsl");
+    }
+
+    @Test
+    void springBootMultiModuleHasNoStop() {
+        Result result = detect(FixtureRepo.copy("maven-multi-spring-boot"));
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(moduleLine(result, "core")).contains("base-package=com.acme.orders.core");
+        assertThat(moduleLine(result, "app")).contains("base-package=com.acme.orders.app");
+        assertThat(result.lines()).noneMatch(line -> line.startsWith("STOP:"));
+    }
+
     @Test
     void everyFixtureRunsFromAPathWithASpace() {
         for (String fixture : List.of("maven-single", "gradle-kts-multi", "maven-shared")) {
