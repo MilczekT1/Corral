@@ -10,6 +10,7 @@ import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -35,6 +36,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
 import org.xml.sax.SAXException;
 
 public final class CorralSetup {
@@ -50,11 +52,14 @@ public final class CorralSetup {
             + "             --canaries <dir> also writes each entry's canary files there\n"
             + "  detect     report the build tool, the modules and what each module's build resolves;\n"
             + "             --build maven|gradle picks the build tool\n"
+            + "  dry-run    wire every rule for one test run and count the violations each would freeze;\n"
+            + "             --build maven|gradle picks the build tool\n"
             + "  configure  write the architecture tests and the properties files;\n"
             + "             --select <Name,...> --shared <module> --shared-package <pkg> --package <module>=<pkg>\n"
             + "             --property-prefix <p> --build maven|gradle\n"
             + "  check      verify the wiring in [repo]; --only <n,...> selects lines, --strict fails on\n"
-            + "             UNVERIFIED, --build maven|gradle picks the build tool";
+            + "             UNVERIFIED, --build maven|gradle picks the build tool\n"
+            + "  clean      delete the temporary files an interrupted command left behind";
 
     private CorralSetup() {
     }
@@ -72,12 +77,16 @@ public final class CorralSetup {
                 case "detect" -> {
                     return Detect.run(parsed.repo(), parsed.option("build"), out);
                 }
+                case "dry-run" -> {
+                    return DryRun.run(parsed, out);
+                }
                 case "configure" -> {
                     return Configure.run(parsed, out);
                 }
                 case "check" -> {
                     return check(parsed, out);
                 }
+                case "clean" -> Clean.run(parsed.repo(), out);
                 default -> throw new SetupException("unknown command: " + parsed.command() + "\n" + USAGE);
             }
             return 0;
@@ -1165,10 +1174,11 @@ record ModuleClasspath(Set<Coordinate> mainCompile, Set<Coordinate> testCompile,
     }
 }
 
-/** {@code exitCode} is {@link #NOT_STARTED} when the build could not be started; the log then says why. */
+/** {@code exitCode} is {@link #NOT_STARTED} or {@link #TIMED_OUT} when the build did not finish; the log then says why. */
 record BuildResult(int exitCode, Path log) {
 
     static final int NOT_STARTED = -1;
+    static final int TIMED_OUT = -2;
 }
 
 /** {@code sourceSetsByModule} is filled by Gradle only. */
@@ -1182,6 +1192,9 @@ final class Build {
     private static final String DEPENDENCY_FILE = "corral-setup-dependencies.txt";
     private static final Set<String> MAIN_SCOPES = Set.of("compile", "provided", "system");
     private static final Set<String> SCOPES = Set.of("compile", "provided", "system", "test", "runtime");
+    private static final long TIMEOUT_MINUTES = 60;
+    private static final long STOP_GRACE_SECONDS = 10;
+    private static final List<Process> RUNNING = new ArrayList<>();
     private static final String PROJECT_LINE = "corral-setup|project|";
     private static final String DEPENDENCY_LINE = "corral-setup|dep|";
     private static final String QUERY_SCRIPT = """
@@ -1215,7 +1228,27 @@ final class Build {
             }
             """;
 
+    private static boolean shuttingDown;
+
+    static {
+        try {
+            Runtime.getRuntime().addShutdownHook(new Thread(Build::stopForShutdown, "corral-setup-stop-build"));
+        } catch (IllegalStateException e) {
+            shuttingDown = true;
+        }
+    }
+
     private Build() {
+    }
+
+    /** Stops the running builds and refuses to start another. */
+    static void stopForShutdown() {
+        List<Process> running;
+        synchronized (RUNNING) {
+            shuttingDown = true;
+            running = List.copyOf(RUNNING);
+        }
+        running.forEach(process -> stop(process, STOP_GRACE_SECONDS));
     }
 
     static ClasspathQuery compileAndQuery(Repo repo) {
@@ -1407,9 +1440,7 @@ final class Build {
         }
         Process process;
         try {
-            process = new ProcessBuilder(command).directory(root.toFile())
-                    .redirectErrorStream(true).redirectOutput(log.toFile()).start();
-            process.getOutputStream().close();
+            process = start(root, command, log);
         } catch (IOException e) {
             String reason = "cannot start " + String.join(" ", command) + ": " + e.getMessage();
             try {
@@ -1420,12 +1451,55 @@ final class Build {
             return new BuildResult(BuildResult.NOT_STARTED, log);
         }
         try {
-            return new BuildResult(process.waitFor(), log);
+            process.getOutputStream().close();
+            if (process.waitFor(TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
+                return new BuildResult(process.exitValue(), log);
+            }
+            stop(process, 0);
+            try {
+                Files.writeString(log, "\ncorral-setup: stopped the build after " + TIMEOUT_MINUTES + " minutes\n",
+                        StandardOpenOption.APPEND);
+            } catch (IOException e) {
+                throw new SetupException("the build ran longer than " + TIMEOUT_MINUTES + " minutes; see " + log);
+            }
+            return new BuildResult(BuildResult.TIMED_OUT, log);
+        } catch (IOException e) {
+            stop(process, 0);
+            throw new SetupException("cannot run " + String.join(" ", command) + ": " + e.getMessage());
         } catch (InterruptedException e) {
-            process.destroyForcibly();
+            stop(process, 0);
             Thread.currentThread().interrupt();
             throw new SetupException("interrupted while running " + String.join(" ", command));
+        } finally {
+            synchronized (RUNNING) {
+                RUNNING.remove(process);
+            }
         }
+    }
+
+    private static Process start(Path root, List<String> command, Path log) throws IOException {
+        synchronized (RUNNING) {
+            if (shuttingDown) {
+                throw new IOException("the program is shutting down");
+            }
+            Process process = new ProcessBuilder(command).directory(root.toFile())
+                    .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+            RUNNING.add(process);
+            return process;
+        }
+    }
+
+    private static void stop(Process process, long graceSeconds) {
+        List<ProcessHandle> tree = Stream.concat(Stream.of(process.toHandle()), process.descendants()).toList();
+        if (graceSeconds > 0) {
+            tree.forEach(ProcessHandle::destroy);
+            try {
+                process.waitFor(graceSeconds, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        tree.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
     }
 
     private static List<String> logLines(Path log) {
@@ -2309,6 +2383,9 @@ final class Detect {
         if (result.exitCode() == BuildResult.NOT_STARTED) {
             lines.add("STOP: the build could not be started. To continue: fix what the log says, then run detect"
                     + " again.");
+        } else if (result.exitCode() == BuildResult.TIMED_OUT) {
+            lines.add("STOP: the build ran for an hour and was stopped. To continue: make the project build,"
+                    + " then run detect again.");
         } else {
             lines.add("STOP: the test sources do not compile (the build exited " + result.exitCode()
                     + "). To continue: make the project build, then run detect again.");
@@ -2902,5 +2979,493 @@ final class Configure {
             throw new SetupException("cannot write " + file.path() + ": " + e.getMessage());
         }
         messages.forEach(out::println);
+    }
+}
+
+final class TemporaryFiles implements AutoCloseable {
+
+    private static final Map<SourceSet, List<String>> OUTPUTS = Map.of(
+            SourceSet.MAIN, List.of("target/classes", "build/classes/java/main"),
+            SourceSet.TEST, List.of("target/test-classes", "build/classes/java/test"));
+
+    private record Planted(Path moduleDir, SourceSet set, String path, List<Path> createdDirectories) {
+
+        Path file() {
+            return moduleDir.resolve(set.javaDir()).resolve(path);
+        }
+    }
+
+    private final Repo repo;
+    private final List<Planted> planted = new ArrayList<>();
+    private final Thread hook = new Thread(this::shutdown, "corral-setup-delete-temporary-files");
+
+    TemporaryFiles(Repo repo) {
+        this.repo = repo;
+        Runtime.getRuntime().addShutdownHook(hook);
+    }
+
+    synchronized Path write(Module module, SourceSet set, String path, String content) {
+        Planted file = new Planted(module.dir(), set, path, new ArrayList<>());
+        Path target = file.file();
+        if (Files.exists(target)) {
+            throw new SetupException(repo.relative(target) + " already exists; run clean if setup left it behind,"
+                    + " otherwise move it");
+        }
+        for (Path dir = target.getParent(); dir != null && !Files.isDirectory(dir); dir = dir.getParent()) {
+            file.createdDirectories().add(dir);
+        }
+        planted.add(file);
+        try {
+            Files.createDirectories(target.getParent());
+            Files.writeString(target, Marker.line() + "\n" + content, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new SetupException("cannot write " + repo.relative(target) + ": " + e.getMessage());
+        }
+        return target;
+    }
+
+    @Override
+    public void close() {
+        try {
+            Runtime.getRuntime().removeShutdownHook(hook);
+        } catch (IllegalStateException e) {
+            // The JVM is shutting down; the hook deletes the files.
+        }
+        delete();
+    }
+
+    private void shutdown() {
+        Build.stopForShutdown();
+        delete();
+    }
+
+    private synchronized void delete() {
+        List<String> failed = new ArrayList<>();
+        for (int i = planted.size() - 1; i >= 0; i--) {
+            Planted file = planted.get(i);
+            try {
+                Files.deleteIfExists(file.file());
+                deleteCompiled(file.moduleDir(), file.set(), file.path());
+                for (Path dir : file.createdDirectories()) {
+                    if (isEmptyDirectory(dir)) {
+                        Files.delete(dir);
+                    }
+                }
+            } catch (IOException | UncheckedIOException e) {
+                failed.add(repo.relative(file.file()));
+            }
+        }
+        planted.clear();
+        if (!failed.isEmpty()) {
+            throw new SetupException("cannot delete " + String.join(", ", failed) + "; delete them and their compiled"
+                    + " classes by hand");
+        }
+    }
+
+    /** Maven's compiler keeps the classes of a deleted source, and a stale canary class keeps failing the build. */
+    static void deleteCompiled(Path moduleDir, SourceSet set, String path) throws IOException {
+        Path source = Path.of(path);
+        String name = source.getFileName().toString();
+        String type = name.endsWith(".java") ? name.substring(0, name.length() - ".java".length()) : name;
+        for (String output : OUTPUTS.get(set)) {
+            Path root = moduleDir.resolve(output);
+            Path dir = source.getParent() == null ? root : root.resolve(source.getParent().toString());
+            if (!Files.isDirectory(dir)) {
+                continue;
+            }
+            List<Path> classes;
+            try (Stream<Path> files = Files.list(dir)) {
+                classes = files.filter(file -> {
+                    String fileName = file.getFileName().toString();
+                    return fileName.equals(type + ".class") || fileName.startsWith(type + "$") && fileName.endsWith(".class");
+                }).toList();
+            }
+            for (Path file : classes) {
+                Files.deleteIfExists(file);
+            }
+            deleteEmptyDirectories(dir, root);
+        }
+    }
+
+    static void deleteEmptyDirectories(Path from, Path stopAt) throws IOException {
+        for (Path dir = from; dir != null && dir.startsWith(stopAt) && !dir.equals(stopAt); dir = dir.getParent()) {
+            if (!isEmptyDirectory(dir)) {
+                return;
+            }
+            Files.delete(dir);
+        }
+    }
+
+    private static boolean isEmptyDirectory(Path dir) throws IOException {
+        if (!Files.isDirectory(dir)) {
+            return false;
+        }
+        try (Stream<Path> entries = Files.list(dir)) {
+            return entries.findAny().isEmpty();
+        }
+    }
+}
+
+final class Store {
+
+    private Store() {
+    }
+
+    static Optional<Map<String, Integer>> count(Path storeDir) {
+        Path index = storeDir.resolve("stored.rules");
+        if (!Files.isRegularFile(index)) {
+            return Optional.empty();
+        }
+        Properties fileNames = new Properties();
+        try (InputStream in = Files.newInputStream(index)) {
+            fileNames.load(in);
+        } catch (IOException | IllegalArgumentException e) {
+            throw new SetupException("cannot parse " + index + ": " + e.getMessage());
+        }
+        Map<String, Integer> counts = new TreeMap<>();
+        for (String id : fileNames.stringPropertyNames()) {
+            Path file = storeDir.resolve(fileNames.getProperty(id).strip());
+            counts.put(id, Files.isRegularFile(file) ? nonEmptyLines(file) : 0);
+        }
+        return Optional.of(counts);
+    }
+
+    private static int nonEmptyLines(Path file) {
+        try {
+            return (int) new String(Files.readAllBytes(file), StandardCharsets.UTF_8).lines()
+                    .filter(line -> !line.isBlank()).count();
+        } catch (IOException e) {
+            throw new SetupException("cannot read " + file + ": " + e.getMessage());
+        }
+    }
+}
+
+record TestClassResult(String className, int tests, int skipped, int failures, int errors,
+        List<String> failureMessages) {
+}
+
+final class Reports {
+
+    record Failure(String testName, String message) {
+    }
+
+    private record TestCase(String name, boolean skipped, int failures, int errors, List<String> messages) {
+    }
+
+    private Reports() {
+    }
+
+    static Optional<TestClassResult> read(Repo repo, Module module, String testClass) {
+        List<TestCase> cases = cases(repo, module, testClass);
+        if (cases.isEmpty()) {
+            return Optional.empty();
+        }
+        List<String> messages = cases.stream().flatMap(testCase -> testCase.messages().stream()).toList();
+        return Optional.of(new TestClassResult(testClass, cases.size(),
+                (int) cases.stream().filter(TestCase::skipped).count(),
+                cases.stream().mapToInt(TestCase::failures).sum(),
+                cases.stream().mapToInt(TestCase::errors).sum(),
+                messages));
+    }
+
+    static List<Failure> failures(Repo repo, Module module, String testClass) {
+        return cases(repo, module, testClass).stream()
+                .flatMap(testCase -> testCase.messages().stream().map(message -> new Failure(testCase.name(), message)))
+                .toList();
+    }
+
+    static void delete(Repo repo, Module module, String testClass) {
+        try {
+            Files.deleteIfExists(directory(repo, module).resolve("TEST-" + testClass + ".xml"));
+        } catch (IOException e) {
+            throw new SetupException("cannot delete the report of " + testClass + " in " + module.name() + ": "
+                    + e.getMessage());
+        }
+    }
+
+    private static Path directory(Repo repo, Module module) {
+        return module.dir().resolve(repo.tool() == BuildTool.MAVEN ? "target/surefire-reports" : "build/test-results/test");
+    }
+
+    private static List<TestCase> cases(Repo repo, Module module, String testClass) {
+        Path directory = directory(repo, module);
+        if (!Files.isDirectory(directory)) {
+            return List.of();
+        }
+        List<Path> reports;
+        try (Stream<Path> files = Files.list(directory)) {
+            reports = files.filter(file -> {
+                String name = file.getFileName().toString();
+                return name.startsWith("TEST-") && name.endsWith(".xml") && Files.isRegularFile(file);
+            }).sorted().toList();
+        } catch (IOException | UncheckedIOException e) {
+            throw new SetupException("cannot read " + directory + ": " + e.getMessage());
+        }
+        List<TestCase> cases = new ArrayList<>();
+        for (Path report : reports) {
+            NodeList testcases = parse(report).getElementsByTagName("testcase");
+            for (int i = 0; i < testcases.getLength(); i++) {
+                Element testcase = (Element) testcases.item(i);
+                if (belongs(testcase, testClass)) {
+                    cases.add(testCase(testcase));
+                }
+            }
+        }
+        return cases;
+    }
+
+    private static Element parse(Path report) {
+        try {
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            return factory.newDocumentBuilder().parse(report.toFile()).getDocumentElement();
+        } catch (ParserConfigurationException | SAXException | IOException e) {
+            throw new SetupException("cannot parse " + report + ": " + e.getMessage());
+        }
+    }
+
+    /** Surefire gives an ArchUnit test case the simple class name; only its suite carries the full one. */
+    private static boolean belongs(Element testcase, String testClass) {
+        String className = testcase.getAttribute("classname");
+        if (isClass(className, testClass)) {
+            return true;
+        }
+        String suite = testcase.getParentNode() instanceof Element parent ? parent.getAttribute("name") : "";
+        return isClass(suite, testClass) && isClass(className, testClass.substring(testClass.lastIndexOf('.') + 1));
+    }
+
+    private static boolean isClass(String name, String className) {
+        return name.equals(className) || name.startsWith(className + "$");
+    }
+
+    private static TestCase testCase(Element testcase) {
+        boolean skipped = false;
+        int failures = 0;
+        int errors = 0;
+        List<String> messages = new ArrayList<>();
+        for (Node child = testcase.getFirstChild(); child != null; child = child.getNextSibling()) {
+            switch (child.getNodeName()) {
+                case "skipped" -> skipped = true;
+                case "failure" -> {
+                    failures++;
+                    messages.add(message((Element) child));
+                }
+                case "error" -> {
+                    errors++;
+                    messages.add(message((Element) child));
+                }
+                default -> {
+                }
+            }
+        }
+        return new TestCase(testcase.getAttribute("name"), skipped, failures, errors, List.copyOf(messages));
+    }
+
+    /** Gradle prefixes the message attribute with the exception type; Surefire does not. */
+    private static String message(Element failure) {
+        String type = failure.getAttribute("type");
+        String message = failure.getAttribute("message");
+        if (!type.isEmpty() && message.startsWith(type + ": ")) {
+            message = message.substring(type.length() + 2);
+        }
+        String text = failure.getTextContent().strip();
+        return message.isBlank() ? text : message + "\n" + text;
+    }
+}
+
+final class DryRun {
+
+    private static final String PACKAGE = "corralsetup.dryrun";
+    private static final String TEST_NAME = "CorralSetupDryRunTest";
+    private static final String TEST_CLASS = PACKAGE + "." + TEST_NAME;
+    private static final String STORE_CLASS = "io.github.milczekt1.corral.store.EmptyOmittingViolationStore";
+    private static final String STORE_DIR = "corral-setup-dry-run";
+    private static final String TEST_NAME_SEPARATOR = " > ";
+
+    private DryRun() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        List<Module> modules = repo.modulesWithCode();
+        if (modules.isEmpty()) {
+            throw new SetupException("no module with main code to run the rules on");
+        }
+        ClasspathQuery query = Build.compileAndQuery(repo);
+        if (query.result().exitCode() != 0) {
+            out.println("failed: the build exited " + query.result().exitCode() + " before the dry run; run detect"
+                    + " for the errors");
+            out.println("log: " + query.result().log());
+            return 1;
+        }
+        String storePath = (repo.tool() == BuildTool.MAVEN ? "target/" : "build/") + STORE_DIR;
+        List<CatalogEntry> wired = Catalog.entries().stream()
+                .filter(entry -> entry.nestedIn() == null && entry.requiredSettings().isEmpty()).toList();
+        Map<Module, Map<String, Integer>> stores = new LinkedHashMap<>();
+        Map<Module, String> missing = new LinkedHashMap<>();
+        List<Reports.Failure> failures = new ArrayList<>();
+        BuildResult result;
+        try {
+            try (TemporaryFiles files = new TemporaryFiles(repo)) {
+                for (Module module : modules) {
+                    discard(repo, module, storePath);
+                    files.write(module, SourceSet.TEST, TEST_CLASS.replace('.', '/') + ".java", source(wired));
+                }
+                result = Build.runTests(repo, List.of(TEST_CLASS), properties(storePath));
+            }
+            for (Module module : modules) {
+                List<Reports.Failure> own = Reports.failures(repo, module, TEST_CLASS);
+                failures.addAll(own);
+                Optional<Map<String, Integer>> store = Store.count(module.dir().resolve(storePath));
+                if (store.isPresent()) {
+                    stores.put(module, store.get());
+                } else {
+                    missing.put(module, noStoreReason(repo, module, own));
+                }
+            }
+        } finally {
+            for (Module module : modules) {
+                discard(repo, module, storePath);
+            }
+        }
+        for (CatalogEntry entry : Catalog.entries()) {
+            out.println(line(entry, preselected(entry, query), violations(entry, modules, stores, failures)));
+        }
+        missing.forEach((module, reason) -> out.println("no-store: " + module.name() + " (" + reason + ")"));
+        out.println("log: " + result.log());
+        return missing.isEmpty() ? 0 : 1;
+    }
+
+    private static String noStoreReason(Repo repo, Module module, List<Reports.Failure> failures) {
+        if (Reports.read(repo, module, TEST_CLASS).isEmpty()) {
+            return "the dry-run test did not run";
+        }
+        return failures.isEmpty() ? "the dry-run test wrote no store" : "failed: " + firstLine(failures.get(0));
+    }
+
+    private static String source(List<CatalogEntry> wired) {
+        StringBuilder text = new StringBuilder("package " + PACKAGE + ";\n\n"
+                + "import com.tngtech.archunit.junit.AnalyzeClasses;\n"
+                + "import com.tngtech.archunit.junit.ArchTest;\n"
+                + "import com.tngtech.archunit.junit.ArchTests;\n"
+                + "import io.github.milczekt1.corral.scope.CurrentModuleLocations;\n\n"
+                + "@AnalyzeClasses(locations = CurrentModuleLocations.class)\n"
+                + "class " + TEST_NAME + " {\n");
+        for (CatalogEntry entry : wired) {
+            String name = entry.simpleName();
+            text.append("\n    @ArchTest\n    static final ArchTests ")
+                    .append(Character.toLowerCase(name.charAt(0))).append(name.substring(1))
+                    .append(" = ArchTests.in(").append(entry.className()).append(".class);\n");
+        }
+        return text.append("}\n").toString();
+    }
+
+    private static Map<String, String> properties(String storePath) {
+        Map<String, String> properties = new LinkedHashMap<>();
+        properties.put("archunit.freeze.store.default.path", storePath);
+        properties.put("archunit.freeze.store.default.allowStoreCreation", "true");
+        properties.put("archunit.freeze.store.default.allowStoreUpdate", "true");
+        properties.put("archunit.freeze.store", STORE_CLASS);
+        return properties;
+    }
+
+    private static void discard(Repo repo, Module module, String storePath) {
+        Reports.delete(repo, module, TEST_CLASS);
+        Path store = module.dir().resolve(storePath);
+        if (!Files.exists(store)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(store)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        } catch (IOException | UncheckedIOException e) {
+            throw new SetupException("cannot delete " + repo.relative(store) + ": " + e.getMessage());
+        }
+    }
+
+    private static boolean preselected(CatalogEntry entry, ClasspathQuery query) {
+        return switch (entry.preselection()) {
+            case ALWAYS -> !entry.experimental();
+            case NEVER -> false;
+            case IF_PRESENT -> !entry.experimental() && query.byModule().values().stream().anyMatch(classpath ->
+                    entry.preselectCoordinates().stream().anyMatch(classpath::testCompileHas));
+        };
+    }
+
+    private static String violations(CatalogEntry entry, List<Module> modules, Map<Module, Map<String, Integer>> stores,
+            List<Reports.Failure> failures) {
+        if (!entry.requiredSettings().isEmpty()) {
+            return "unknown (needs " + String.join(", ", entry.requiredSettings()) + ")";
+        }
+        for (Reports.Failure failure : failures) {
+            if (List.of(failure.testName().split(TEST_NAME_SEPARATOR)).contains(entry.simpleName())) {
+                return "unknown (failed: " + firstLine(failure) + ")";
+            }
+        }
+        int total = 0;
+        List<String> perModule = new ArrayList<>();
+        for (Module module : modules) {
+            Map<String, Integer> store = stores.getOrDefault(module, Map.of());
+            int count = entry.ruleIds().stream().mapToInt(id -> store.getOrDefault(id, 0)).sum();
+            if (count > 0) {
+                total += count;
+                perModule.add(module.name() + "=" + count);
+            }
+        }
+        return total + (perModule.isEmpty() ? "" : " (" + String.join(" ", perModule) + ")");
+    }
+
+    private static String line(CatalogEntry entry, boolean preselected, String violations) {
+        StringBuilder line = new StringBuilder(entry.kind() == Kind.GROUP ? "group " : "standalone ")
+                .append(entry.simpleName());
+        if (entry.experimental()) {
+            line.append(" experimental");
+        }
+        if (entry.nestedIn() != null) {
+            line.append(" in ").append(entry.nestedIn().substring(entry.nestedIn().lastIndexOf('.') + 1));
+        }
+        return line.append(preselected ? " preselected" : " not-preselected").append(" violations=").append(violations)
+                .toString();
+    }
+
+    private static String firstLine(Reports.Failure failure) {
+        return failure.message().lines().findFirst().orElse("").strip();
+    }
+}
+
+final class Clean {
+
+    private Clean() {
+    }
+
+    static void run(Path repo, PrintStream out) {
+        Path root = repo.toAbsolutePath().normalize();
+        for (Path file : Marker.find(root)) {
+            String relative = root.relativize(file).toString().replace('\\', '/');
+            try {
+                Files.delete(file);
+                deleteCompiled(root, file);
+            } catch (IOException | UncheckedIOException e) {
+                throw new SetupException("cannot delete " + relative + ": " + e.getMessage());
+            }
+            out.println("deleted: " + relative);
+        }
+    }
+
+    private static void deleteCompiled(Path root, Path file) throws IOException {
+        Path relative = root.relativize(file);
+        for (int i = relative.getNameCount() - 4; i >= 0; i--) {
+            for (SourceSet set : SourceSet.values()) {
+                if (relative.subpath(i, i + 3).equals(Path.of(set.javaDir()))) {
+                    Path moduleDir = i == 0 ? root : root.resolve(relative.subpath(0, i));
+                    Path sourceRoot = moduleDir.resolve(set.javaDir());
+                    TemporaryFiles.deleteCompiled(moduleDir, set, sourceRoot.relativize(file).toString());
+                    TemporaryFiles.deleteEmptyDirectories(file.getParent(), sourceRoot);
+                    return;
+                }
+            }
+        }
     }
 }

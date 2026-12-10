@@ -43,8 +43,7 @@ final class FixtureRepo {
                 copyGradleWrapper(target);
             }
             git(target, "init", "-q");
-            git(target, "add", "-A");
-            git(target, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init");
+            commit(target);
             return target;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
@@ -62,6 +61,23 @@ final class FixtureRepo {
         Path built = Path.of("..", "corral-rules", "target", jar);
         if (!Files.isRegularFile(installed) || !Files.isRegularFile(built) || !sha256(installed).equals(sha256(built))) {
             throw new AssertionError("run ./mvnw install first: the nested builds resolve Corral from the local repository");
+        }
+    }
+
+    static void commit(Path repo) {
+        try {
+            git(repo, "add", "-A");
+            git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    static String gitStatus(Path repo) {
+        try {
+            return git(repo, "status", "--porcelain");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -142,15 +158,16 @@ final class FixtureRepo {
         }
     }
 
-    private static void git(Path dir, String... args) throws IOException {
+    private static String git(Path dir, String... args) throws IOException {
         List<String> command = new ArrayList<>(List.of("git"));
         command.addAll(List.of(args));
         Process process = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true).start();
         try {
-            process.getInputStream().readAllBytes();
+            String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             if (!process.waitFor(2, TimeUnit.MINUTES) || process.exitValue() != 0) {
-                throw new IOException("git failed: " + command);
+                throw new IOException("git failed: " + command + "\n" + output);
             }
+            return output;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException(e);
