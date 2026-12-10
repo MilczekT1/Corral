@@ -16,6 +16,7 @@ class PluginManifestTest {
 
     private static final Path PLUGIN_JSON = Path.of("..", "plugins", "corral", ".claude-plugin", "plugin.json");
     private static final Path MARKETPLACE = Path.of("..", ".claude-plugin", "marketplace.json");
+    private static final Path SKILL = Path.of("..", "plugins", "corral", "skills", "setup", "SKILL.md");
 
     private static final String VERSION = System.getProperty("corral.version");
 
@@ -62,6 +63,17 @@ class PluginManifestTest {
                 .contains("git-subdir", "plugins/corral", "https://github.com/MilczekT1/Corral.git")
                 .containsPattern("\"ref\"\\s*:\\s*\"v\\d+\\.\\d+\\.\\d+")
                 .doesNotContain("./plugins/corral");
+    }
+
+    @Test
+    void skillFrontmatterNamesTheSetupSkill() throws IOException {
+        assertThat(Files.readString(SKILL)).startsWith("---\nname: setup\ndescription: Use when ");
+    }
+
+    @Test
+    void skillTextIsToolNeutral() throws IOException {
+        assertThat(Files.readString(SKILL))
+                .doesNotContain("AskUserQuestion", "TodoWrite", "Bash tool", "Read tool", "Edit tool");
     }
 
     private static String expectedDocs(String version) {

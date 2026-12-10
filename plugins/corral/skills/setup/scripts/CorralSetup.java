@@ -1981,7 +1981,7 @@ final class FilesChecks {
                 failures.add(module.name() + ": " + e.getMessage());
                 continue;
             }
-            Map<String, String> corral = config.corral();
+            Map<String, String> corralSettings = config.corral();
             Set<String> required = new TreeSet<>();
             for (ArchitectureTest test : tests) {
                 if (test.module().equals(module)) {
@@ -1992,12 +1992,12 @@ final class FilesChecks {
                 }
             }
             for (String key : required) {
-                if (corral.getOrDefault(key, "").isBlank()) {
+                if (corralSettings.getOrDefault(key, "").isBlank()) {
                     failures.add(module.name() + ": " + key + " is required by a wired rule and is missing or blank in "
                             + repo.relative(config.corralFile()));
                 }
             }
-            corral.forEach((key, value) -> problemWith(key, value)
+            corralSettings.forEach((key, value) -> problemWith(key, value)
                     .ifPresent(problem -> failures.add(module.name() + ": " + key + " " + problem)));
         }
         List<String> details = new ArrayList<>(failures);
@@ -2469,9 +2469,9 @@ final class BuildChecks {
                 unproven.add(module.name() + ": " + olderCorral.get(module));
                 continue;
             }
-            Map<String, String> corral;
+            Map<String, String> corralSettings;
             try {
-                corral = ModuleConfig.read(module).corral();
+                corralSettings = ModuleConfig.read(module).corral();
             } catch (SetupException e) {
                 unproven.add(module.name() + ": " + e.getMessage());
                 continue;
@@ -2485,7 +2485,7 @@ final class BuildChecks {
             }
             ModuleClasspath classpath = query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY);
             for (CatalogEntry entry : entries) {
-                unplantable(module, entry.canary(), classpath, corral).ifPresentOrElse(
+                unplantable(module, entry.canary(), classpath, corralSettings).ifPresentOrElse(
                         reason -> unproven.add("unproven: " + entry.simpleName() + " in " + module.name()
                                 + " (" + reason + ")"),
                         () -> planted.add(new Planted(module, entry)));
@@ -2495,7 +2495,7 @@ final class BuildChecks {
     }
 
     private static Optional<String> unplantable(Module module, Canary canary, ModuleClasspath classpath,
-            Map<String, String> corral) {
+            Map<String, String> corralSettings) {
         if (!Files.isDirectory(module.dir().resolve(canary.sourceSet().javaDir()))) {
             return Optional.of("Kotlin-only sources");
         }
@@ -2506,7 +2506,7 @@ final class BuildChecks {
         if (!missing.isEmpty()) {
             return Optional.of("missing " + String.join(", ", missing));
         }
-        if (corral.containsKey("corral.exclude." + canary.ruleId())) {
+        if (corralSettings.containsKey("corral.exclude." + canary.ruleId())) {
             return Optional.of("target rule excluded");
         }
         return Optional.empty();
@@ -2532,9 +2532,9 @@ final class BuildChecks {
     /** Never echo ArchUnit's store-update message: it names the switch that unlocks the store, the wrong fix. */
     private static String describe(Reports.Failure failure) {
         String message = failure.message();
-        Matcher corral = CORRAL_FAILURE.matcher(message);
-        boolean corralFormat = corral.find();
-        String rule = corralFormat ? corral.group(1) : failure.testName();
+        Matcher corralFailure = CORRAL_FAILURE.matcher(message);
+        boolean corralFormat = corralFailure.find();
+        String rule = corralFormat ? corralFailure.group(1) : failure.testName();
         if (message.contains(STORE_UPDATE_DISABLED)) {
             return rule + ": the store does not match the code; run the build locally and commit the store";
         }
