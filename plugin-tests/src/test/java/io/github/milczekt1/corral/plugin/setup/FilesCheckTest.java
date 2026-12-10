@@ -111,6 +111,18 @@ class FilesCheckTest {
     }
 
     @Test
+    void unparseableArchunitPropertiesDoesNotAbortTheRun() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        append(repo.resolve("core").resolve(ARCHUNIT), "bad=\\uZZZZ\n");
+
+        Result result = check(repo, "2,10");
+
+        assertThat(result.exitCode()).isEqualTo(1);
+        assertThat(result.output()).contains("[2] FAIL").contains("[10] UNVERIFIED");
+        assertThat(result.lines()).last().asString().startsWith("result: ");
+    }
+
+    @Test
     void customStoreClassPassesLine2() {
         Path repo = FixtureRepo.copy("maven-shared");
         FixtureRepo.edit(repo.resolve("core").resolve(ARCHUNIT),

@@ -1,6 +1,7 @@
 import java.io.IOException;
 import java.io.PrintStream;
 import java.io.StringReader;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -1538,8 +1539,8 @@ final class FilesChecks {
     private static int gitCheckIgnore(Path root, String path) {
         try {
             Process process = new ProcessBuilder("git", "-C", root.toString(), "check-ignore", "-q", "--", path)
-                    .redirectErrorStream(true).start();
-            process.getInputStream().readAllBytes();
+                    .redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
             if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 return -1;
@@ -1569,8 +1570,9 @@ final class FilesChecks {
                         }
                     }
                 }
-            } catch (IOException e) {
-                throw new SetupException("cannot scan " + src + ": " + e.getMessage());
+            } catch (IOException | UncheckedIOException e) {
+                return new LineResult(8, Status.UNVERIFIED, "cannot scan for archunit_ignore_patterns.txt",
+                        List.of("cannot scan " + src + ": " + e.getMessage()));
             }
         }
         Collections.sort(found);
@@ -1578,6 +1580,14 @@ final class FilesChecks {
     }
 
     static LineResult line10(Repo repo) {
+        try {
+            return guardedStore(repo);
+        } catch (SetupException e) {
+            return new LineResult(10, Status.UNVERIFIED, "the CI guard could not be checked", List.of(e.getMessage()));
+        }
+    }
+
+    private static LineResult guardedStore(Repo repo) {
         List<Path> workflows = Ci.githubWorkflows(repo.root());
         if (workflows.isEmpty()) {
             List<Path> others = Ci.otherCiFiles(repo.root());
@@ -1712,7 +1722,8 @@ final class Check {
             case 8 -> FilesChecks.line8(repo);
             case 9 -> line9(repo, tests);
             case 10 -> FilesChecks.line10(repo);
-            default -> FilesChecks.line11(repo);
+            case 11 -> FilesChecks.line11(repo);
+            default -> throw new IllegalStateException("no check line " + number);
         };
     }
 
