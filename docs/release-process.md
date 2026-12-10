@@ -92,6 +92,10 @@ the ones that match a published Corral.
 
 Updating the plugin is the user's action: `/plugin marketplace update corral`.
 
+Before a release that changes `plugins/`, run `plugin-tests/evals/run.sh`. It sets up six sample
+repositories with `claude -p` and judges each by `CorralSetup.java check --strict`, not by what the agent
+says. It uses the runner's Claude account and costs model usage, so it is not part of CI.
+
 ## Signing and credentials
 
 Signing and upload happen only under the `central` Maven profile, which only the workflows
