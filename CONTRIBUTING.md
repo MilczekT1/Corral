@@ -14,9 +14,9 @@ Build:
 ./mvnw verify
 ```
 
-The reactor is `corral-sdk` (the framework), `corral-rules` (the rule catalog) and `corral-example`
+The reactor is `corral-sdk` (the framework), `corral-rules` (the rule catalog), `corral-example`
 (a working consumer with a committed freeze store, which doubles as an end-to-end test of the
-wiring).
+wiring) and `plugin-tests` (tests of the agent plugin under `plugins/corral/`, not published).
 
 **Java baseline.** The root POM's `maven.compiler.release` is the baseline for the whole project. It
 is the minimum JVM that can load the published classes, so raising it is a breaking change for

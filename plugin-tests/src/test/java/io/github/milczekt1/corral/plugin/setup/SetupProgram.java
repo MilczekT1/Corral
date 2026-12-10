@@ -1,0 +1,105 @@
+package io.github.milczekt1.corral.plugin.setup;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import javax.tools.JavaCompiler;
+import javax.tools.ToolProvider;
+
+final class SetupProgram {
+
+    static final Path SOURCE =
+            Path.of("..", "plugins", "corral", "skills", "setup", "scripts", "CorralSetup.java");
+
+    private static final Path CLASSES = Path.of("target", "setup-program");
+
+    private static Method runMethod;
+
+    private SetupProgram() {
+    }
+
+    record Result(int exitCode, String output) {
+
+        List<String> lines() {
+            return output.lines().toList();
+        }
+    }
+
+    static synchronized Result run(String... args) {
+        try {
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            try (PrintStream out = new PrintStream(buffer, true, StandardCharsets.UTF_8)) {
+                int exit = (int) runMethod().invoke(null, args, out);
+                out.flush();
+                return new Result(exit, buffer.toString(StandardCharsets.UTF_8));
+            }
+        } catch (InvocationTargetException e) {
+            throw new IllegalStateException(e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static Result runProcess(Path workDir, Map<String, String> env, String... args) {
+        try {
+            String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            List<String> command = new java.util.ArrayList<>(List.of(java, SOURCE.toAbsolutePath().toString()));
+            command.addAll(List.of(args));
+            ProcessBuilder builder = new ProcessBuilder(command)
+                    .directory(workDir.toFile())
+                    .redirectErrorStream(true);
+            builder.environment().putAll(env);
+            Process process = builder.start();
+            process.getOutputStream().close();
+            byte[] output = process.getInputStream().readAllBytes();
+            if (!process.waitFor(30, TimeUnit.MINUTES)) {
+                process.destroyForcibly();
+                throw new IllegalStateException("timed out: " + command);
+            }
+            return new Result(process.exitValue(), new String(output, StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Method runMethod() {
+        if (runMethod == null) {
+            try {
+                compile();
+                URLClassLoader loader = new URLClassLoader(
+                        new URL[] {CLASSES.toUri().toURL()}, SetupProgram.class.getClassLoader());
+                runMethod = loader.loadClass("CorralSetup").getDeclaredMethod("run", String[].class, PrintStream.class);
+                runMethod.setAccessible(true);
+            } catch (IOException | ReflectiveOperationException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+        return runMethod;
+    }
+
+    private static void compile() throws IOException {
+        Files.createDirectories(CLASSES);
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        ByteArrayOutputStream errors = new ByteArrayOutputStream();
+        int status = compiler.run(null, null, errors,
+                "--release", "17", "-Xlint:all", "-Werror", "-proc:none", "-classpath", "",
+                "-d", CLASSES.toString(), SOURCE.toString());
+        if (status != 0) {
+            throw new IllegalStateException("CorralSetup.java does not compile:\n"
+                    + errors.toString(StandardCharsets.UTF_8));
+        }
+    }
+}
