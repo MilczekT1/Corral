@@ -1309,7 +1309,7 @@ final class Build {
     private static final String DEPENDENCY_FILE = "corral-setup-dependencies.txt";
     private static final Set<String> MAIN_SCOPES = Set.of("compile", "provided", "system");
     private static final Set<String> SCOPES = Set.of("compile", "provided", "system", "test", "runtime");
-    /** Linters bound to an early phase fail these builds on the canaries and the dry-run wiring. */
+    /** Linters bound to an early phase would fail a build on setup's temporary files. */
     private static final List<String> MAVEN_LINT_SKIPS = List.of("-Dcheckstyle.skip", "-Dpmd.skip", "-Dspotbugs.skip",
             "-Dspotless.check.skip", "-Denforcer.skip");
     static final long NO_TIMEOUT = 0;
@@ -1377,6 +1377,16 @@ final class Build {
     }
 
     static BuildResult runTests(Repo repo, List<String> testClasses, Map<String, String> systemProperties) {
+        return runTests(repo, testClasses, systemProperties, List.of());
+    }
+
+    static BuildResult runTestsWithTemporaryFiles(Repo repo, List<String> testClasses,
+            Map<String, String> systemProperties) {
+        return runTests(repo, testClasses, systemProperties, MAVEN_LINT_SKIPS);
+    }
+
+    private static BuildResult runTests(Repo repo, List<String> testClasses, Map<String, String> systemProperties,
+            List<String> mavenOptions) {
         if (testClasses.isEmpty()) {
             throw new SetupException("no test classes to run");
         }
@@ -1386,7 +1396,7 @@ final class Build {
         }
         List<String> args = new ArrayList<>(List.of("-B", "-fae", "test", "-Dtest=" + String.join(",", testClasses),
                 "-Dsurefire.failIfNoSpecifiedTests=false", "-Dmaven.test.failure.ignore=true"));
-        args.addAll(MAVEN_LINT_SKIPS);
+        args.addAll(mavenOptions);
         systemProperties.forEach((key, value) -> args.add("-D" + key + "=" + value));
         return run(repo.root(), command(repo.wrapper(), args));
     }
@@ -1422,7 +1432,6 @@ final class Build {
         // Pass ${project.build.directory} literally; Maven expands it per module.
         List<String> args = new ArrayList<>(List.of("-B", "-fae", "test-compile", DEPENDENCY_LIST, "-DincludeScope=test",
                 "-DoutputFile=${project.build.directory}/" + DEPENDENCY_FILE, "-DappendOutput=false"));
-        args.addAll(MAVEN_LINT_SKIPS);
         BuildResult result = run(repo.root(), command(repo.wrapper(), args));
         Map<String, ModuleClasspath> byModule = new LinkedHashMap<>();
         for (Module module : repo.modules()) {
@@ -2587,7 +2596,7 @@ final class BuildChecks {
                 }
             }
             deleteReports(repo, tests);
-            BuildResult build = Build.runTests(repo, classes, STORE_WRITES_FORBIDDEN);
+            BuildResult build = Build.runTestsWithTemporaryFiles(repo, classes, STORE_WRITES_FORBIDDEN);
             return new CanaryRun(plan, build, failureMessages(repo, tests));
         }
     }
@@ -3839,7 +3848,7 @@ final class DryRun {
                     discard(repo, module, storePath);
                     files.write(module, SourceSet.TEST, TEST_CLASS.replace('.', '/') + ".java", source(wired));
                 }
-                result = Build.runTests(repo, List.of(TEST_CLASS), properties(storePath));
+                result = Build.runTestsWithTemporaryFiles(repo, List.of(TEST_CLASS), properties(storePath));
             }
             for (Module module : modules) {
                 List<Reports.Failure> own = Reports.failures(repo, module, TEST_CLASS);
