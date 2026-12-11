@@ -58,6 +58,9 @@ public final class CorralSetup {
             + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer\n"
             + "  rule-dry-run  wire one rule or group class for one test run against a throwaway store and print its hits;\n"
             + "             --rule <class> --modules <module,...> --build maven|gradle --timeout <minutes>\n"
+            + "  prove      plant a must-flag and must-ignore example files, run one rule on them and say whether it flags\n"
+            + "             only the must-flag one; --rule <class> --id <rule id> --module <module>\n"
+            + "             --flag main|test:<file> --ignore main|test:<file> (repeatable) --build maven|gradle --timeout <minutes>\n"
             + "  configure  write the architecture tests and the properties files;\n"
             + "             --select <Name,...> --shared <module> --shared-package <pkg> --package <module>=<pkg>\n"
             + "             --property-prefix <p> --build maven|gradle\n"
@@ -88,6 +91,9 @@ public final class CorralSetup {
                 }
                 case "rule-dry-run" -> {
                     return RuleDryRun.run(parsed, out);
+                }
+                case "prove" -> {
+                    return Prove.run(parsed, out);
                 }
                 case "seed" -> {
                     return Seed.run(parsed, out);
@@ -4280,6 +4286,123 @@ final class RuleDryRun {
 
     private static String simpleName(RuleClass rule) {
         return rule.name().substring(rule.name().lastIndexOf('.') + 1);
+    }
+}
+
+final class Prove {
+
+    private static final int RECORDED_LINES = 10;
+
+    private Prove() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        Marker.refuseLeftovers(args.repo());
+        String id = required(args, "id");
+        String moduleName = required(args, "module");
+        if (args.options("flag").size() != 1) {
+            throw new SetupException(args.command() + " needs exactly one --flag main|test:<file>");
+        }
+        if (args.options("ignore").isEmpty()) {
+            throw new SetupException(args.command() + " needs at least one --ignore main|test:<file>");
+        }
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        RuleClass rule = RuleClass.find(repo, args.option("rule"), args.command());
+        List<Module> chosen = Trial.modules(repo, List.of(moduleName));
+        if (chosen.size() != 1) {
+            throw new SetupException(args.command() + " takes exactly one --module, not '" + moduleName + "'");
+        }
+        Module module = chosen.get(0);
+        Example flag = Example.parse(args.options("flag").get(0));
+        List<Example> ignored = args.options("ignore").stream().map(Example::parse).toList();
+        List<Example> all = new ArrayList<>();
+        all.add(flag);
+        all.addAll(ignored);
+        refuseSharedNames(all);
+        refuseExistingClasses(repo, module, all);
+
+        Trial.Outcome outcome = Trial.run(repo, chosen, rule, Map.of(module, all));
+        List<String> reasons = new ArrayList<>();
+        Map<String, List<String>> store = outcome.stores().get(module);
+        List<String> recorded = List.of();
+        String flagged = null;
+        outcome.failures().forEach(failure -> reasons.add("the trial test failed: "
+                + failure.substring(("failed: " + module.name() + " ").length())));
+        if (store == null) {
+            if (outcome.failures().isEmpty()) {
+                reasons.add("the trial test did not run (" + outcome.noStore().get(module) + ")");
+            }
+        } else {
+            recorded = store.getOrDefault(id, List.of());
+            if (!store.containsKey(id)) {
+                reasons.add("no store entry for " + id + "; recorded: "
+                        + (store.isEmpty() ? "none" : String.join(", ", store.keySet())));
+            }
+            flagged = firstWith(recorded, flag);
+            if (flagged == null) {
+                reasons.add(flag.simpleName() + ".java (must flag) was not reported under " + id);
+            }
+            for (Example example : ignored) {
+                String hit = firstWith(recorded, example);
+                if (hit != null) {
+                    reasons.add(example.simpleName() + ".java (must ignore) was reported: " + hit);
+                }
+            }
+        }
+        if (reasons.isEmpty()) {
+            out.println("proof: PASS " + id + " in " + module.name());
+            out.println("flagged: " + flag.simpleName() + ".java " + flagged);
+        } else {
+            out.println("proof: FAIL " + id + " in " + module.name());
+            reasons.forEach(reason -> out.println("reason: " + reason));
+            recorded.stream().limit(RECORDED_LINES).forEach(line -> out.println("recorded: " + line));
+        }
+        out.println("log: " + outcome.build().log());
+        return reasons.isEmpty() ? 0 : 1;
+    }
+
+    private static String required(Args args, String name) {
+        String value = args.option(name);
+        if (value == null) {
+            throw new SetupException(args.command() + " needs --" + name);
+        }
+        return value;
+    }
+
+    private static String firstWith(List<String> lines, Example example) {
+        return lines.stream().filter(line -> line.contains(example.location())).findFirst().orElse(null);
+    }
+
+    private static void refuseSharedNames(List<Example> examples) {
+        Set<String> names = new LinkedHashSet<>();
+        for (Example example : examples) {
+            if (!names.add(example.simpleName())) {
+                throw new SetupException("two examples are named " + example.simpleName()
+                        + ".java; the report finds an example by its file name, so give each its own");
+            }
+        }
+    }
+
+    private static void refuseExistingClasses(Repo repo, Module module, List<Example> examples) {
+        for (Example example : examples) {
+            for (SourceSet set : SourceSet.values()) {
+                Path sources = module.dir().resolve(set.javaDir());
+                if (!Files.isDirectory(sources)) {
+                    continue;
+                }
+                try (Stream<Path> files = Files.walk(sources)) {
+                    Optional<Path> same = files.filter(file -> file.getFileName().toString()
+                            .equals(example.simpleName() + ".java")).findFirst();
+                    if (same.isPresent()) {
+                        throw new SetupException("example " + example.simpleName() + ".java has the name of "
+                                + repo.relative(same.get()) + "; the report would count that class as the example,"
+                                + " so rename the example");
+                    }
+                } catch (IOException | UncheckedIOException e) {
+                    throw new SetupException("cannot read " + repo.relative(sources) + ": " + e.getMessage());
+                }
+            }
+        }
     }
 }
 

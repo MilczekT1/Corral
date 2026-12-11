@@ -57,6 +57,22 @@ class CleanTest {
         assertThat(line11.output()).contains("[11] PASS");
     }
 
+    @Test
+    void cleanDeletesAPlantedExampleInATeamPackage() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        String example = "core/src/main/java/com/acme/core/api/TaxCalculator.java";
+        FixtureRepo.write(repo.resolve(example),
+                markerLine() + "\npackage com.acme.core.api;\n\nclass TaxCalculator {\n}\n");
+        FixtureRepo.write(repo.resolve("core/target/classes/com/acme/core/api/TaxCalculator.class"), "stale");
+
+        Result result = SetupProgram.run("clean", repo.toString());
+
+        assertThat(result.lines()).containsExactly("deleted: " + example);
+        assertThat(repo.resolve("core/src/main/java/com/acme/core/api")).doesNotExist();
+        assertThat(repo.resolve("core/src/main/java/com/acme/core/PriceCalculator.java")).exists();
+        assertThat(repo.resolve("core/target/classes/com/acme/core/api")).doesNotExist();
+    }
+
     private static String markerLine() {
         return FixtureRepo.markerLine();
     }
