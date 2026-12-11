@@ -41,7 +41,7 @@ jobs:
             exit 1
           fi
 
-  # On a pull request the nested builds run only when the plugin changed. The job still succeeds when
+  # On a pull request the nested builds run only when the setup program or its tests changed. The job still succeeds when
   # it skips them, so it can be a required check; a path-filtered workflow would stay pending instead.
   setup_it:
     runs-on: ubuntu-latest
@@ -60,12 +60,13 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed=$(git diff --name-only "origin/$BASE_REF...HEAD" -- plugins plugin-tests .github/workflows/build-java.yml)
+          changed=$(git diff --name-only "origin/$BASE_REF...HEAD" -- plugins/corral/skills/setup/scripts \
+            plugin-tests/src plugin-tests/pom.xml plugin-tests/evals/cases .github/workflows/build-java.yml)
           if [[ -n "$changed" ]]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "Nothing under plugins/ or plugin-tests/ changed; skipping the nested-build tests."
+            echo "Neither the setup program nor its tests changed; skipping the nested-build tests."
           fi
       - name: Set up JDK 17
         if: steps.changes.outputs.run == 'true'
