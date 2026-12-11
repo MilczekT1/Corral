@@ -51,16 +51,17 @@ public final class CorralSetup {
             + "  catalog    list every group and standalone rule, one TAB-separated line each;\n"
             + "             --canaries <dir> also writes each entry's canary files there\n"
             + "  detect     report the build tool, the modules and what each module's build resolves;\n"
-            + "             --build maven|gradle picks the build tool\n"
+            + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer\n"
             + "  dry-run    wire every rule for one test run and count the violations each would freeze;\n"
-            + "             --build maven|gradle picks the build tool\n"
+            + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer\n"
             + "  seed       run the Corral architecture tests once, creating each module's freeze store;\n"
-            + "             --build maven|gradle picks the build tool\n"
+            + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer\n"
             + "  configure  write the architecture tests and the properties files;\n"
             + "             --select <Name,...> --shared <module> --shared-package <pkg> --package <module>=<pkg>\n"
             + "             --property-prefix <p> --build maven|gradle\n"
             + "  check      verify the wiring in [repo]; --only <n,...> selects lines, --strict fails on\n"
-            + "             UNVERIFIED, --build maven|gradle picks the build tool\n"
+            + "             UNVERIFIED, --build maven|gradle picks the build tool,\n"
+            + "             --timeout <minutes> stops a build that runs longer\n"
             + "  clean      delete the temporary files an interrupted command left behind";
 
     private CorralSetup() {
@@ -73,6 +74,7 @@ public final class CorralSetup {
     static int run(String[] args, PrintStream out) {
         try {
             Args parsed = Args.parse(args);
+            Build.setTimeoutMinutes(parseTimeout(parsed.option("timeout")));
             switch (parsed.command()) {
                 case "version" -> version(out);
                 case "catalog" -> catalog(parsed, out);
@@ -99,6 +101,21 @@ public final class CorralSetup {
             out.println("error: " + e.getMessage());
             return 2;
         }
+    }
+
+    private static long parseTimeout(String text) {
+        if (text == null) {
+            return Build.NO_TIMEOUT;
+        }
+        try {
+            long minutes = Long.parseLong(text);
+            if (minutes > 0) {
+                return minutes;
+            }
+        } catch (NumberFormatException e) {
+            // reported below
+        }
+        throw new SetupException("--timeout takes a whole number of minutes greater than 0, not '" + text + "'");
     }
 
     private static int check(Args args, PrintStream out) {
@@ -1275,7 +1292,7 @@ record BuildResult(int exitCode, Path log) {
         return switch (exitCode) {
             case 0 -> Optional.empty();
             case NOT_STARTED -> Optional.of("the build could not start");
-            case TIMED_OUT -> Optional.of("the build timed out after " + Build.TIMEOUT_MINUTES + " minutes");
+            case TIMED_OUT -> Optional.of("the build timed out after " + Build.timeoutMinutes() + " minutes (--timeout)");
             default -> Optional.of("the build exited " + exitCode);
         };
     }
@@ -1295,7 +1312,8 @@ final class Build {
     /** Linters bound to an early phase fail these builds on the canaries and the dry-run wiring. */
     private static final List<String> MAVEN_LINT_SKIPS = List.of("-Dcheckstyle.skip", "-Dpmd.skip", "-Dspotbugs.skip",
             "-Dspotless.check.skip", "-Denforcer.skip");
-    static final long TIMEOUT_MINUTES = 60;
+    static final long NO_TIMEOUT = 0;
+    private static volatile long timeoutMinutes = NO_TIMEOUT;
     private static final long STOP_GRACE_SECONDS = 10;
     private static final List<Process> RUNNING = new ArrayList<>();
     private static final String PROJECT_LINE = "corral-setup|project|";
@@ -1536,7 +1554,17 @@ final class Build {
         return command;
     }
 
+    /** Set on every run of the program: the value must not outlive the run that gave it. */
+    static void setTimeoutMinutes(long minutes) {
+        timeoutMinutes = minutes;
+    }
+
+    static long timeoutMinutes() {
+        return timeoutMinutes;
+    }
+
     private static BuildResult run(Path root, List<String> command) {
+        long limit = timeoutMinutes;
         Path log;
         try {
             log = Files.createTempFile("corral-setup-", ".log");
@@ -1557,15 +1585,18 @@ final class Build {
         }
         try {
             process.getOutputStream().close();
-            if (process.waitFor(TIMEOUT_MINUTES, TimeUnit.MINUTES)) {
+            if (limit == NO_TIMEOUT) {
+                return new BuildResult(process.waitFor(), log);
+            }
+            if (process.waitFor(limit, TimeUnit.MINUTES)) {
                 return new BuildResult(process.exitValue(), log);
             }
             stop(process, 0);
             try {
-                Files.writeString(log, "\ncorral-setup: stopped the build after " + TIMEOUT_MINUTES + " minutes\n",
+                Files.writeString(log, "\ncorral-setup: stopped the build after " + limit + " minutes (--timeout)\n",
                         StandardOpenOption.APPEND);
             } catch (IOException e) {
-                throw new SetupException("the build ran longer than " + TIMEOUT_MINUTES + " minutes; see " + log);
+                throw new SetupException("the build ran longer than " + limit + " minutes; see " + log);
             }
             return new BuildResult(BuildResult.TIMED_OUT, log);
         } catch (IOException e) {
@@ -2903,8 +2934,9 @@ final class Detect {
             lines.add("STOP: the build could not be started. To continue: fix what the log says, then run detect"
                     + " again.");
         } else if (result.exitCode() == BuildResult.TIMED_OUT) {
-            lines.add("STOP: the build ran for an hour and was stopped. To continue: make the project build,"
-                    + " then run detect again.");
+            lines.add("STOP: the build ran longer than --timeout " + Build.timeoutMinutes() + " minutes and was"
+                    + " stopped. To continue: raise or drop --timeout, or make the project build faster, then run"
+                    + " detect again.");
         } else {
             lines.add("STOP: the test sources do not compile (the build exited " + result.exitCode()
                     + "). To continue: make the project build, then run detect again.");

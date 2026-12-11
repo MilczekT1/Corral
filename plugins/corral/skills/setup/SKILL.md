@@ -17,8 +17,10 @@ decisions only they can make.
   relative to that URL.
 - Exit codes: 0 ok; 1 a check or build failed; 2 refused, with an `error:` line that says what is wrong
   and what to do; 3 setup must stop.
-- `detect`, `dry-run`, `seed` and `check` run the project's build, sometimes twice. Allow each one up
-  to an hour, or run it in the background and wait for it to finish. Never run two commands at once.
+- `detect`, `dry-run`, `seed` and `check` run the project's build, sometimes twice, and on a large
+  project that can take a long time. Let them finish; run them in the background if your shell has a
+  time limit. Pass `--timeout <minutes>` only when the person wants builds cut off. Never run two
+  commands at once.
 - A command that runs a build prints `log: <path>`. Read that log when a line reports a failure.
 - When a command was interrupted, or a line says "run clean", run `clean`, then run the command again.
   It deletes setup's temporary files and their compiled classes. Until then `detect` stops, and
