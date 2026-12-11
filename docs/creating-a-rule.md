@@ -249,9 +249,9 @@ Each gives you a green build and zero enforcement.
 
 ## Where a team's rules live
 
-A team's rule goes in one of two places. Steps 1 to 3 and 5 apply to both. Step 4's committed example store is optional.
+A team's rule goes in one of two places. Steps 1 to 3 and 5 apply to both, and step 4's committed example store is optional. A shared rule follows step 3 as written. For a module rule, step 3's examples are throwaway code: plant it once to prove the rule flags what it should and ignores the near misses, then remove it. Nothing is committed.
 
-**A module rule** governs one module. Its class lives in that module's test sources, and only that module's architecture test wires it. `CurrentModuleLocations` scans that module's own output, so nothing else is checked. It has no committed examples; prove it with throwaway code (step 6). The class is scanned with the module's tests, so a predicate that matches the rule class itself records the rule as its own debt. A class literal of a forbidden type is the usual cause: name the types as strings.
+**A module rule** governs one module. Its class lives in that module's test sources, and only that module's architecture test wires it. `CurrentModuleLocations` scans that module's own output, so nothing else is checked. It has no committed examples. The class is scanned with the module's tests, so a predicate that matches the rule class itself records the rule as its own debt. A class literal of a forbidden type is the usual cause: name the types as strings.
 
 **A shared rule** lives in the main sources of the rules module, the shared module `setup` creates (`architecture-rules` by default). Every module that wires it gets a store entry, like any new rule. Its examples are test classes in a `fixtures` package beside its test, checked by a plain JUnit test against `DEFINITION`. Nothing scans the rules module, so the examples are never flagged.
 
