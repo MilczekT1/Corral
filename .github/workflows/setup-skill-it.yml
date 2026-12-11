@@ -1,0 +1,51 @@
+# Runs the setup skill's program against real nested Maven and Gradle builds. Kept apart from
+# build-java.yml so it can be re-run on its own, and dispatched on any branch without a new commit.
+name: Setup skill ITs
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  MVN_CONFIG: -B -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=warn
+
+jobs:
+  setup_it:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: 17
+          distribution: temurin
+          cache: maven
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      # The nested builds resolve Corral from the local repository, and the ITs fail unless the
+      # installed jar is the one this checkout just built.
+      - name: Install the jars the nested builds resolve
+        run: >-
+          ./mvnw install -pl corral-sdk,corral-rules -am -DskipTests -Djacoco.skip=true
+          -Dmaven.javadoc.skip=true -Dmaven.source.skip=true ${{ env.MVN_CONFIG }}
+      - name: Test the setup skill against real Maven and Gradle builds
+        run: ./mvnw verify -pl plugin-tests -Psetup-it ${{ env.MVN_CONFIG }}
+      - name: Keep the IT reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: setup-it-reports
+          path: plugin-tests/target/failsafe-reports

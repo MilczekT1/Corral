@@ -40,8 +40,6 @@ jobs:
             echo "$changed"
             exit 1
           fi
-      - name: Test the setup skill against real Maven and Gradle builds
-        run: ./mvnw verify -pl plugin-tests -Psetup-it ${{ env.MVN_CONFIG }}
 
   sonar_scan:
     if: >-
