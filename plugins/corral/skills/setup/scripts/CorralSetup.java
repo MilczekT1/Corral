@@ -3801,6 +3801,10 @@ record TestClassResult(String className, int tests, int skipped, int failures, i
 final class Reports {
 
     record Failure(String testName, String message) {
+
+        String firstLine() {
+            return message.lines().findFirst().orElse("").strip();
+        }
     }
 
     private record TestCase(String name, boolean skipped, int failures, int errors, List<String> messages) {
@@ -3826,6 +3830,20 @@ final class Reports {
         return cases(repo, module, testClass).stream()
                 .flatMap(testCase -> testCase.messages().stream().map(message -> new Failure(testCase.name(), message)))
                 .toList();
+    }
+
+    /** {@code leading} reasons come first, then why the test left no store, then the build failure. */
+    static String noStoreReason(Repo repo, Module module, String testClass, String testLabel, BuildResult result,
+            List<Failure> failures, List<String> leading) {
+        List<String> reasons = new ArrayList<>(leading);
+        if (read(repo, module, testClass).isEmpty()) {
+            reasons.add("the " + testLabel + " did not run");
+        } else {
+            reasons.add(failures.isEmpty() ? "the " + testLabel + " wrote no store"
+                    : "failed: " + failures.get(0).firstLine());
+        }
+        result.failure().ifPresent(reasons::add);
+        return String.join("; ", reasons);
     }
 
     static void delete(Repo repo, Module module, String testClass) {
@@ -3974,18 +3992,10 @@ final class DryRun {
 
     private static String noStoreReason(Repo repo, Module module, ClasspathQuery query, BuildResult result,
             List<Reports.Failure> failures) {
-        List<String> reasons = new ArrayList<>();
         ModuleClasspath classpath = query.byModule().get(module.name());
-        if (classpath != null && !classpath.testCompileHas(CORRAL_RULES)) {
-            reasons.add(CORRAL_RULES + " is not on its test classpath");
-        }
-        if (Reports.read(repo, module, TEST_CLASS).isEmpty()) {
-            reasons.add("the dry-run test did not run");
-        } else {
-            reasons.add(failures.isEmpty() ? "the dry-run test wrote no store" : "failed: " + firstLine(failures.get(0)));
-        }
-        result.failure().ifPresent(reasons::add);
-        return String.join("; ", reasons);
+        List<String> leading = classpath != null && !classpath.testCompileHas(CORRAL_RULES)
+                ? List.of(CORRAL_RULES + " is not on its test classpath") : List.of();
+        return Reports.noStoreReason(repo, module, TEST_CLASS, "dry-run test", result, failures, leading);
     }
 
     private static String source(List<CatalogEntry> wired) {
@@ -4021,7 +4031,7 @@ final class DryRun {
         }
         for (Reports.Failure failure : failures) {
             if (List.of(failure.testName().split(TEST_NAME_SEPARATOR)).contains(entry.simpleName())) {
-                return "unknown (failed: " + firstLine(failure) + ")";
+                return "unknown (failed: " + failure.firstLine() + ")";
             }
         }
         if (!withoutStore.isEmpty()) {
@@ -4051,10 +4061,6 @@ final class DryRun {
         }
         return line.append(preselected ? " preselected" : " not-preselected").append(" violations=").append(violations)
                 .toString();
-    }
-
-    private static String firstLine(Reports.Failure failure) {
-        return failure.message().lines().findFirst().orElse("").strip();
     }
 }
 
@@ -4195,12 +4201,13 @@ final class Trial {
             }
             for (Module module : modules) {
                 List<Reports.Failure> own = Reports.failures(repo, module, TEST_CLASS);
-                own.forEach(failure -> failures.add("failed: " + module.name() + " " + firstLine(failure)));
+                own.forEach(failure -> failures.add("failed: " + module.name() + " " + failure.firstLine()));
                 Optional<Map<String, List<String>>> store = Store.violations(module.dir().resolve(storePath));
                 if (store.isPresent()) {
                     stores.put(module, withoutTrialTest(store.get()));
                 } else {
-                    noStore.put(module, noStoreReason(repo, module, result, own));
+                    noStore.put(module, Reports.noStoreReason(repo, module, TEST_CLASS, "trial test", result, own,
+                            List.of()));
                 }
             }
         } finally {
@@ -4231,21 +4238,6 @@ final class Trial {
         stored.forEach((id, lines) -> kept.put(id,
                 lines.stream().filter(line -> !line.contains("(" + TEST_NAME + ".java:")).toList()));
         return kept;
-    }
-
-    private static String noStoreReason(Repo repo, Module module, BuildResult result, List<Reports.Failure> failures) {
-        List<String> reasons = new ArrayList<>();
-        if (Reports.read(repo, module, TEST_CLASS).isEmpty()) {
-            reasons.add("the trial test did not run");
-        } else {
-            reasons.add(failures.isEmpty() ? "the trial test wrote no store" : "failed: " + firstLine(failures.get(0)));
-        }
-        result.failure().ifPresent(reasons::add);
-        return String.join("; ", reasons);
-    }
-
-    private static String firstLine(Reports.Failure failure) {
-        return failure.message().lines().findFirst().orElse("").strip();
     }
 }
 
