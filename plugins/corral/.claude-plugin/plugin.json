@@ -1,6 +1,6 @@
 {
   "name": "corral",
-  "version": "0.7.0",
+  "version": "0.7.1-SNAPSHOT",
   "description": "Adopt Corral's ArchUnit rules in a Maven or Gradle repository and prove the setup enforces them.",
   "author": { "name": "MilczekT1", "url": "https://github.com/MilczekT1" },
   "homepage": "https://github.com/MilczekT1/Corral",

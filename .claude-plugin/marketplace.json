@@ -1,0 +1,20 @@
+{
+  "name": "corral",
+  "owner": {
+    "name": "MilczekT1",
+    "url": "https://github.com/MilczekT1"
+  },
+  "description": "Agent tooling for Corral, ArchUnit rules that tell a coding agent how to fix what they flag.",
+  "plugins": [
+    {
+      "name": "corral",
+      "description": "Adopt Corral in a Maven or Gradle repository and prove the setup enforces its rules.",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/MilczekT1/Corral.git",
+        "path": "plugins/corral",
+        "ref": "plugin-v0.7.0"
+      }
+    }
+  ]
+}
