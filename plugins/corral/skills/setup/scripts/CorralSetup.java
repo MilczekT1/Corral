@@ -56,6 +56,8 @@ public final class CorralSetup {
             + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer\n"
             + "  seed       run the Corral architecture tests once, creating each module's freeze store;\n"
             + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer\n"
+            + "  rule-dry-run  wire one rule or group class for one test run against a throwaway store and print its hits;\n"
+            + "             --rule <class> --modules <module,...> --build maven|gradle --timeout <minutes>\n"
             + "  configure  write the architecture tests and the properties files;\n"
             + "             --select <Name,...> --shared <module> --shared-package <pkg> --package <module>=<pkg>\n"
             + "             --property-prefix <p> --build maven|gradle\n"
@@ -4243,15 +4245,41 @@ final class Trial {
 
 final class RuleDryRun {
 
+    private static final int HIT_LINES = 10;
+
     private RuleDryRun() {
     }
 
     static int run(Args args, PrintStream out) {
         Marker.refuseLeftovers(args.repo());
         Repo repo = Repo.load(args.repo(), args.option("build"));
-        RuleClass.find(repo, args.option("rule"), args.command());
-        Trial.modules(repo, args.options("modules"));
-        return 0;
+        RuleClass rule = RuleClass.find(repo, args.option("rule"), args.command());
+        List<Module> modules = Trial.modules(repo, args.options("modules"));
+        Trial.Outcome outcome = Trial.run(repo, modules, rule, Map.of());
+        String ownLocation = rule.source().isPresent() ? "(" + simpleName(rule) + ".java:" : null;
+        for (Module module : modules) {
+            Map<String, List<String>> store = outcome.stores().get(module);
+            if (store == null) {
+                continue;
+            }
+            store.forEach((id, lines) -> {
+                out.println("hits: " + module.name() + " " + id + "=" + lines.size());
+                List<String> others = lines.stream()
+                        .filter(line -> ownLocation == null || !line.contains(ownLocation)).toList();
+                others.stream().limit(HIT_LINES)
+                        .forEach(line -> out.println("hit: " + module.name() + " " + id + " " + line));
+                lines.stream().filter(line -> ownLocation != null && line.contains(ownLocation))
+                        .forEach(line -> out.println("self-hit: " + module.name() + " " + id + " " + line));
+            });
+        }
+        outcome.failures().forEach(out::println);
+        outcome.noStore().forEach((module, reason) -> out.println("no-store: " + module.name() + " (" + reason + ")"));
+        out.println("log: " + outcome.build().log());
+        return outcome.failures().isEmpty() && outcome.noStore().isEmpty() ? 0 : 1;
+    }
+
+    private static String simpleName(RuleClass rule) {
+        return rule.name().substring(rule.name().lastIndexOf('.') + 1);
     }
 }
 
