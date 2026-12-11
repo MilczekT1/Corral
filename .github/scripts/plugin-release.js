@@ -15,8 +15,9 @@ function rewrite(file, pattern, replacement, what) {
 
 function setVersion(root, version) {
   if (!ANY.test(version)) throw new Error(`Invalid version: ${version}`);
-  rewrite(path.join(root, MANIFEST), /("version"\s*:\s*")[^"]*(")/, `$1${version}$2`, '"version"');
-  rewrite(path.join(root, PROGRAM), /^(    static final String VERSION = ")[^"]*(";)$/m, `$1${version}$2`, 'VERSION constant');
+  const withVersion = (_, head, tail) => head + version + tail;
+  rewrite(path.join(root, MANIFEST), /("version"\s*:\s*")[^"]*(")/, withVersion, '"version"');
+  rewrite(path.join(root, PROGRAM), /^( {4}static final String VERSION = ")[^"]*(";)$/m, withVersion, 'VERSION constant');
 }
 
 function marketplace(releaseVersion) {

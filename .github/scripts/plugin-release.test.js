@@ -32,6 +32,13 @@ test('setVersion accepts a snapshot', () => {
   assert.match(read(root, 'skills/setup/scripts/CorralSetup.java'), /VERSION = "0.6.3-SNAPSHOT";/);
 });
 
+test('setVersion writes a version whose major has two digits', () => {
+  const root = project();
+  setVersion(root, '10.0.0');
+  assert.match(read(root, '.claude-plugin/plugin.json'), /"version": "10.0.0"/);
+  assert.match(read(root, 'skills/setup/scripts/CorralSetup.java'), /VERSION = "10.0.0";/);
+});
+
 test('setVersion throws when the program constant is missing', () => {
   const root = project('class CorralSetup {}\n');
   assert.throws(() => setVersion(root, '0.6.2'), /VERSION/);
