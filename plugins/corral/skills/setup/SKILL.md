@@ -45,8 +45,9 @@ without failing the build. Its `STOP:` line names the engine that keeps them run
 ## 2. Stop or audit
 
 - On exit 3, report every `STOP:` line to the person, with what it says would let setup continue, and
-  end. Do not work around a stop. The one exception: when both Maven and Gradle files exist, ask the
-  person which build to use, and pass `--build maven` or `--build gradle` to every command from then on.
+  end. Do not work around a stop. Two exceptions: when both Maven and Gradle files exist, ask the person
+  which build to use, and pass `--build maven` or `--build gradle` to every command from then on; when a
+  stop says an interrupted run left setup's temporary files, run `clean`, then run `detect` again.
 - Keep every `UNCHECKED:` line for the report. It does not stop setup.
 - On `mode: audit`, Corral is already wired: do not run steps 3 to 9. Run `check` (step 10), report
   each line, offer fixes one at a time, then go to step 11.
