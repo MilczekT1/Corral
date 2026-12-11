@@ -84,6 +84,9 @@ public final class CorralSetup {
                 case "dry-run" -> {
                     return DryRun.run(parsed, out);
                 }
+                case "rule-dry-run" -> {
+                    return RuleDryRun.run(parsed, out);
+                }
                 case "seed" -> {
                     return Seed.run(parsed, out);
                 }
@@ -3754,6 +3757,15 @@ final class Store {
     }
 
     static Optional<Map<String, Integer>> count(Path storeDir) {
+        return violations(storeDir).map(stored -> {
+            Map<String, Integer> counts = new TreeMap<>();
+            stored.forEach((id, lines) -> counts.put(id, lines.size()));
+            return counts;
+        });
+    }
+
+    /** Each stored rule id with its non-blank violation lines; an id whose file is missing has none. */
+    static Optional<Map<String, List<String>>> violations(Path storeDir) {
         Path index = storeDir.resolve("stored.rules");
         if (!Files.isRegularFile(index)) {
             return Optional.empty();
@@ -3764,18 +3776,18 @@ final class Store {
         } catch (IOException | IllegalArgumentException e) {
             throw new SetupException("cannot parse " + index + ": " + e.getMessage());
         }
-        Map<String, Integer> counts = new TreeMap<>();
+        Map<String, List<String>> stored = new TreeMap<>();
         for (String id : fileNames.stringPropertyNames()) {
             Path file = storeDir.resolve(fileNames.getProperty(id).strip());
-            counts.put(id, Files.isRegularFile(file) ? nonEmptyLines(file) : 0);
+            stored.put(id, Files.isRegularFile(file) ? nonBlankLines(file) : List.of());
         }
-        return Optional.of(counts);
+        return Optional.of(stored);
     }
 
-    private static int nonEmptyLines(Path file) {
+    private static List<String> nonBlankLines(Path file) {
         try {
-            return (int) new String(Files.readAllBytes(file), StandardCharsets.UTF_8).lines()
-                    .filter(line -> !line.isBlank()).count();
+            return new String(Files.readAllBytes(file), StandardCharsets.UTF_8).lines()
+                    .filter(line -> !line.isBlank()).toList();
         } catch (IOException e) {
             throw new SetupException("cannot read " + file + ": " + e.getMessage());
         }
@@ -3899,7 +3911,6 @@ final class DryRun {
     private static final String PACKAGE = "corralsetup.dryrun";
     private static final String TEST_NAME = "CorralSetupDryRunTest";
     private static final String TEST_CLASS = PACKAGE + "." + TEST_NAME;
-    private static final String STORE_CLASS = "io.github.milczekt1.corral.store.EmptyOmittingViolationStore";
     private static final String STORE_DIR = "corral-setup-dry-run";
     private static final String TEST_NAME_SEPARATOR = " > ";
     private static final String CORRAL_RULES = "io.github.milczekt1:corral-rules";
@@ -3931,10 +3942,10 @@ final class DryRun {
         try {
             try (TemporaryFiles files = new TemporaryFiles(repo)) {
                 for (Module module : modules) {
-                    discard(repo, module, storePath);
+                    Trial.discard(repo, module, storePath, TEST_CLASS);
                     files.write(module, SourceSet.TEST, TEST_CLASS.replace('.', '/') + ".java", source(wired));
                 }
-                result = Build.runTestsWithTemporaryFiles(repo, List.of(TEST_CLASS), properties(storePath));
+                result = Build.runTestsWithTemporaryFiles(repo, List.of(TEST_CLASS), Trial.throwawayStore(storePath));
             }
             for (Module module : modules) {
                 List<Reports.Failure> own = Reports.failures(repo, module, TEST_CLASS);
@@ -3948,7 +3959,7 @@ final class DryRun {
             }
         } finally {
             for (Module module : modules) {
-                discard(repo, module, storePath);
+                Trial.discard(repo, module, storePath, TEST_CLASS);
             }
         }
         List<String> withoutStore = missing.keySet().stream().map(Module::name).toList();
@@ -3992,30 +4003,6 @@ final class DryRun {
                     .append(" = ArchTests.in(").append(entry.className()).append(".class);\n");
         }
         return text.append("}\n").toString();
-    }
-
-    private static Map<String, String> properties(String storePath) {
-        Map<String, String> properties = new LinkedHashMap<>();
-        properties.put("archunit.freeze.store.default.path", storePath);
-        properties.put("archunit.freeze.store.default.allowStoreCreation", "true");
-        properties.put("archunit.freeze.store.default.allowStoreUpdate", "true");
-        properties.put("archunit.freeze.store", STORE_CLASS);
-        return properties;
-    }
-
-    private static void discard(Repo repo, Module module, String storePath) {
-        Reports.delete(repo, module, TEST_CLASS);
-        Path store = module.dir().resolve(storePath);
-        if (!Files.exists(store)) {
-            return;
-        }
-        try (Stream<Path> paths = Files.walk(store)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                Files.delete(path);
-            }
-        } catch (IOException | UncheckedIOException e) {
-            throw new SetupException("cannot delete " + repo.relative(store) + ": " + e.getMessage());
-        }
     }
 
     private static boolean preselected(CatalogEntry entry, ClasspathQuery query) {
@@ -4068,6 +4055,211 @@ final class DryRun {
 
     private static String firstLine(Reports.Failure failure) {
         return failure.message().lines().findFirst().orElse("").strip();
+    }
+}
+
+record RuleClass(String name, Optional<Path> source) {
+
+    static RuleClass find(Repo repo, String name, String command) {
+        if (name == null) {
+            throw new SetupException(command + " needs --rule <fully-qualified class>");
+        }
+        String path = name.replace('.', '/') + ".java";
+        for (Module module : repo.modules()) {
+            for (SourceSet set : SourceSet.values()) {
+                Path file = module.dir().resolve(set.javaDir()).resolve(path);
+                if (Files.isRegularFile(file)) {
+                    return new RuleClass(name, Optional.of(file));
+                }
+            }
+        }
+        if (Catalog.entries().stream().anyMatch(entry -> entry.className().equals(name))) {
+            return new RuleClass(name, Optional.empty());
+        }
+        throw new SetupException(name + " is neither a source file in this repository nor a Corral catalog class;"
+                + " pass the fully-qualified class name");
+    }
+}
+
+record Example(SourceSet set, String packageName, String simpleName, String content) {
+
+    private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
+
+    static Example parse(String tagged) {
+        int colon = tagged.indexOf(':');
+        String tag = colon < 0 ? tagged : tagged.substring(0, colon);
+        SourceSet set = switch (tag) {
+            case "main" -> SourceSet.MAIN;
+            case "test" -> SourceSet.TEST;
+            default -> throw new SetupException("an example is main:<file> or test:<file>, not '" + tagged + "'");
+        };
+        Path file = Path.of(tagged.substring(colon + 1));
+        String fileName = String.valueOf(file.getFileName());
+        if (!fileName.endsWith(".java") || !Files.isRegularFile(file)) {
+            throw new SetupException("example " + tagged + " is not an existing .java file");
+        }
+        String content;
+        try {
+            content = Files.readString(file, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new SetupException("cannot read " + file + ": " + e.getMessage());
+        }
+        Matcher declaration = PACKAGE.matcher(content);
+        if (!declaration.find()) {
+            throw new SetupException("example " + tagged + " has no package declaration");
+        }
+        return new Example(set, declaration.group(1), fileName.substring(0, fileName.length() - ".java".length()),
+                content);
+    }
+
+    String path() {
+        return packageName.replace('.', '/') + "/" + simpleName + ".java";
+    }
+
+    String location() {
+        return "(" + simpleName + ".java:";
+    }
+}
+
+final class Trial {
+
+    static final String TEST_CLASS = "corralsetup.trial.CorralSetupTrialTest";
+    private static final String TEST_NAME = "CorralSetupTrialTest";
+    private static final String STORE_CLASS = "io.github.milczekt1.corral.store.EmptyOmittingViolationStore";
+    private static final String STORE_DIR = "corral-setup-trial";
+
+    record Outcome(BuildResult build, Map<Module, Map<String, List<String>>> stores, Map<Module, String> noStore,
+            List<String> failures) {
+    }
+
+    private Trial() {
+    }
+
+    static List<Module> modules(Repo repo, List<String> values) {
+        List<Module> withCode = repo.modulesWithCode();
+        if (values.isEmpty()) {
+            if (withCode.isEmpty()) {
+                throw new SetupException("no module with main code to run the rule on");
+            }
+            return withCode;
+        }
+        Set<Module> chosen = new LinkedHashSet<>();
+        for (String value : values) {
+            for (String part : value.split(",")) {
+                String name = part.strip();
+                chosen.add(withCode.stream().filter(module -> module.name().equals(name)).findFirst()
+                        .orElseThrow(() -> new SetupException("unknown module '" + name + "'; modules with code: "
+                                + withCode.stream().map(Module::name).collect(Collectors.joining(", ")))));
+            }
+        }
+        return List.copyOf(chosen);
+    }
+
+    static String testSource(RuleClass rule) {
+        return "package " + TEST_CLASS.substring(0, TEST_CLASS.lastIndexOf('.')) + ";\n\n"
+                + "import com.tngtech.archunit.junit.AnalyzeClasses;\n"
+                + "import com.tngtech.archunit.junit.ArchTest;\n"
+                + "import com.tngtech.archunit.junit.ArchTests;\n"
+                + "import io.github.milczekt1.corral.scope.CurrentModuleLocations;\n\n"
+                + "@AnalyzeClasses(locations = CurrentModuleLocations.class)\n"
+                + "class " + TEST_NAME + " {\n\n"
+                + "    @ArchTest\n    static final ArchTests rule = ArchTests.in(" + rule.name() + ".class);\n"
+                + "}\n";
+    }
+
+    static Map<String, String> throwawayStore(String storePath) {
+        Map<String, String> properties = new LinkedHashMap<>();
+        properties.put("archunit.freeze.store.default.path", storePath);
+        properties.put("archunit.freeze.store.default.allowStoreCreation", "true");
+        properties.put("archunit.freeze.store.default.allowStoreUpdate", "true");
+        properties.put("archunit.freeze.store", STORE_CLASS);
+        return properties;
+    }
+
+    static Outcome run(Repo repo, List<Module> modules, RuleClass rule, Map<Module, List<Example>> examples) {
+        String storePath = (repo.tool() == BuildTool.MAVEN ? "target/" : "build/") + STORE_DIR;
+        Map<Module, Map<String, List<String>>> stores = new LinkedHashMap<>();
+        Map<Module, String> noStore = new LinkedHashMap<>();
+        List<String> failures = new ArrayList<>();
+        BuildResult result;
+        try {
+            try (TemporaryFiles files = new TemporaryFiles(repo)) {
+                for (Module module : modules) {
+                    discard(repo, module, storePath, TEST_CLASS);
+                    files.write(module, SourceSet.TEST, TEST_CLASS.replace('.', '/') + ".java", testSource(rule));
+                    for (Example example : examples.getOrDefault(module, List.of())) {
+                        files.write(module, example.set(), example.path(), example.content());
+                    }
+                }
+                result = Build.runTestsWithTemporaryFiles(repo, List.of(TEST_CLASS), throwawayStore(storePath));
+            }
+            for (Module module : modules) {
+                List<Reports.Failure> own = Reports.failures(repo, module, TEST_CLASS);
+                own.forEach(failure -> failures.add("failed: " + module.name() + " " + firstLine(failure)));
+                Optional<Map<String, List<String>>> store = Store.violations(module.dir().resolve(storePath));
+                if (store.isPresent()) {
+                    stores.put(module, withoutTrialTest(store.get()));
+                } else {
+                    noStore.put(module, noStoreReason(repo, module, result, own));
+                }
+            }
+        } finally {
+            for (Module module : modules) {
+                discard(repo, module, storePath, TEST_CLASS);
+            }
+        }
+        return new Outcome(result, stores, noStore, failures);
+    }
+
+    static void discard(Repo repo, Module module, String storePath, String testClass) {
+        Reports.delete(repo, module, testClass);
+        Path store = module.dir().resolve(storePath);
+        if (!Files.exists(store)) {
+            return;
+        }
+        try (Stream<Path> paths = Files.walk(store)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        } catch (IOException | UncheckedIOException e) {
+            throw new SetupException("cannot delete " + repo.relative(store) + ": " + e.getMessage());
+        }
+    }
+
+    private static Map<String, List<String>> withoutTrialTest(Map<String, List<String>> stored) {
+        Map<String, List<String>> kept = new TreeMap<>();
+        stored.forEach((id, lines) -> kept.put(id,
+                lines.stream().filter(line -> !line.contains("(" + TEST_NAME + ".java:")).toList()));
+        return kept;
+    }
+
+    private static String noStoreReason(Repo repo, Module module, BuildResult result, List<Reports.Failure> failures) {
+        List<String> reasons = new ArrayList<>();
+        if (Reports.read(repo, module, TEST_CLASS).isEmpty()) {
+            reasons.add("the trial test did not run");
+        } else {
+            reasons.add(failures.isEmpty() ? "the trial test wrote no store" : "failed: " + firstLine(failures.get(0)));
+        }
+        result.failure().ifPresent(reasons::add);
+        return String.join("; ", reasons);
+    }
+
+    private static String firstLine(Reports.Failure failure) {
+        return failure.message().lines().findFirst().orElse("").strip();
+    }
+}
+
+final class RuleDryRun {
+
+    private RuleDryRun() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        Marker.refuseLeftovers(args.repo());
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        RuleClass.find(repo, args.option("rule"), args.command());
+        Trial.modules(repo, args.options("modules"));
+        return 0;
     }
 }
 
