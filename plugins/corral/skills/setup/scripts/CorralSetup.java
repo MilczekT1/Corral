@@ -55,7 +55,8 @@ public final class CorralSetup {
             + "  dry-run    wire every rule for one test run and count the violations each would freeze;\n"
             + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer\n"
             + "  seed       run the Corral architecture tests once, creating each module's freeze store;\n"
-            + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer\n"
+            + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer;\n"
+            + "             --rule-id <id> --modules <module,...> also confirms each listed module's store holds that rule id\n"
             + "  rule-dry-run  wire one rule or group class for one test run against a throwaway store and print its hits;\n"
             + "             --rule <class> --modules <module,...> --build maven|gradle --timeout <minutes>\n"
             + "  prove      plant a must-flag and must-ignore example files, run one rule on them and say whether it flags\n"
@@ -4412,8 +4413,13 @@ final class Seed {
     }
 
     static int run(Args args, PrintStream out) {
+        String ruleId = args.option("rule-id");
+        if (ruleId == null && !args.options("modules").isEmpty()) {
+            throw new SetupException("--modules needs --rule-id <id>");
+        }
         Marker.refuseLeftovers(args.repo());
         Repo repo = Repo.load(args.repo(), args.option("build"));
+        List<Module> wiring = ruleId == null ? List.of() : Trial.modules(repo, args.options("modules"));
         List<ArchitectureTest> tests = Wiring.find(repo);
         if (tests.isEmpty()) {
             throw new SetupException("no Corral architecture test found; run configure first");
@@ -4445,8 +4451,27 @@ final class Seed {
         }
         frozen.forEach(out::println);
         problems.forEach(out::println);
+        boolean ruleConfirmed = ruleId == null || confirmRule(repo, ruleId, wiring, out);
         out.println("log: " + result.log());
-        return problems.isEmpty() ? 0 : 1;
+        return problems.isEmpty() && ruleConfirmed ? 0 : 1;
+    }
+
+    private static boolean confirmRule(Repo repo, String ruleId, List<Module> wiring, PrintStream out) {
+        boolean confirmed = true;
+        for (Module module : repo.modulesWithCode()) {
+            Integer count = Store.count(ModuleConfig.read(module).storeDir()).map(store -> store.get(ruleId))
+                    .orElse(null);
+            if (wiring.contains(module) && count != null) {
+                out.println("rule: " + module.name() + " " + ruleId + "=" + count);
+            } else if (wiring.contains(module)) {
+                out.println("missing: " + module.name() + " " + ruleId);
+                confirmed = false;
+            } else if (count != null) {
+                out.println("unexpected: " + module.name() + " " + ruleId);
+                confirmed = false;
+            }
+        }
+        return confirmed;
     }
 
     private static void seed(Repo repo, Module module, List<ArchitectureTest> tests, PrintStream out,

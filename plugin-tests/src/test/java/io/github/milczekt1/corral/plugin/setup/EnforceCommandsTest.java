@@ -39,6 +39,14 @@ class EnforceCommandsTest {
     }
 
     @Test
+    void seedRefusesModulesWithoutARuleId() {
+        Path repo = FixtureRepo.copy("maven-shared");
+
+        assertRefused(SetupProgram.run("seed", repo.toString(), "--modules", "core"), repo,
+                "--modules needs --rule-id <id>");
+    }
+
+    @Test
     void ruleDryRunNeedsARule() {
         Path repo = FixtureRepo.copy("maven-shared");
 
