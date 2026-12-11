@@ -106,6 +106,43 @@ class WiringCheckTest {
     }
 
     @Test
+    void aRulesModuleWithAHelperClassStaysARulesModule() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.write(repo.resolve("architecture-rules/src/main/java/com/acme/architecture/Predicates.java"), """
+                package com.acme.architecture;
+
+                import com.tngtech.archunit.base.DescribedPredicate;
+                import com.tngtech.archunit.core.domain.JavaClass;
+
+                public final class Predicates {
+                    public static final DescribedPredicate<JavaClass> SERVICES =
+                            DescribedPredicate.describe("services", type -> type.getSimpleName().endsWith("Service"));
+
+                    private Predicates() {
+                    }
+                }
+                """);
+        FixtureRepo.write(repo.resolve("architecture-rules/src/main/java/com/acme/architecture/package-info.java"),
+                "package com.acme.architecture;\n");
+
+        Result result = check(repo);
+
+        assertThat(detailsOf(result, "[1]")).doesNotContain("architecture-rules");
+    }
+
+    @Test
+    void aModuleWithPlainCodeBesideAnArchTestIsNotARulesModule() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.write(repo.resolve("architecture-rules/src/main/java/com/acme/architecture/Clock.java"),
+                "package com.acme.architecture;\n\npublic final class Clock {\n    public long now() {\n"
+                        + "        return System.currentTimeMillis();\n    }\n}\n");
+
+        Result result = check(repo);
+
+        assertThat(detailsOf(result, "[1]")).contains("architecture-rules: no architecture test wires Corral");
+    }
+
+    @Test
     void testingWithASubGroupFailsLine9() {
         Path repo = FixtureRepo.copy("maven-shared");
         FixtureRepo.edit(repo.resolve("architecture-rules/src/main/java/com/acme/architecture/ArchitectureRules.java"),
