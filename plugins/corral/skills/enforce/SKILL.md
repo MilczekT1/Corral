@@ -203,7 +203,9 @@ step 7 when the rule does not do what it says. Delete the temporary directory.
 
 ## 11. Update the stores
 
-Run `seed --rule-id <id> --modules <wiring modules>`. Besides the lines of `../setup/SKILL.md` step 8:
+Before the first `seed`, copy each wiring module's store directory, whole, to a new temporary
+directory outside the repository. Run `seed --rule-id <id> --modules <wiring modules>`. Besides the
+lines of `../setup/SKILL.md` step 8:
 
 - `rule: <module> <id>=<n>`: the wiring module's store holds the id, with `n` violations frozen;
 - `missing: <module> <id>`: a wiring module's store lacks it, after `no-store:` when it has no store;
@@ -216,10 +218,9 @@ The `rule:` counts match step 8's `hits:` unless the code changed in between. Fi
 
 Review as in step 5, with a fresh reviewer, adding the written files, the output of `rule-dry-run`,
 `prove` and `seed`, and the example test's result when there is one. Fix each material finding and
-rerun the steps the fix affects. When a fix changes the id or what the rule matches, restore each
-wiring module's store directory to its committed state with git (`git restore` and `git clean` on
-that directory), then go back to step 8. Mutation runs only when the person asks; then also give the
-reviewer the `prove` command you ran.
+rerun the steps the fix affects. When a fix changes the id or what the rule matches, replace each
+wiring module's store directory with its copy from step 11, then go back to step 8. Mutation runs only
+when the person asks; then also give the reviewer the `prove` command you ran.
 
 ## 13. Check
 
@@ -238,7 +239,7 @@ Tell the person:
 - the instructions-file line from step 2 that can go now, if there is one; removing it is the
   person's call.
 
-Nothing is committed.
+Delete the store copies from step 11. Nothing is committed.
 
 ## Never
 
