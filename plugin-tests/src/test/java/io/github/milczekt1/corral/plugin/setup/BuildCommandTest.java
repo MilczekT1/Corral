@@ -1,6 +1,7 @@
 package io.github.milczekt1.corral.plugin.setup;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.InstanceOfAssertFactories.list;
 
 import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
 import java.nio.file.Path;
@@ -12,22 +13,47 @@ import org.junit.jupiter.params.provider.ValueSource;
 class BuildCommandTest {
 
     private static final String ARGUMENTS = "wrapper called with:";
+    private static final String[] LINT_SKIPS = {"-Dcheckstyle.skip", "-Dpmd.skip", "-Dspotbugs.skip",
+        "-Dspotless.check.skip", "-Denforcer.skip"};
 
-    @Test
-    void mavenBuildsSkipTheLintersBoundToTheirPhases() {
-        Path repo = FixtureRepo.copy("maven-shared");
+    private static Path withEchoingWrapper(String fixture) {
+        Path repo = FixtureRepo.copy(fixture);
         Path wrapper = repo.resolve("mvnw");
         FixtureRepo.write(wrapper, "#!/bin/sh\necho \"" + ARGUMENTS + " $*\"\n");
         assertThat(wrapper.toFile().setExecutable(true)).isTrue();
+        return repo;
+    }
 
-        Result result = SetupProgram.run("check", repo.toString(), "--only", "5");
-
+    /** The arguments of each build the command ran, in the order of its {@code log:} lines. */
+    private static List<List<String>> builds(Result result) {
         List<String> logs = result.lines().stream().filter(line -> line.startsWith("log: "))
                 .map(line -> FixtureRepo.read(Path.of(line.substring("log: ".length())))).toList();
-        assertThat(logs).as(result.output()).hasSize(2);
-        assertThat(logs).allSatisfy(log -> assertThat(log).startsWith(ARGUMENTS));
-        assertThat(logs).allSatisfy(log -> assertThat(log.strip().split(" ")).contains("-Dcheckstyle.skip",
-                "-Dpmd.skip", "-Dspotbugs.skip", "-Dspotless.check.skip", "-Denforcer.skip"));
+        assertThat(logs).as(result.output()).allSatisfy(log -> assertThat(log).startsWith(ARGUMENTS));
+        return logs.stream().map(log -> List.of(log.strip().split(" "))).toList();
+    }
+
+    @Test
+    void checkSkipsTheLintersOnlyInTheBuildThatCarriesTheCanaries() {
+        Path repo = withEchoingWrapper("maven-shared");
+
+        Result result = SetupProgram.run("check", repo.toString(), "--only", "6");
+
+        List<List<String>> builds = builds(result);
+        assertThat(builds).as(result.output()).hasSize(3);
+        assertThat(builds.get(0)).as("classpath query").contains("test-compile").doesNotContain(LINT_SKIPS);
+        assertThat(builds.get(1)).as("canary build").contains(LINT_SKIPS);
+        assertThat(builds.get(2)).as("build without canaries").doesNotContain(LINT_SKIPS);
+    }
+
+    @Test
+    void dryRunSkipsTheLintersAndSeedRunsThem() {
+        Path repo = withEchoingWrapper("maven-shared");
+
+        Result dryRun = SetupProgram.run("dry-run", repo.toString());
+        Result seed = SetupProgram.run("seed", repo.toString());
+
+        assertThat(builds(dryRun)).as(dryRun.output()).singleElement(list(String.class)).contains(LINT_SKIPS);
+        assertThat(builds(seed)).as(seed.output()).singleElement(list(String.class)).doesNotContain(LINT_SKIPS);
     }
 
     @ParameterizedTest

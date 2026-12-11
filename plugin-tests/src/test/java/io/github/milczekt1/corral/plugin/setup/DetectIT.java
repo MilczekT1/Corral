@@ -251,7 +251,7 @@ class DetectIT {
         Result result = detect(repo);
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
-        assertThat(stopLine(result)).contains("do not compile");
+        assertThat(stopLine(result)).contains("the project does not build up to test-compile (the build exited 1)");
         assertThat(result.lines()).anyMatch(line -> line.contains("Broken.java"));
     }
 
@@ -326,6 +326,33 @@ class DetectIT {
         assertThat(moduleLine(result, "core")).contains("base-package=com.acme.orders.core");
         assertThat(moduleLine(result, "app")).contains("base-package=com.acme.orders.app");
         assertThat(result.lines()).noneMatch(line -> line.startsWith("STOP:"));
+    }
+
+    @Test
+    void surefire353FromTheSpringBootParentStops() {
+        Path repo = FixtureRepo.copy("maven-multi-spring-boot");
+        FixtureRepo.edit(repo.resolve("pom.xml"), pom -> pom.replace("<version>3.5.10</version>", "<version>3.5.0</version>"));
+        assertThat(FixtureRepo.read(repo.resolve("pom.xml"))).contains("<version>3.5.0</version>").doesNotContain("surefire");
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
+        assertThat(result.lines()).filteredOn(line -> line.startsWith("STOP:")).as(result.output())
+                .singleElement().asString().contains("maven-surefire-plugin 3.5.3")
+                .contains("the tests of modules core, app.").contains("a violation would pass the build")
+                .contains("upgrade maven-surefire-plugin to 3.5.4 or later").endsWith("run detect again.");
+    }
+
+    @Test
+    void surefire353InASingleModuleStops() {
+        Path repo = FixtureRepo.copy("maven-single");
+        FixtureRepo.edit(repo.resolve("pom.xml"), pom -> pom.replace("<version>3.6.0</version>", "<version>3.5.3</version>"));
+        assertThat(FixtureRepo.read(repo.resolve("pom.xml"))).contains("<version>3.5.3</version>");
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
+        assertThat(stopLine(result)).contains("maven-surefire-plugin 3.5.3").contains("the tests of module .");
     }
 
     @Test

@@ -72,7 +72,7 @@ HOW NOT TO FIX (this rule):
 HOW NOT TO FIX (always):
   - Do NOT edit, hand-write, or delete files under archunit/frozen/ to make a NEW violation
     disappear. The store records pre-existing debt only; new violations must be fixed in code.
-  - …and nine more…
+  - …and the rest of the fixed policy…
 
 Offending locations:
   Method <com.example.consumer.service.NoisyService.announce(java.lang.String)> gets field
@@ -89,7 +89,7 @@ Offending locations:
   debt and passes, only *new* ones fail. Adopt a rule on a codebase that breaks it 200 times, today.
 - **It wraps any `ArchRule`.** Rules you already have, or write for your own layers and packages,
   get the same failure format and the same freeze through `corral-sdk`.
-- **The cheap ways back to green are named before anyone reaches for one.** Ten clauses in
+- **The cheap ways back to green are named before anyone reaches for one.** The fixed clauses in
   [`AntiFixPolicy`](corral-sdk/src/main/java/io/github/milczekt1/corral/format/AntiFixPolicy.java)
   ride on every failure. Two are enforced in code: an `archunit_ignore_patterns.txt` on the classpath
   fails every rule, and an exclusion needs a written reason that is reprinted on every other rule's
@@ -107,7 +107,8 @@ that go with a twelve-run sample are in **[docs/evidence.md](docs/evidence.md)**
 ## Quick start
 
 **Prerequisites:** Java 17+ and JUnit 5. ArchUnit comes in transitively; if your build already pins
-it, use 1.5 or later.
+it, use 1.5 or later. On Maven, maven-surefire-plugin 3.5.3 drops Corral's test results, so violations
+pass the build; upgrade it to 3.5.4 or later.
 
 **1. Depend on it.** `corral-rules` brings `corral-sdk` with it.
 

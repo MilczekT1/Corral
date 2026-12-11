@@ -1132,26 +1132,52 @@ final class MavenModules {
 
     private static List<String> children(Path pom) {
         List<String> names = new ArrayList<>();
+        Element project = Xml.parse(pom);
+        for (Node group = project.getFirstChild(); group != null; group = group.getNextSibling()) {
+            String groupName = group.getNodeName();
+            if (groupName.equals("modules") || groupName.equals("subprojects")) {
+                String itemName = groupName.equals("modules") ? "module" : "subproject";
+                for (Node item = group.getFirstChild(); item != null; item = item.getNextSibling()) {
+                    if (item.getNodeName().equals(itemName) && !item.getTextContent().isBlank()) {
+                        names.add(item.getTextContent());
+                    }
+                }
+            }
+        }
+        return names;
+    }
+}
+
+final class Xml {
+
+    private Xml() {
+    }
+
+    static Element parse(Path file) {
         try {
             DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
             factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
             factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-            Element project = factory.newDocumentBuilder().parse(pom.toFile()).getDocumentElement();
-            for (Node group = project.getFirstChild(); group != null; group = group.getNextSibling()) {
-                String groupName = group.getNodeName();
-                if (groupName.equals("modules") || groupName.equals("subprojects")) {
-                    String itemName = groupName.equals("modules") ? "module" : "subproject";
-                    for (Node item = group.getFirstChild(); item != null; item = item.getNextSibling()) {
-                        if (item.getNodeName().equals(itemName) && !item.getTextContent().isBlank()) {
-                            names.add(item.getTextContent());
-                        }
-                    }
-                }
-            }
+            return factory.newDocumentBuilder().parse(file.toFile()).getDocumentElement();
         } catch (ParserConfigurationException | SAXException | IOException e) {
-            throw new SetupException("cannot parse " + pom + ": " + e.getMessage());
+            throw new SetupException("cannot parse " + file + ": " + e.getMessage());
         }
-        return names;
+    }
+
+    static List<Element> children(Element parent, String name) {
+        List<Element> found = new ArrayList<>();
+        for (Node node = parent.getFirstChild(); node != null; node = node.getNextSibling()) {
+            if (node instanceof Element element && element.getNodeName().equals(name)) {
+                found.add(element);
+            }
+        }
+        return found;
+    }
+
+    /** Empty when {@code parent} has no child element named {@code name}. */
+    static String childText(Element parent, String name) {
+        List<Element> found = children(parent, name);
+        return found.isEmpty() ? "" : found.get(0).getTextContent().strip();
     }
 }
 
@@ -1298,18 +1324,27 @@ record BuildResult(int exitCode, Path log) {
     }
 }
 
-/** {@code sourceSetsByModule} is filled by Gradle only. */
+/** {@code sourceSetsByModule} is filled by Gradle only, {@code surefireVersionByModule} by Maven only. */
 record ClasspathQuery(BuildResult result, Map<String, ModuleClasspath> byModule,
-        Map<String, List<String>> sourceSetsByModule) {
+        Map<String, List<String>> sourceSetsByModule, Map<String, String> surefireVersionByModule) {
+
+    /** Runs ArchUnit's {@code @ArchTest} fields but drops their results: 0 tests reported, and a violation passes. */
+    static final String SUREFIRE_DROPPING_FIELD_TESTS = "3.5.3";
+
+    boolean dropsArchTestFields(Module module) {
+        return SUREFIRE_DROPPING_FIELD_TESTS.equals(surefireVersionByModule.get(module.name()));
+    }
 }
 
 final class Build {
 
     private static final String DEPENDENCY_LIST = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:list";
     private static final String DEPENDENCY_FILE = "corral-setup-dependencies.txt";
+    private static final String EFFECTIVE_POM = "org.apache.maven.plugins:maven-help-plugin:3.5.1:effective-pom";
+    private static final String EFFECTIVE_POM_FILE = "corral-setup-effective-pom.xml";
     private static final Set<String> MAIN_SCOPES = Set.of("compile", "provided", "system");
     private static final Set<String> SCOPES = Set.of("compile", "provided", "system", "test", "runtime");
-    /** Linters bound to an early phase fail these builds on the canaries and the dry-run wiring. */
+    /** Linters bound to an early phase would fail a build on setup's temporary files. */
     private static final List<String> MAVEN_LINT_SKIPS = List.of("-Dcheckstyle.skip", "-Dpmd.skip", "-Dspotbugs.skip",
             "-Dspotless.check.skip", "-Denforcer.skip");
     static final long NO_TIMEOUT = 0;
@@ -1377,6 +1412,16 @@ final class Build {
     }
 
     static BuildResult runTests(Repo repo, List<String> testClasses, Map<String, String> systemProperties) {
+        return runTests(repo, testClasses, systemProperties, List.of());
+    }
+
+    static BuildResult runTestsWithTemporaryFiles(Repo repo, List<String> testClasses,
+            Map<String, String> systemProperties) {
+        return runTests(repo, testClasses, systemProperties, MAVEN_LINT_SKIPS);
+    }
+
+    private static BuildResult runTests(Repo repo, List<String> testClasses, Map<String, String> systemProperties,
+            List<String> mavenOptions) {
         if (testClasses.isEmpty()) {
             throw new SetupException("no test classes to run");
         }
@@ -1386,7 +1431,7 @@ final class Build {
         }
         List<String> args = new ArrayList<>(List.of("-B", "-fae", "test", "-Dtest=" + String.join(",", testClasses),
                 "-Dsurefire.failIfNoSpecifiedTests=false", "-Dmaven.test.failure.ignore=true"));
-        args.addAll(MAVEN_LINT_SKIPS);
+        args.addAll(mavenOptions);
         systemProperties.forEach((key, value) -> args.add("-D" + key + "=" + value));
         return run(repo.root(), command(repo.wrapper(), args));
     }
@@ -1419,10 +1464,13 @@ final class Build {
         for (Module module : repo.modules()) {
             deleteIfExists(dependencyFile(module));
         }
-        // Pass ${project.build.directory} literally; Maven expands it per module.
+        Path effectivePom = repo.root().resolve("target").resolve(EFFECTIVE_POM_FILE);
+        deleteIfExists(effectivePom);
+        // Pass ${project.build.directory} literally; Maven expands it per module, and to the root's for effective-pom,
+        // which runs once for the whole reactor.
         List<String> args = new ArrayList<>(List.of("-B", "-fae", "test-compile", DEPENDENCY_LIST, "-DincludeScope=test",
-                "-DoutputFile=${project.build.directory}/" + DEPENDENCY_FILE, "-DappendOutput=false"));
-        args.addAll(MAVEN_LINT_SKIPS);
+                "-DoutputFile=${project.build.directory}/" + DEPENDENCY_FILE, "-DappendOutput=false",
+                EFFECTIVE_POM, "-Doutput=${project.build.directory}/" + EFFECTIVE_POM_FILE));
         BuildResult result = run(repo.root(), command(repo.wrapper(), args));
         Map<String, ModuleClasspath> byModule = new LinkedHashMap<>();
         for (Module module : repo.modules()) {
@@ -1431,11 +1479,39 @@ final class Build {
                 byModule.put(module.name(), mavenClasspath(ModuleScan.read(file)));
             }
         }
-        return new ClasspathQuery(result, byModule, Map.of());
+        Map<String, String> surefire = Files.isRegularFile(effectivePom) ? surefireVersions(repo, effectivePom) : Map.of();
+        return new ClasspathQuery(result, byModule, Map.of(), surefire);
     }
 
     private static Path dependencyFile(Module module) {
         return module.dir().resolve("target").resolve(DEPENDENCY_FILE);
+    }
+
+    /** A module whose build directory is not {@code target} gets no version, so no Surefire stop either. */
+    private static Map<String, String> surefireVersions(Repo repo, Path effectivePom) {
+        Element root = Xml.parse(effectivePom);
+        List<Element> projects = root.getNodeName().equals("projects") ? Xml.children(root, "project") : List.of(root);
+        Map<Path, String> byBuildDirectory = new LinkedHashMap<>();
+        for (Element project : projects) {
+            for (Element build : Xml.children(project, "build")) {
+                String directory = Xml.childText(build, "directory");
+                for (Element plugins : Xml.children(build, "plugins")) {
+                    for (Element plugin : Xml.children(plugins, "plugin")) {
+                        if (!directory.isEmpty() && Xml.childText(plugin, "artifactId").equals("maven-surefire-plugin")) {
+                            byBuildDirectory.put(realPath(Path.of(directory)), Xml.childText(plugin, "version"));
+                        }
+                    }
+                }
+            }
+        }
+        Map<String, String> byModule = new LinkedHashMap<>();
+        for (Module module : repo.modules()) {
+            String version = byBuildDirectory.get(realPath(module.dir().resolve("target")));
+            if (version != null) {
+                byModule.put(module.name(), version);
+            }
+        }
+        return byModule;
     }
 
     private static ModuleClasspath mavenClasspath(String listing) {
@@ -1490,7 +1566,7 @@ final class Build {
                 configurations.getOrDefault("compileClasspath", Set.of()),
                 configurations.getOrDefault("testCompileClasspath", Set.of()),
                 configurations.getOrDefault("testRuntimeClasspath", Set.of()))));
-        return new ClasspathQuery(result, byModule, sourceSets);
+        return new ClasspathQuery(result, byModule, sourceSets, Map.of());
     }
 
     private static ModuleClasspath classpath(Set<Coordinate> main, Set<Coordinate> test, Set<Coordinate> runtime) {
@@ -2549,7 +2625,7 @@ final class BuildChecks {
         BuildResult build = Build.runTests(repo, classes, STORE_WRITES_FORBIDDEN);
         logs.add(build.log());
         lines.put(4, line4(repo, tests, build));
-        lines.put(5, line5(repo, tests, build));
+        lines.put(5, line5(repo, tests, build, query));
         if (canaries != null) {
             lines.put(6, line6(canaries, query.result(), build, lines.get(4)));
         }
@@ -2587,7 +2663,7 @@ final class BuildChecks {
                 }
             }
             deleteReports(repo, tests);
-            BuildResult build = Build.runTests(repo, classes, STORE_WRITES_FORBIDDEN);
+            BuildResult build = Build.runTestsWithTemporaryFiles(repo, classes, STORE_WRITES_FORBIDDEN);
             return new CanaryRun(plan, build, failureMessages(repo, tests));
         }
     }
@@ -2680,11 +2756,12 @@ final class BuildChecks {
         return rule + ": " + message.lines().findFirst().orElse("").strip();
     }
 
-    private static LineResult line5(Repo repo, List<ArchitectureTest> tests, BuildResult build) {
+    private static LineResult line5(Repo repo, List<ArchitectureTest> tests, BuildResult build, ClasspathQuery query) {
         if (build.exitCode() == BuildResult.NOT_STARTED) {
             return notStarted(5, build);
         }
         List<String> failures = new ArrayList<>();
+        Set<String> causes = new LinkedHashSet<>();
         List<String> unverified = new ArrayList<>();
         for (ArchitectureTest test : tests) {
             Optional<TestClassResult> report = Reports.read(repo, test.module(), test.className());
@@ -2693,6 +2770,11 @@ final class BuildChecks {
                 unverified.add(where + "no report, " + build.failure().get() + "; see line 4");
             } else if (report.isEmpty() || report.get().tests() < 1) {
                 failures.add(where + "0 tests ran");
+                if (query.dropsArchTestFields(test.module())) {
+                    causes.add(test.module().name() + ": maven-surefire-plugin "
+                            + ClasspathQuery.SUREFIRE_DROPPING_FIELD_TESTS + " runs ArchUnit's @ArchTest fields but drops"
+                            + " their results; upgrade it to 3.5.4 or later");
+                }
             } else if (report.get().skipped() > 0) {
                 failures.add(where + report.get().skipped() + " skipped");
             }
@@ -2709,6 +2791,7 @@ final class BuildChecks {
             }
         }
         List<String> details = new ArrayList<>(failures);
+        details.addAll(causes);
         details.addAll(unverified);
         if (!failures.isEmpty()) {
             return new LineResult(5, Status.FAIL, failures.size() + " architecture test(s) do not run every rule",
@@ -2884,6 +2967,7 @@ final class Detect {
         if (!built) {
             lines.addAll(buildFailure(query.result()));
         }
+        List<String> droppingFieldTests = new ArrayList<>();
         for (ModuleFacts fact : facts) {
             String module = fact.module().name();
             if (fact.module().hasMainCode() && fact.java() != null && fact.java() < MIN_JAVA) {
@@ -2897,6 +2981,16 @@ final class Detect {
             if (built && fact.module().hasTestCode() && !fact.junitPlatform()) {
                 lines.add(offThePlatform(repo.tool(), module));
             }
+            if (fact.module().hasMainCode() && !fact.module().rulesModule() && query.dropsArchTestFields(fact.module())) {
+                droppingFieldTests.add(module);
+            }
+        }
+        if (!droppingFieldTests.isEmpty()) {
+            lines.add("STOP: maven-surefire-plugin " + ClasspathQuery.SUREFIRE_DROPPING_FIELD_TESTS + " runs the tests of "
+                    + (droppingFieldTests.size() == 1 ? "module " : "modules ") + String.join(", ", droppingFieldTests)
+                    + ". It runs ArchUnit's @ArchTest fields but drops their results: Corral's tests would report 0"
+                    + " tests run, and a violation would pass the build. To continue: upgrade maven-surefire-plugin to"
+                    + " 3.5.4 or later, then run detect again.");
         }
         if (built && facts.stream().noneMatch(fact -> fact.junitPlatform() || fact.module().hasTestCode())) {
             lines.add("STOP: no module runs on the JUnit Platform. To continue: move the tests to JUnit Jupiter"
@@ -2938,7 +3032,7 @@ final class Detect {
                     + " stopped. To continue: raise or drop --timeout, or make the project build faster, then run"
                     + " detect again.");
         } else {
-            lines.add("STOP: the test sources do not compile (the build exited " + result.exitCode()
+            lines.add("STOP: the project does not build up to test-compile (the build exited " + result.exitCode()
                     + "). To continue: make the project build, then run detect again.");
         }
         try (Stream<String> log = Files.lines(result.log(), StandardCharsets.UTF_8)) {
@@ -3730,7 +3824,7 @@ final class Reports {
             return List.of();
         }
         List<TestCase> cases = new ArrayList<>();
-        NodeList testcases = parse(report).getElementsByTagName("testcase");
+        NodeList testcases = Xml.parse(report).getElementsByTagName("testcase");
         for (int i = 0; i < testcases.getLength(); i++) {
             Element testcase = (Element) testcases.item(i);
             if (belongs(testcase, testClass)) {
@@ -3738,17 +3832,6 @@ final class Reports {
             }
         }
         return cases;
-    }
-
-    private static Element parse(Path report) {
-        try {
-            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-            return factory.newDocumentBuilder().parse(report.toFile()).getDocumentElement();
-        } catch (ParserConfigurationException | SAXException | IOException e) {
-            throw new SetupException("cannot parse " + report + ": " + e.getMessage());
-        }
     }
 
     /**
@@ -3839,7 +3922,7 @@ final class DryRun {
                     discard(repo, module, storePath);
                     files.write(module, SourceSet.TEST, TEST_CLASS.replace('.', '/') + ".java", source(wired));
                 }
-                result = Build.runTests(repo, List.of(TEST_CLASS), properties(storePath));
+                result = Build.runTestsWithTemporaryFiles(repo, List.of(TEST_CLASS), properties(storePath));
             }
             for (Module module : modules) {
                 List<Reports.Failure> own = Reports.failures(repo, module, TEST_CLASS);
