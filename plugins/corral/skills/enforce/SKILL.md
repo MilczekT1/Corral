@@ -68,15 +68,18 @@ the team's instructions, and end with nothing changed.
 Then look in the repository's `docs/rules.md` for a catalog rule that already enforces the idea.
 `catalog` prints one tab-separated line per group or standalone rule at the plugin's version: kind,
 class, the group it sits in, experimental, preselection, rule ids, then setup's own fields. A rule
-`catalog` lists that the repository's `docs/rules.md` lacks comes with the plugin's version: say so,
-and that wiring it needs that upgrade first.
+`catalog` lists that the repository's `docs/rules.md` lacks comes with the plugin's version. Such a
+rule cannot be dry-run or wired at this version: name the version that brings it and carry on to a
+team rule, unless the person stops to upgrade.
 
 When a rule fits, offer it, or its group when it sits in one; a grouped rule is never wired alone.
 
 - **Its group, or a group that includes it, is already wired** in the modules from step 2 (the
   `corral-tests:` classes show it): the rule runs there unless the module's `corral.properties` has a
-  `corral.exclude.<id>` line. If it has, show the person its reason; removing it is the person's
-  call, and counts as taking the rule. If not, say the idea is already enforced, and end.
+  `corral.exclude.<id>` line. If it has, show the person its reason, and before they decide, say:
+  when that module's `stored.rules` already holds the id, violations added while the exclusion stood
+  fail the build once it goes; `seed` will not freeze them. Removing it is the person's call, and
+  counts as taking the rule. If there is no such line, say the idea is already enforced, and end.
 - **Otherwise** run `rule-dry-run --rule <class> --modules <modules>` with the class from `catalog`,
   and show the hits for every rule it brings, read as in step 8.
 
@@ -213,8 +216,10 @@ The `rule:` counts match step 8's `hits:` unless the code changed in between. Fi
 
 Review as in step 5, with a fresh reviewer, adding the written files, the output of `rule-dry-run`,
 `prove` and `seed`, and the example test's result when there is one. Fix each material finding and
-rerun the steps the fix affects. Mutation runs only when the person asks; then also give the reviewer
-the `prove` command you ran.
+rerun the steps the fix affects. When a fix changes the id or what the rule matches, restore each
+wiring module's store directory to its committed state with git (`git restore` and `git clean` on
+that directory), then go back to step 8. Mutation runs only when the person asks; then also give the
+reviewer the `prove` command you ran.
 
 ## 13. Check
 
