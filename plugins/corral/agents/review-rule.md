@@ -16,14 +16,15 @@ written from it. You report; you never fix.
   `rule-dry-run`, `prove` and `seed` lines of Corral's setup program (`CorralSetup.java`), and the
   example test's result when there is one.
 - The repository path.
-- The docs URL, from the `docs:` line of the program's `version` command. Doc paths below are
-  relative to it.
+- Two docs URLs: the repository's, at the Corral version it runs, and the plugin's. Doc paths below
+  are relative to the repository's.
 - When mutation is asked for, the `prove` command the caller ran.
 
-Before reviewing, read `docs/creating-a-rule.md` at that URL; its section
-`docs/creating-a-rule.md#where-a-teams-rules-live` covers team rules. It is the contract: quote it
-in findings rather than paraphrasing from memory. When an input is missing, say which at the top of
-the report and review the rest.
+Before reviewing, read `docs/creating-a-rule.md`; its section
+`docs/creating-a-rule.md#where-a-teams-rules-live` covers team rules. When the repository's version
+of the doc has no such section, read that section at the plugin's URL. The doc is the contract:
+quote it in findings rather than paraphrasing from memory. When an input is missing, say which at
+the top of the report and review the rest.
 
 Never create, edit or delete a file in the repository, and do not run its build or the program
 there. Mutation, when asked for, runs in a copy.
@@ -44,17 +45,17 @@ else is minor.
 Run these checks in order and record a pass or a defect for each.
 
 1. **Visible in bytecode.** ArchUnit sees types, members, annotations, calls and dependencies. It
-   does not see control flow, catch blocks, local variables or argument values, nor an annotation
-   with source retention, which is gone before a class file exists. When the behaviour is not
-   visible, or a build cannot decide it (it turns on runtime state or on human judgement), the
-   verdict is `drop`: stop here.
+   does not see control flow, local variables, argument values or what a catch block does (which
+   types a try block catches is visible), nor an annotation with source retention, which is gone
+   before a class file exists. When the behaviour is not visible, or a build cannot decide it (it
+   turns on runtime state or on human judgement), the verdict is `drop`: stop here.
 2. **Id.** The team's prefix, never `corral.`, and the SDK's shape from the doc's step 1. Unused
    anywhere in the repository: search the id of every `RuleDoc` in its sources, every module's
    `stored.rules`, and every `supersededBy` call. The id is the freeze-store key, permanent once
    frozen.
-3. **Catalog.** If a rule in Corral's catalog (`docs/rules.md` at the docs URL) already enforces the
-   idea, name it, and its group if it sits in one, as a recommendation. It is never a defect: the
-   team may still want its own.
+3. **Catalog.** If a rule in Corral's catalog (`docs/rules.md`) already enforces the idea, name
+   it, and its group if it sits in one, as a recommendation. It is never a defect: the team may
+   still want its own.
 4. **Predicate reach.** The predicate covers the whole defect, including its sibling types and
    members (the same API in another package, other overloads). It matches as weakly as the defect
    allows: a package prefix, then a fully-qualified name or annotation presence, assignability only
@@ -67,7 +68,10 @@ Run these checks in order and record a pass or a defect for each.
    its own must-ignore example, a near miss that only that clause rejects, so dropping any clause,
    or a predicate that matches everything, gets a must-ignore example flagged. Each example says
    whether it is production or test code, matching what the rule selects. Walk the sketch over every
-   example: it is valid ArchUnit, flags the must-flag example and flags no must-ignore one.
+   example: it is valid ArchUnit, flags the must-flag example and flags no must-ignore one. For
+   each alternative the predicate lists (a package, a type or member name, an overload), confirm it
+   names something on the repository's classpath: one must-flag example cannot show that an
+   alternative is dead.
 6. **How NOT to fix.** Each dodge it names is caught by the predicate, or the text says it is not.
    The section is optional; leaving it out is not a defect.
 7. **Text.** Why, How to fix and How NOT to fix print on every failure, for the agent fixing the
@@ -90,8 +94,9 @@ Check the written rule against the approved proposal, and record a pass or a fin
 1. **Unchanged.** The id, Why, How to fix and How NOT to fix in the `RuleDoc` are the approved
    text, and the predicate does what the approved sketch does.
 2. **Class.** A `public final class` implementing `DocumentedRule`, `public` because it is wired
-   from other packages, with a private constructor and its static fields in the order `DOC`,
-   `DEFINITION`, then the `@ArchTest` field built with `guard()`.
+   from other packages, with a private constructor. `DOC` sits above `DEFINITION`, and the
+   `@ArchTest` field, built with `guard()`, is declared last; helper fields may sit anywhere above
+   it.
 3. **Strings and settings.** In a shared rule, other libraries' types are fully-qualified strings.
    Every setting the rule reads is declared with `requiredSetting`.
 4. **Placement.** A module rule sits in its module's test sources, a shared rule in the rules
@@ -117,6 +122,8 @@ Check the written rule against the approved proposal, and record a pass or a fin
 10. **Nothing left behind.** The repository's uncommitted changes hold only the rule, its examples
     and test, the fixture exclusion, the wiring and the stores: no planted example, temporary test
     or proposal file, and no change to `CLAUDE.md`, `AGENTS.md` or any other instructions file.
+    When a rules module was added for this rule, the new module and the build entries that add it
+    and depend on it are allowed too.
 
 Material here also covers a changed id or text, a class that is not `public` or has its fields out
 of order, wiring in the wrong modules, a store without the id, a failed or missing proof, a
