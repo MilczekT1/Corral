@@ -19,7 +19,8 @@ class PluginManifestTest {
 
     private static final Path PLUGIN_JSON = Path.of("..", "plugins", "corral", ".claude-plugin", "plugin.json");
     private static final Path MARKETPLACE = Path.of("..", ".claude-plugin", "marketplace.json");
-    private static final Path SKILL = Path.of("..", "plugins", "corral", "skills", "setup", "SKILL.md");
+    private static final Path SETUP_SKILL = Path.of("..", "plugins", "corral", "skills", "setup", "SKILL.md");
+    private static final Path ENFORCE_SKILL = Path.of("..", "plugins", "corral", "skills", "enforce", "SKILL.md");
     private static final Path AGENT = Path.of("..", "plugins", "corral", "agents", "review-rule.md");
 
     private static final String VERSION = System.getProperty("corral.version");
@@ -71,7 +72,32 @@ class PluginManifestTest {
 
     @Test
     void skillFrontmatterNamesTheSetupSkill() throws IOException {
-        assertThat(Files.readString(SKILL)).startsWith("---\nname: setup\ndescription: Use when ");
+        assertThat(Files.readString(SETUP_SKILL)).startsWith("---\nname: setup\ndescription: Use when ");
+    }
+
+    @Test
+    void enforceSkillFrontmatterNamesTheSkill() throws IOException {
+        assertThat(Files.readString(ENFORCE_SKILL)).startsWith("---\nname: enforce\ndescription: Use when ");
+    }
+
+    @Test
+    void enforceSkillRunsSetupsProgram() throws IOException {
+        String program = "../setup/scripts/CorralSetup.java";
+
+        assertThat(Files.readString(ENFORCE_SKILL)).contains(program);
+        assertThat(ENFORCE_SKILL.getParent().resolve(program).normalize()).isEqualTo(SetupProgram.SOURCE.normalize())
+                .isRegularFile();
+    }
+
+    @Test
+    void enforceSkillUsesOnlyCommandsTheProgramHas() throws IOException {
+        String skill = Files.readString(ENFORCE_SKILL);
+        String usage = SetupProgram.run("frobnicate").output();
+
+        for (String command : new String[] {"rule-dry-run", "prove", "--rule-id"}) {
+            assertThat(skill).as("the skill names " + command).contains(command);
+            assertThat(usage).as("the program's usage names " + command).contains(command);
+        }
     }
 
     @Test
@@ -85,7 +111,7 @@ class PluginManifestTest {
     }
 
     static Stream<Path> instructionFiles() {
-        return Stream.of(SKILL, AGENT);
+        return Stream.of(SETUP_SKILL, ENFORCE_SKILL, AGENT);
     }
 
     @ParameterizedTest
