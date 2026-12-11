@@ -410,6 +410,24 @@ class CheckIT {
     }
 
     @Test
+    void surefire353FailsLine5WithTheCause() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("pom.xml"), pom -> pom.replace("<version>3.6.0</version>", "<version>3.5.3</version>"));
+        assertThat(FixtureRepo.read(repo.resolve("pom.xml"))).contains("<version>3.5.3</version>");
+
+        Result result = checkOnly(repo, "5");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("[5] FAIL 2 architecture test(s) do not run every rule");
+        assertThat(detailsOf(result, "[5]"))
+                .contains("core com.acme.core.architecture.ArchitectureTest: 0 tests ran")
+                .contains("app com.acme.app.architecture.ArchitectureTest: 0 tests ran")
+                .contains("core: maven-surefire-plugin 3.5.3")
+                .contains("app: maven-surefire-plugin 3.5.3")
+                .contains("upgrade it to 3.5.4 or later");
+    }
+
+    @Test
     void singleModuleRootRepositoryPassesEveryLine() {
         Path repo = FixtureRepo.copy("maven-single");
         FixtureRepo.edit(repo.resolve("pom.xml"), pom -> pom.replace("  </dependencies>", """

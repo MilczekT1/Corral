@@ -329,6 +329,35 @@ class DetectIT {
     }
 
     @Test
+    void surefire353FromTheSpringBootParentStops() {
+        Path repo = FixtureRepo.copy("maven-multi-spring-boot");
+        FixtureRepo.edit(repo.resolve("pom.xml"), pom -> pom.replace("<version>3.5.10</version>", "<version>3.5.0</version>"));
+        assertThat(FixtureRepo.read(repo.resolve("pom.xml"))).contains("<version>3.5.0</version>").doesNotContain("surefire");
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
+        assertThat(result.lines()).filteredOn(line -> line.startsWith("STOP:")).as(result.output())
+                .hasSize(2)
+                .allSatisfy(line -> assertThat(line).contains("maven-surefire-plugin 3.5.3")
+                        .contains("upgrade maven-surefire-plugin to 3.5.4 or later").endsWith("run detect again."))
+                .anySatisfy(line -> assertThat(line).contains("module core "))
+                .anySatisfy(line -> assertThat(line).contains("module app "));
+    }
+
+    @Test
+    void surefire353InASingleModuleStops() {
+        Path repo = FixtureRepo.copy("maven-single");
+        FixtureRepo.edit(repo.resolve("pom.xml"), pom -> pom.replace("<version>3.6.0</version>", "<version>3.5.3</version>"));
+        assertThat(FixtureRepo.read(repo.resolve("pom.xml"))).contains("<version>3.5.3</version>");
+
+        Result result = detect(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
+        assertThat(stopLine(result)).startsWith("STOP: module . ").contains("maven-surefire-plugin 3.5.3");
+    }
+
+    @Test
     void everyFixtureRunsFromAPathWithASpace() {
         for (String fixture : List.of("maven-single", "gradle-kts-multi", "maven-shared")) {
             assertThat(FixtureRepo.copy(fixture).toString()).as(fixture).contains(" ");
