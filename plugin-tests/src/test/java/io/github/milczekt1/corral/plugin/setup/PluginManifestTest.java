@@ -54,14 +54,14 @@ class PluginManifestTest {
     }
 
     @Test
-    void marketplaceEntryPinsAReleaseTagWhenPresent() throws IOException {
+    void marketplaceEntryPinsAPluginTagWhenPresent() throws IOException {
         assumeTrue(Files.exists(MARKETPLACE));
 
         String marketplace = Files.readString(MARKETPLACE);
 
         assertThat(marketplace)
                 .contains("git-subdir", "plugins/corral", "https://github.com/MilczekT1/Corral.git")
-                .containsPattern("\"ref\"\\s*:\\s*\"v\\d+\\.\\d+\\.\\d+")
+                .containsPattern("\"ref\"\\s*:\\s*\"plugin-v\\d+\\.\\d+\\.\\d+\"")
                 .doesNotContain("./plugins/corral");
     }
 

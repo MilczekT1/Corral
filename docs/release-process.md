@@ -45,8 +45,9 @@ step itself then uses `-DskipTests=true` rather than testing twice.
 same flag.
 
 The trigger allowlist is hardcoded in `.github/workflows/release.yml`,
-`.github/workflows/publish-release.yml` and `.github/workflows/publish-java.yml` as
-`RELEASE_ALLOWED_ACTORS` (space-separated GitHub usernames); edit all three via a normal PR.
+`.github/workflows/publish-release.yml`, `.github/workflows/publish-java.yml` and
+`.github/workflows/tag-plugin.yml` as `RELEASE_ALLOWED_ACTORS` (space-separated GitHub usernames);
+edit all four via a normal PR.
 
 ## Release notes
 
@@ -84,8 +85,15 @@ them — no credentials:
 POMs, and both release commits move them together.
 
 The "Prepare next release" commit also writes `.claude-plugin/marketplace.json`, whose single entry
-pins `ref: v<release>`. The tag does not exist until **Publish release** pushes it, so the entry
-resolves only after that.
+pins `ref: plugin-v<release>`. **Tag plugin release** runs on the same push as **Publish release** and
+tags the release commit `plugin-v<release>`, with no Maven step, so the entry resolves even while the
+Central upload is failing or being retried. `v<release>` keeps its meaning: it is pushed only once
+Central has the release. Re-run **Tag plugin release** or dispatch it with the version; it leaves a tag
+already on the release commit alone and refuses one that points anywhere else.
+
+If a version is abandoned after its release PR merged, its `plugin-v` tag stays and no `v` tag
+follows. The next release's notes then start at that abandoned commit, because the notes start at the
+nearest tag of either kind.
 
 Never point the entry at `./plugins/corral`: users would get the unreleased skills on `main` instead of
 the ones that match a published Corral.

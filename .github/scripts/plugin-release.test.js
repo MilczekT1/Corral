@@ -50,7 +50,7 @@ test('setVersion rejects a malformed version', () => {
   assert.throws(() => setVersion(root, 'v0.6.2'), /version/i);
 });
 
-test('marketplace pins the release tag of plugins/corral', () => {
+test('marketplace pins the plugin tag of plugins/corral', () => {
   assert.deepEqual(marketplace('0.6.2'), {
     name: 'corral',
     owner: { name: 'MilczekT1', url: 'https://github.com/MilczekT1' },
@@ -63,7 +63,7 @@ test('marketplace pins the release tag of plugins/corral', () => {
           source: 'git-subdir',
           url: 'https://github.com/MilczekT1/Corral.git',
           path: 'plugins/corral',
-          ref: 'v0.6.2',
+          ref: 'plugin-v0.6.2',
         },
       },
     ],

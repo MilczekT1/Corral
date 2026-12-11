@@ -34,7 +34,7 @@ function marketplace(releaseVersion) {
           source: 'git-subdir',
           url: 'https://github.com/MilczekT1/Corral.git',
           path: 'plugins/corral',
-          ref: `v${releaseVersion}`,
+          ref: `plugin-v${releaseVersion}`,
         },
       },
     ],
