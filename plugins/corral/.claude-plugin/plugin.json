@@ -1,0 +1,10 @@
+{
+  "name": "corral",
+  "version": "0.6.2-SNAPSHOT",
+  "description": "Adopt Corral's ArchUnit rules in a Maven or Gradle repository and prove the setup enforces them.",
+  "author": { "name": "MilczekT1", "url": "https://github.com/MilczekT1" },
+  "homepage": "https://github.com/MilczekT1/Corral",
+  "repository": "https://github.com/MilczekT1/Corral",
+  "license": "MIT",
+  "keywords": ["archunit", "java", "maven", "gradle", "architecture-tests"]
+}

@@ -37,6 +37,7 @@
     <module>corral-sdk</module>
     <module>corral-rules</module>
     <module>corral-example</module>
+    <module>plugin-tests</module>
   </modules>
 
   <properties>

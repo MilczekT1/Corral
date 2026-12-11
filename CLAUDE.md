@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 Corral publishes ArchUnit rules as a versioned Maven dependency instead of a copy-pasted test class.
-Three modules, arrows pointing one way (enforced by the module boundary, not convention):
+Three published modules, arrows pointing one way (enforced by the module boundary, not convention):
 
 - **`corral-sdk`** — the framework for authoring rules: `DocumentedRule`, `RuleDoc`/`RuleRegistry`,
   the failure formatter, exclusions, `TestScope`. Published so consumers can build their own catalog
@@ -16,6 +16,7 @@ Three modules, arrows pointing one way (enforced by the module boundary, not con
   consumer-authored rule (`acme.no-stdout-in-services`) and an exclusion. It is the end-to-end test
   of the wiring; breaking it breaks the build. `sonar.skip=true` and coverage thresholds zeroed,
   because its violations are intentional.
+- **`plugin-tests`** — tests the agent plugin under `plugins/corral/`. Unpublished.
 
 ## Build & test
 

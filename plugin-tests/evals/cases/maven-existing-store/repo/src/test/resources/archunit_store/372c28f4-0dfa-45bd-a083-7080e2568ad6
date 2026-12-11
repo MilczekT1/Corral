@@ -1,0 +1,1 @@
+Method <com.acme.legacy.Billing.describe()> calls method <com.acme.legacy.Legacy.name()> in (Billing.java:6)

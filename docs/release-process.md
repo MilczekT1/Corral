@@ -45,8 +45,9 @@ step itself then uses `-DskipTests=true` rather than testing twice.
 same flag.
 
 The trigger allowlist is hardcoded in `.github/workflows/release.yml`,
-`.github/workflows/publish-release.yml` and `.github/workflows/publish-java.yml` as
-`RELEASE_ALLOWED_ACTORS` (space-separated GitHub usernames); edit all three via a normal PR.
+`.github/workflows/publish-release.yml`, `.github/workflows/publish-java.yml` and
+`.github/workflows/tag-plugin.yml` as `RELEASE_ALLOWED_ACTORS` (space-separated GitHub usernames);
+edit all four via a normal PR.
 
 ## Release notes
 
@@ -77,6 +78,31 @@ them — no credentials:
   <snapshots><enabled>true</enabled></snapshots>
 </repository>
 ```
+
+## The agent plugin
+
+`plugins/corral/.claude-plugin/plugin.json` and `CorralSetup.VERSION` carry the same version as the
+POMs, and both release commits move them together.
+
+The "Prepare next release" commit also writes `.claude-plugin/marketplace.json`, whose single entry
+pins `ref: plugin-v<release>`. **Tag plugin release** runs on the same push as **Publish release** and
+tags the release commit `plugin-v<release>`, with no Maven step, so the entry resolves even while the
+Central upload is failing or being retried. `v<release>` keeps its meaning: it is pushed only once
+Central has the release. Re-run **Tag plugin release** or dispatch it with the version; it leaves a tag
+already on the release commit alone and refuses one that points anywhere else.
+
+If a version is abandoned after its release PR merged, its `plugin-v` tag stays and no `v` tag
+follows. The next release's notes then start at that abandoned commit, because the notes start at the
+nearest tag of either kind.
+
+Never point the entry at `./plugins/corral`: users would get the unreleased skills on `main` instead of
+the ones that match a published Corral.
+
+Updating the plugin is the user's action: `/plugin marketplace update corral`.
+
+Before a release that changes `plugins/`, run `plugin-tests/evals/run.sh`. It sets up six sample
+repositories with `claude -p` and judges each by `CorralSetup.java check --strict`, not by what the agent
+says. It uses the runner's Claude account and costs model usage, so it is not part of CI.
 
 ## Signing and credentials
 

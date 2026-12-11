@@ -142,6 +142,12 @@ sequences and cross-references them for *this* catalog, it does not restate them
    build if you skip it: it checks the id set against the published groups *and* the group named in
    column 2. Only those two columns — a dangling rule id in the prose column passes.
 
+9. **Give a new group or standalone rule a catalog line and a canary** in
+   `plugins/corral/skills/setup/scripts/CorralSetup.java`: a `CatalogEntry` in `Catalog.build()`, in
+   `EveryPublishedGroup` or `EveryStandaloneRule` order, and its case in `Canaries.of`. The canary is
+   the smallest violation of one of the entry's rules, written from that rule's `MUST FLAG` fixture.
+   `SetupCatalogTest` and `SetupCanariesTest` fail until it has both.
+
 ## Keep the frozen line stable
 
 Each violation line is a key in a consumer's committed store. Edit the violating file without

@@ -1,0 +1,106 @@
+# Tags the "Release Corral <version>" commit plugin-v<version> as soon as the release PR lands on
+# main, so the marketplace entry the "Prepare next release" commit wrote resolves without waiting for
+# Maven Central. Re-run it, or dispatch it from main with the version; it is a no-op when the tag is
+# already on the release commit.
+name: Tag plugin release
+
+on:
+  push:
+    branches: [main]
+    # A release merge always changes the POM versions; other pushes would only produce skipped runs.
+    paths: ['**/pom.xml']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version whose plugin to tag, e.g. 0.6.2 — its "Release Corral <version>" commit must be on main'
+        required: true
+
+jobs:
+  tag:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.event.head_commit.message, 'Prepare next release Corral ')
+    runs-on: ubuntu-latest
+    concurrency:
+      group: tag-plugin
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - name: Authorize triggerer
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          # Space-separated GitHub usernames allowed to tag by hand. Keep in sync with release.yml, publish-release.yml and publish-java.yml.
+          RELEASE_ALLOWED_ACTORS: "MilczekT1"
+          TRIGGER_ACTOR: ${{ github.actor }}
+        run: |
+          for allowed in $RELEASE_ALLOWED_ACTORS; do
+            if [[ "$allowed" == "$TRIGGER_ACTOR" ]]; then
+              echo "$TRIGGER_ACTOR is authorized to tag."
+              exit 0
+            fi
+          done
+          echo "::error::$TRIGGER_ACTOR is not authorized to tag a plugin release. Allowed: $RELEASE_ALLOWED_ACTORS" >&2
+          exit 1
+
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+
+      # On push, the release commit is the parent of the pushed snapshot bump.
+      - name: Resolve version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -n "$INPUT_VERSION" ]]; then
+            version=$INPUT_VERSION
+          else
+            subject=$(git log -1 --format=%s "$GITHUB_SHA^")
+            version=${subject#Release Corral }
+            if [[ "$version" == "$subject" ]]; then
+              echo "::error::The parent of $GITHUB_SHA is '$subject', not a 'Release Corral <version>' commit. Merge release PRs with rebase." >&2
+              exit 1
+            fi
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release version: '$version'" >&2
+            exit 1
+          fi
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Locate release commit on main
+        run: |
+          subject_regex="^Release Corral ${RELEASE_VERSION//./\\.}\$"
+          mapfile -t shas < <(git log --format=%H --grep="$subject_regex" HEAD)
+          if [[ ${#shas[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one 'Release Corral $RELEASE_VERSION' commit on main, found ${#shas[@]}. A squash merge folds it into one commit with the snapshot bump; merge release PRs with rebase." >&2
+            exit 1
+          fi
+          echo "RELEASE_SHA=${shas[0]}" >> "$GITHUB_ENV"
+          echo "Release commit: ${shas[0]}"
+
+      - name: Tag release commit for the plugin
+        run: |
+          tag="plugin-v$RELEASE_VERSION"
+          if tagged_sha=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}"); then
+            if [[ "$tagged_sha" != "$RELEASE_SHA" ]]; then
+              echo "::error::Tag $tag already points at $tagged_sha, not the release commit $RELEASE_SHA." >&2
+              exit 1
+            fi
+            echo "Tag $tag already points at the release commit."
+            exit 0
+          fi
+          if ! manifest=$(git show "$RELEASE_SHA:plugins/corral/.claude-plugin/plugin.json" 2>/dev/null); then
+            echo "::error::The release commit $RELEASE_SHA has no plugins/corral/.claude-plugin/plugin.json." >&2
+            exit 1
+          fi
+          plugin_version=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<< "$manifest")
+          if [[ "$plugin_version" != "$RELEASE_VERSION" ]]; then
+            echo "::error::plugin.json at the release commit has version '$plugin_version', expected '$RELEASE_VERSION'." >&2
+            exit 1
+          fi
+          git tag "$tag" "$RELEASE_SHA"
+          git push origin "refs/tags/$tag"

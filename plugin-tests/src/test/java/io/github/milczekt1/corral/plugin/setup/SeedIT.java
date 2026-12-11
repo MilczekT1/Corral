@@ -1,0 +1,142 @@
+package io.github.milczekt1.corral.plugin.setup;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+class SeedIT {
+
+    private static final String STORE_DIR = "src/test/resources/archunit/frozen";
+    private static final String STORE = STORE_DIR + "/stored.rules";
+
+    @BeforeAll
+    static void corralIsFreshlyInstalled() {
+        FixtureRepo.assertFreshCorralInstalled();
+    }
+
+    private static Result seed(Path repo) {
+        return SetupProgram.runProcess(repo, Map.of(), "seed", repo.toString());
+    }
+
+    @Test
+    void seedsEveryModuleOnMaven() {
+        Path repo = FixtureRepo.copy("maven-shared");
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(repo.resolve("core").resolve(STORE)).isRegularFile();
+        assertThat(repo.resolve("app").resolve(STORE)).isRegularFile();
+        assertThat(result.lines()).contains(
+                "frozen: core corral.logging.no-system-out=1",
+                "frozen: core corral.java.no-bigdecimal-double-constructor=1",
+                "frozen: app corral.test.no-thread-sleep=1");
+        assertThat(result.lines()).anyMatch(line -> line.matches("store: core core/" + STORE_DIR + " \\(\\d+ rules\\)"));
+        assertThat(result.lines()).anyMatch(line -> line.matches("store: app app/" + STORE_DIR + " \\(\\d+ rules\\)"));
+        assertThat(result.lines().get(result.lines().size() - 1)).startsWith("log: ");
+        assertThat(FixtureRepo.gitStatus(repo)).doesNotContain("archunit.properties");
+    }
+
+    @Test
+    void seedsEveryModuleOnGradle() {
+        Path repo = FixtureRepo.copy("gradle-kts-per-module");
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(repo.resolve("core").resolve(STORE)).isRegularFile();
+        assertThat(repo.resolve("app").resolve(STORE)).isRegularFile();
+        assertThat(result.lines()).contains(
+                "frozen: :core corral.logging.no-system-out=1",
+                "frozen: :app corral.test.no-thread-sleep=1");
+    }
+
+    @Test
+    void seedReportsARuleThatCannotRun() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Path rules = repo.resolve("architecture-rules/src/main/java/com/acme/architecture/ArchitectureRules.java");
+        FixtureRepo.edit(rules, source -> source
+                .replace("import com.tngtech.archunit.junit.ArchTests;\n", "import com.tngtech.archunit.junit.ArchTests;\n"
+                        + "import io.github.milczekt1.corral.rules.spring.configurationpropertiesmustuseprojectprefix.ConfigurationPropertiesMustUseProjectPrefixRule;\n")
+                .replace("    private ArchitectureRules() {", "    @ArchTest\n    public static final ArchTests prefix ="
+                        + " ArchTests.in(ConfigurationPropertiesMustUseProjectPrefixRule.class);\n\n"
+                        + "    private ArchitectureRules() {"));
+        FixtureRepo.commit(repo);
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.output()).contains("corral.property-prefix");
+    }
+
+    @Test
+    void seedFailsWhenAWiredRuleHasNoStoreEntry() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Path store = repo.resolve("core").resolve(STORE).getParent();
+        FixtureRepo.write(store.resolve("stored.rules"), "corral.logging.no-system-out=0.txt\n");
+        FixtureRepo.write(store.resolve("0.txt"), "");
+        FixtureRepo.edit(repo.resolve("core/src/test/resources/archunit.properties"),
+                properties -> properties + "freeze.store.default.allowStoreUpdate=false\n");
+        FixtureRepo.commit(repo);
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("missing: core corral.java."));
+    }
+
+    @Test
+    void seedFailsWhenAModuleTestDidNotRun() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("</project>", """
+                  <build>
+                    <plugins>
+                      <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                          <skipTests>true</skipTests>
+                        </configuration>
+                      </plugin>
+                    </plugins>
+                  </build>
+                </project>"""));
+        FixtureRepo.commit(repo);
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("not-run: core com.acme.core.architecture.ArchitectureTest ("));
+    }
+
+    @Test
+    void seedRefusesToRunBesideALeftoverDryRunTest() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.leftoverDryRunTest(repo, "core");
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("core/src/test/java/corralsetup/dryrun/CorralSetupDryRunTest.java")
+                .contains("run clean");
+        assertThat(repo.resolve("core").resolve(STORE)).doesNotExist();
+    }
+
+    @Test
+    void seedFailsForAModuleWithoutAnArchitectureTest() throws IOException {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Files.delete(repo.resolve("app/src/test/java/com/acme/app/architecture/ArchitectureTest.java"));
+        FixtureRepo.commit(repo);
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).contains("no-test: app");
+    }
+}
