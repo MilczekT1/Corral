@@ -107,8 +107,8 @@ that go with a twelve-run sample are in **[docs/evidence.md](docs/evidence.md)**
 ## Quick start
 
 **Prerequisites:** Java 17+ and JUnit 5. ArchUnit comes in transitively; if your build already pins
-it, use 1.5 or later. On Maven, maven-surefire-plugin 3.5.3 reports none of Corral's tests; upgrade it
-to 3.5.4 or later.
+it, use 1.5 or later. On Maven, maven-surefire-plugin 3.5.3 drops Corral's test results, so violations
+pass the build; upgrade it to 3.5.4 or later.
 
 **1. Depend on it.** `corral-rules` brings `corral-sdk` with it.
 

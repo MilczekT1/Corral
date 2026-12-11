@@ -105,8 +105,8 @@ throwaway store, removes the wiring, and prints one line per catalog entry:
 - `violations=unknown (no store: <modules>)`: those modules produced no store. A
   `no-store: <module> (<reason>)` line says why, including a dry-run build that failed, and the command
   exits 1. Fix the reason and run `dry-run` again.
-- `failed: <reason>` instead of the entry lines: compiling or resolving the classpaths failed before
-  the dry run started. Run `detect` for the errors.
+- `failed: <reason>` instead of the entry lines: the build up to test-compile failed before the dry
+  run started. Run `detect` for the errors.
 
 ## 6. Ask the person
 

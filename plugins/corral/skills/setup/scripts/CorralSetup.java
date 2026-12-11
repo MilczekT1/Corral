@@ -2967,6 +2967,7 @@ final class Detect {
         if (!built) {
             lines.addAll(buildFailure(query.result()));
         }
+        List<String> droppingFieldTests = new ArrayList<>();
         for (ModuleFacts fact : facts) {
             String module = fact.module().name();
             if (fact.module().hasMainCode() && fact.java() != null && fact.java() < MIN_JAVA) {
@@ -2981,12 +2982,15 @@ final class Detect {
                 lines.add(offThePlatform(repo.tool(), module));
             }
             if (fact.module().hasMainCode() && !fact.module().rulesModule() && query.dropsArchTestFields(fact.module())) {
-                lines.add("STOP: module " + module + " runs its tests with maven-surefire-plugin "
-                        + ClasspathQuery.SUREFIRE_DROPPING_FIELD_TESTS + ", which runs ArchUnit's @ArchTest fields but"
-                        + " drops their results: Corral's tests would report 0 tests run, and a violation would pass"
-                        + " the build. To continue: upgrade maven-surefire-plugin to 3.5.4 or later, then run detect"
-                        + " again.");
+                droppingFieldTests.add(module);
             }
+        }
+        if (!droppingFieldTests.isEmpty()) {
+            lines.add("STOP: maven-surefire-plugin " + ClasspathQuery.SUREFIRE_DROPPING_FIELD_TESTS + " runs the tests of "
+                    + (droppingFieldTests.size() == 1 ? "module " : "modules ") + String.join(", ", droppingFieldTests)
+                    + ". It runs ArchUnit's @ArchTest fields but drops their results: Corral's tests would report 0"
+                    + " tests run, and a violation would pass the build. To continue: upgrade maven-surefire-plugin to"
+                    + " 3.5.4 or later, then run detect again.");
         }
         if (built && facts.stream().noneMatch(fact -> fact.junitPlatform() || fact.module().hasTestCode())) {
             lines.add("STOP: no module runs on the JUnit Platform. To continue: move the tests to JUnit Jupiter"
@@ -3028,7 +3032,7 @@ final class Detect {
                     + " stopped. To continue: raise or drop --timeout, or make the project build faster, then run"
                     + " detect again.");
         } else {
-            lines.add("STOP: the test sources do not compile (the build exited " + result.exitCode()
+            lines.add("STOP: the project does not build up to test-compile (the build exited " + result.exitCode()
                     + "). To continue: make the project build, then run detect again.");
         }
         try (Stream<String> log = Files.lines(result.log(), StandardCharsets.UTF_8)) {

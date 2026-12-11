@@ -251,7 +251,7 @@ class DetectIT {
         Result result = detect(repo);
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
-        assertThat(stopLine(result)).contains("do not compile");
+        assertThat(stopLine(result)).contains("the project does not build up to test-compile (the build exited 1)");
         assertThat(result.lines()).anyMatch(line -> line.contains("Broken.java"));
     }
 
@@ -338,11 +338,9 @@ class DetectIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
         assertThat(result.lines()).filteredOn(line -> line.startsWith("STOP:")).as(result.output())
-                .hasSize(2)
-                .allSatisfy(line -> assertThat(line).contains("maven-surefire-plugin 3.5.3")
-                        .contains("upgrade maven-surefire-plugin to 3.5.4 or later").endsWith("run detect again."))
-                .anySatisfy(line -> assertThat(line).contains("module core "))
-                .anySatisfy(line -> assertThat(line).contains("module app "));
+                .singleElement().asString().contains("maven-surefire-plugin 3.5.3")
+                .contains("the tests of modules core, app.").contains("a violation would pass the build")
+                .contains("upgrade maven-surefire-plugin to 3.5.4 or later").endsWith("run detect again.");
     }
 
     @Test
@@ -354,7 +352,7 @@ class DetectIT {
         Result result = detect(repo);
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(3);
-        assertThat(stopLine(result)).startsWith("STOP: module . ").contains("maven-surefire-plugin 3.5.3");
+        assertThat(stopLine(result)).contains("maven-surefire-plugin 3.5.3").contains("the tests of module .");
     }
 
     @Test
