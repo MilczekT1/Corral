@@ -3857,30 +3857,45 @@ final class Reports {
     }
 
     static void delete(Repo repo, Module module, String testClass) {
-        try {
-            Files.deleteIfExists(directory(repo, module).resolve("TEST-" + testClass + ".xml"));
-        } catch (IOException e) {
-            throw new SetupException("cannot delete the report of " + testClass + " in " + module.name() + ": "
-                    + e.getMessage());
+        for (Path report : reports(repo, module, testClass)) {
+            try {
+                Files.deleteIfExists(report);
+            } catch (IOException e) {
+                throw new SetupException("cannot delete " + repo.relative(report) + ": " + e.getMessage());
+            }
         }
     }
 
-    private static Path directory(Repo repo, Module module) {
-        return module.dir().resolve(repo.tool() == BuildTool.MAVEN ? "target/surefire-reports" : "build/test-results/test");
+    /**
+     * Surefire's {@code reportsDirectory} and Gradle's {@code reports.junitXml.outputLocation} move the report out of
+     * its default folder. Search only the build directory: across the whole module, {@link #delete} would remove
+     * committed files.
+     */
+    private static List<Path> reports(Repo repo, Module module, String testClass) {
+        Path buildDirectory = module.dir().resolve(repo.tool() == BuildTool.MAVEN ? "target" : "build");
+        if (!Files.isDirectory(buildDirectory)) {
+            return List.of();
+        }
+        String name = "TEST-" + testClass + ".xml";
+        try (Stream<Path> files = Files.walk(buildDirectory)) {
+            return files.filter(file -> file.getFileName().toString().equals(name) && Files.isRegularFile(file))
+                    .sorted().toList();
+        } catch (IOException | UncheckedIOException e) {
+            throw new SetupException("cannot search " + repo.relative(buildDirectory) + " for the report of "
+                    + testClass + ": " + e.getMessage());
+        }
     }
 
     /** Surefire and Gradle both write a class's results to {@code TEST-<fully qualified name>.xml}. */
     private static List<TestCase> cases(Repo repo, Module module, String testClass) {
-        Path report = directory(repo, module).resolve("TEST-" + testClass + ".xml");
-        if (!Files.isRegularFile(report)) {
-            return List.of();
-        }
         List<TestCase> cases = new ArrayList<>();
-        NodeList testcases = Xml.parse(report).getElementsByTagName("testcase");
-        for (int i = 0; i < testcases.getLength(); i++) {
-            Element testcase = (Element) testcases.item(i);
-            if (belongs(testcase, testClass)) {
-                cases.add(testCase(testcase));
+        for (Path report : reports(repo, module, testClass)) {
+            NodeList testcases = Xml.parse(report).getElementsByTagName("testcase");
+            for (int i = 0; i < testcases.getLength(); i++) {
+                Element testcase = (Element) testcases.item(i);
+                if (belongs(testcase, testClass)) {
+                    cases.add(testCase(testcase));
+                }
             }
         }
         return cases;
