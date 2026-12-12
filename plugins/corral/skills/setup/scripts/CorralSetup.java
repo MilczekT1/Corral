@@ -1205,19 +1205,12 @@ final class ModuleScan {
         boolean hasTest = !sources(dir, "src/test/java", ".java").isEmpty()
                 || !sources(dir, "src/test/kotlin", ".kt").isEmpty()
                 || !sources(dir, "src/test/java", ".kt").isEmpty();
-        boolean rules = hasMain && mainKotlin.isEmpty()
-                && mainJava.stream().anyMatch(file -> read(file).contains("@ArchTest"))
-                && mainJava.stream().filter(ModuleScan::isNotDescriptor).allMatch(ModuleScan::usesArchUnitOrCorral);
+        boolean rules = hasMain && mainKotlin.isEmpty() && mainJava.stream().anyMatch(ModuleScan::usesArchUnitOrCorral);
         return new Module(name, dir, hasMain, hasTest, rules);
     }
 
-    private static boolean isNotDescriptor(Path file) {
-        String name = file.getFileName().toString();
-        return !name.equals("package-info.java") && !name.equals("module-info.java");
-    }
-
     private static boolean usesArchUnitOrCorral(Path file) {
-        String text = read(file);
+        String text = Wiring.withoutComments(read(file));
         return text.contains("com.tngtech.archunit.") || text.contains("io.github.milczekt1.corral.");
     }
 
@@ -1922,7 +1915,7 @@ final class Wiring {
         }
     }
 
-    private static String withoutComments(String text) {
+    static String withoutComments(String text) {
         StringBuilder out = new StringBuilder(text.length());
         int i = 0;
         while (i < text.length()) {

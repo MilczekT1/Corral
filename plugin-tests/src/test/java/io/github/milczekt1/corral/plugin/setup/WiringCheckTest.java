@@ -106,40 +106,55 @@ class WiringCheckTest {
     }
 
     @Test
-    void aRulesModuleWithAHelperClassStaysARulesModule() {
+    void aRulesModuleWithSupportClassesThatDoNotUseArchUnitStaysARulesModule() {
         Path repo = FixtureRepo.copy("maven-shared");
-        FixtureRepo.write(repo.resolve("architecture-rules/src/main/java/com/acme/architecture/Predicates.java"), """
+        FixtureRepo.write(repo.resolve("architecture-rules/src/main/java/com/acme/architecture/Internal.java"), """
                 package com.acme.architecture;
 
-                import com.tngtech.archunit.base.DescribedPredicate;
-                import com.tngtech.archunit.core.domain.JavaClass;
+                import java.lang.annotation.Retention;
+                import java.lang.annotation.RetentionPolicy;
 
-                public final class Predicates {
-                    public static final DescribedPredicate<JavaClass> SERVICES =
-                            DescribedPredicate.describe("services", type -> type.getSimpleName().endsWith("Service"));
+                @Retention(RetentionPolicy.CLASS)
+                public @interface Internal {
+                }
+                """);
+        FixtureRepo.write(repo.resolve("architecture-rules/src/main/java/com/acme/architecture/Names.java"), """
+                package com.acme.architecture;
 
-                    private Predicates() {
+                public final class Names {
+                    public static boolean isService(String simpleName) {
+                        return simpleName.endsWith("Service");
+                    }
+
+                    private Names() {
                     }
                 }
                 """);
-        FixtureRepo.write(repo.resolve("architecture-rules/src/main/java/com/acme/architecture/package-info.java"),
-                "package com.acme.architecture;\n");
 
         Result result = check(repo);
 
+        assertThat(result.output()).contains("[1] PASS");
         assertThat(detailsOf(result, "[1]")).doesNotContain("architecture-rules");
     }
 
     @Test
-    void aModuleWithPlainCodeBesideAnArchTestIsNotARulesModule() {
+    void aModuleThatNamesCorralOnlyInACommentIsAModuleWithCode() throws IOException {
         Path repo = FixtureRepo.copy("maven-shared");
-        FixtureRepo.write(repo.resolve("architecture-rules/src/main/java/com/acme/architecture/Clock.java"),
-                "package com.acme.architecture;\n\npublic final class Clock {\n    public long now() {\n"
-                        + "        return System.currentTimeMillis();\n    }\n}\n");
+        Files.delete(repo.resolve("core").resolve(ARCHITECTURE_TEST.formatted("core")));
+        FixtureRepo.write(repo.resolve("core/src/main/java/com/acme/core/Discounts.java"), """
+                package com.acme.core;
+
+                /** Checked by io.github.milczekt1.corral.groups.TestingRulesGroup. */
+                public final class Discounts {
+                    // see com.tngtech.archunit.junit.ArchTest
+                    private Discounts() {
+                    }
+                }
+                """);
 
         Result result = check(repo);
 
-        assertThat(detailsOf(result, "[1]")).contains("architecture-rules: no architecture test wires Corral");
+        assertThat(detailsOf(result, "[1]")).contains("core: no architecture test wires Corral");
     }
 
     @Test
