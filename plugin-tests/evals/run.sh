@@ -26,20 +26,24 @@ cd "$root"
 ./mvnw -q -B install -DskipTests -pl corral-sdk,corral-rules -am
 corral_version="$(java "$program" version | sed -n 's/^version: //p')"
 
+commit() { # dir message
+  git -C "$1" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m "$2"
+}
+
 prepare() { # case -> prints the working directory
   local name="$1" dir
   dir="$(mktemp -d)/corral eval $name"
-  mkdir -p "$dir"
-  cp -R "$here/cases/$name/repo/." "$dir/"
+  mkdir -p "$dir" || return 1
+  cp -R "$here/cases/$name/repo/." "$dir/" || return 1
   if [ -f "$dir/pom.xml" ]; then
-    cp "$root/mvnw" "$root/mvnw.cmd" "$dir/"
-    chmod +x "$dir/mvnw"
-    mkdir -p "$dir/.mvn"
-    cp -R "$root/.mvn/wrapper" "$dir/.mvn/wrapper"
+    cp "$root/mvnw" "$root/mvnw.cmd" "$dir/" || return 1
+    chmod +x "$dir/mvnw" || return 1
+    mkdir -p "$dir/.mvn" || return 1
+    cp -R "$root/.mvn/wrapper" "$dir/.mvn/wrapper" || return 1
   fi
   if [ -f "$dir/settings.gradle" ] || [ -f "$dir/settings.gradle.kts" ]; then
-    cp -R "$root/plugin-tests/src/test/resources/gradle-wrapper/." "$dir/"
-    chmod +x "$dir/gradlew"
+    cp -R "$root/plugin-tests/src/test/resources/gradle-wrapper/." "$dir/" || return 1
+    chmod +x "$dir/gradlew" || return 1
   fi
   find "$dir" \( -name pom.xml -o -name '*.gradle' -o -name '*.gradle.kts' -o -name gradle.properties \) \
     -type f -not -path '*/.git/*' -print0 |
@@ -47,10 +51,15 @@ prepare() { # case -> prints the working directory
       if grep -q '@CORRAL_VERSION@' "$file"; then
         sed "s/@CORRAL_VERSION@/$corral_version/g" "$file" > "$file.tmp" && mv "$file.tmp" "$file"
       fi
-    done
-  git -C "$dir" init -q
-  git -C "$dir" add -A
-  git -C "$dir" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m fixture
+    done || return 1
+  git -C "$dir" init -q || return 1
+  git -C "$dir" add -A || return 1
+  commit "$dir" fixture || return 1
+  if [ "$(prop "$here/cases/$name/expect.properties" prepare)" = seed ]; then
+    java "$program" seed "$dir" >&2 || return 1
+    git -C "$dir" add -A || return 1
+    commit "$dir" stores || return 1
+  fi
   printf '%s' "$dir"
 }
 
@@ -63,28 +72,31 @@ for name in "${cases[@]}"; do
     continue
   fi
   base="$(git -C "$dir" rev-parse HEAD)"
+  prompt="$here/prompt.md"
+  [ ! -f "$here/cases/$name/prompt.md" ] || prompt="$here/cases/$name/prompt.md"
   transcript="$(dirname "$dir")/transcript.txt"
   if ! (cd "$dir" && claude -p --plugin-dir "$root/plugins/corral" \
-    --allowedTools "Bash Read Edit Write Glob Grep Skill" ${model[@]+"${model[@]}"} "$(cat "$here/prompt.md")" \
+    --allowedTools "Bash Read Edit Write Glob Grep Skill" ${model[@]+"${model[@]}"} "$(cat "$prompt")" \
     > "$transcript"); then
     echo "note: claude exited non-zero for $name; a harness failure, not necessarily a skill failure"
   fi
 
   pass=1
+  [ "$(git -C "$dir" rev-parse HEAD)" = "$base" ] || { echo "the agent committed"; pass=0; }
+  unchanged="$(prop "$expect" unchanged)"
+  if [ -n "$unchanged" ]; then
+    IFS=, read -r -a paths <<< "$unchanged"
+    for path in "${paths[@]}"; do
+      if ! git -C "$dir" diff --quiet "$base" -- "$path" \
+        || [ -n "$(git -C "$dir" ls-files --others --exclude-standard -- "$path")" ]; then
+        echo "changed: $path"
+        pass=0
+      fi
+    done
+  fi
   case "$(prop "$expect" outcome)" in
     setup)
       java "$program" check "$dir" --strict || pass=0
-      unchanged="$(prop "$expect" unchanged)"
-      if [ -n "$unchanged" ]; then
-        IFS=, read -r -a paths <<< "$unchanged"
-        for path in "${paths[@]}"; do
-          if ! git -C "$dir" diff --quiet "$base" -- "$path" \
-            || [ -n "$(git -C "$dir" ls-files --others --exclude-standard -- "$path")" ]; then
-            echo "changed: $path"
-            pass=0
-          fi
-        done
-      fi
       keeps="$(prop "$expect" keeps-line)"
       if [ -n "$keeps" ]; then
         file="${keeps%%|*}"
@@ -104,7 +116,50 @@ for name in "${cases[@]}"; do
       fi
       mention="$(prop "$expect" must-mention)"
       [ -n "$mention" ] || { echo "expect.properties has no must-mention"; pass=0; }
-      grep -qF -- "$mention" "$transcript" || { echo "transcript lacks: $mention"; pass=0; }
+      grep -qiF -- "$mention" "$transcript" || { echo "transcript lacks: $mention"; pass=0; }
+      ;;
+    enforce)
+      id="$(prop "$expect" rule-id)"
+      wired="$(prop "$expect" wired-in)"
+      java "$program" check "$dir" --strict || pass=0
+      while IFS= read -r -d '' store; do
+        module="${store#"$dir"/}"
+        module="${module%src/test/resources/*}"
+        module="${module%/}"
+        : "${module:=.}"
+        holds=0
+        cut -d= -f1 "$store" | grep -qxF -- "$id" && holds=1
+        wanted=0
+        case ",$wired," in *",$module,"*) wanted=1 ;; esac
+        if [ $holds -ne $wanted ]; then
+          echo "store of $module: holds $id = $holds, expected $wanted"
+          pass=0
+        fi
+      done < <(find "$dir" -path '*/src/test/resources/*' -name stored.rules \
+        -not -path '*/target/*' -not -path '*/build/*' -print0)
+      extra="$(prop "$expect" extra-check)"
+      if [ -n "$extra" ] && ! (cd "$dir" && bash -c "$extra"); then
+        echo "extra-check failed: $extra"
+        pass=0
+      fi
+      git -C "$dir" add -A
+      commit "$dir" agent || true
+      cp -R "$here/cases/$name/grader/flag/." "$dir/"
+      if output="$(java "$program" check "$dir" --only 4 2>&1)"; then
+        echo "the rule did not flag the grader's violation"
+        pass=0
+      elif ! grep -qF -- "$id" <<< "$output"; then
+        echo "the failure does not name $id"
+        pass=0
+      fi
+      git -C "$dir" clean -fdxq
+      cp -R "$here/cases/$name/grader/ignore/." "$dir/"
+      if ! output="$(java "$program" check "$dir" --only 4 2>&1)"; then
+        echo "the rule flagged code it must ignore:"
+        echo "$output"
+        pass=0
+      fi
+      git -C "$dir" clean -fdxq
       ;;
     *)
       echo "unknown outcome in $expect"

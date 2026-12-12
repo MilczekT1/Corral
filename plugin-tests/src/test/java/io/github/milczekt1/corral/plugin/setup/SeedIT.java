@@ -139,4 +139,53 @@ class SeedIT {
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.lines()).contains("no-test: app");
     }
+
+    private static final String TEAM_RULE_ID = "acme.no-calculator-suffix";
+
+    private static Path repoWithTeamRule(boolean wired) {
+        Path repo = FixtureRepo.copy("maven-shared");
+        Path directory = repo.resolve("architecture-rules/src/main/java/com/acme/architecture");
+        FixtureRepo.write(directory.resolve("NoCalculatorSuffixRule.java"),
+                TeamRule.source("com.acme.architecture", "NoCalculatorSuffixRule", TEAM_RULE_ID,
+                        "noClasses().should().haveSimpleNameEndingWith(\"Calculator\")"));
+        if (wired) {
+            FixtureRepo.edit(directory.resolve("ArchitectureRules.java"), source -> source.replace(
+                    "    private ArchitectureRules() {", "    @ArchTest\n    public static final ArchTests calculators ="
+                            + " ArchTests.in(NoCalculatorSuffixRule.class);\n\n    private ArchitectureRules() {"));
+        }
+        FixtureRepo.commit(repo);
+        return repo;
+    }
+
+    @Test
+    void seedConfirmsATeamRuleInEveryWiringModule() {
+        Path repo = repoWithTeamRule(true);
+
+        Result result = SetupProgram.runProcess(repo, Map.of(), "seed", repo.toString(), "--rule-id", TEAM_RULE_ID);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("rule: core " + TEAM_RULE_ID + "=1", "rule: app " + TEAM_RULE_ID + "=0");
+    }
+
+    @Test
+    void seedReportsATeamRuleInAModuleThatShouldNotWireIt() {
+        Path repo = repoWithTeamRule(true);
+
+        Result result = SetupProgram.runProcess(repo, Map.of(), "seed", repo.toString(), "--rule-id", TEAM_RULE_ID,
+                "--modules", "core");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).contains("unexpected: app " + TEAM_RULE_ID);
+    }
+
+    @Test
+    void seedReportsATeamRuleThatNoModuleRecorded() {
+        Path repo = repoWithTeamRule(false);
+
+        Result result = SetupProgram.runProcess(repo, Map.of(), "seed", repo.toString(), "--rule-id", TEAM_RULE_ID,
+                "--modules", "core");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).contains("missing: core " + TEAM_RULE_ID);
+    }
 }

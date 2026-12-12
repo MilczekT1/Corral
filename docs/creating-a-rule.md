@@ -7,7 +7,7 @@ of them.
 This guide is the contract. Corral's catalog is just one instance of it; the extra steps that apply
 only there are at the bottom.
 
-> Working in Claude Code? The `adding-a-rule` skill walks these steps interactively.
+> Working with a coding agent? The Corral plugin's `enforce` skill walks these steps for a team's rule: see [Using Corral with a coding agent](../README.md#using-corral-with-a-coding-agent).
 
 ## 1. Choose an id
 
@@ -246,6 +246,51 @@ covering both is harder to pin clause by clause than two predicates covering one
 | Consumers setting `ImportOption.DoNotIncludeTests` | Every test-scope rule passes vacuously |
 
 Each gives you a green build and zero enforcement.
+
+## Where a team's rules live
+
+A team's rule goes in one of two places. Steps 1 to 3 and 5 apply to both, and step 4's committed example store is optional. Unlike step 3, a team rule keeps its must-flag and must-ignore code in separate files, one example per file: the test below and the plugin's `prove` command both judge an example by its file name. For a module rule, the examples are throwaway code: plant them once to prove the rule flags what it should and ignores the near misses, then remove them. Nothing is committed.
+
+**A module rule** governs one module. Its class lives in that module's test sources, and only that module's architecture test wires it. `CurrentModuleLocations` scans that module's own output, so nothing else is checked. It has no committed examples. The class is scanned with the module's tests, so a predicate that matches the rule class itself records the rule as its own debt. A class literal of a forbidden type is the usual cause: name the types as strings.
+
+**A shared rule** lives in the main sources of the rules module, the shared module `setup` creates (`architecture-rules` by default). Every module that wires it gets a store entry, like any new rule. Its examples are test classes in a `fixtures` package beside its test, checked by a plain JUnit test against `DEFINITION`. Nothing scans the rules module, so the examples are never flagged.
+
+```java
+@Test
+void flagsTheViolationAndIgnoresTheCleanClass() {
+    JavaClasses classes = new ClassFileImporter()
+            .importClasses(MustFlagExample.class, MustIgnoreExample.class);
+
+    EvaluationResult result = NoStdoutInServicesRule.DEFINITION.evaluate(classes);
+
+    List<String> details = result.getFailureReport().getDetails();
+    assertTrue(details.stream().anyMatch(line -> line.contains("(MustFlagExample.java:")));
+    assertTrue(details.stream().noneMatch(line -> line.contains("(MustIgnoreExample.java:")));
+}
+```
+
+**Never put examples in an application module's test sources.** Its architecture test scans its own test output, so the deliberate violations fail it or freeze as debt.
+
+**A shared rule that selects production classes through `TestScope` cannot have committed examples.** Every fixture compiles into test output. Prove it in a wiring module with planted code.
+
+**Keep the fixtures out of the test run**, in the rules module's own build file and never a parent POM. In Maven, set this on both `maven-surefire-plugin` and `maven-failsafe-plugin`:
+
+```xml
+<configuration>
+  <excludes>
+    <exclude>**/fixtures/**</exclude>
+    <exclude>**/*$*</exclude>
+  </excludes>
+</configuration>
+```
+
+Setting `<excludes>` replaces the plugins' default, `**/*$*`, hence the second line. In Gradle:
+
+```kotlin
+tasks.test {
+    exclude("**/fixtures/**")
+}
+```
 
 ## In Corral's own catalog
 

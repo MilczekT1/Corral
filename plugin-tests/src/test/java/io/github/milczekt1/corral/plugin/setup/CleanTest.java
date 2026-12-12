@@ -57,6 +57,39 @@ class CleanTest {
         assertThat(line11.output()).contains("[11] PASS");
     }
 
+    @Test
+    void cleanDeletesAPlantedExampleInATeamPackage() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        String example = "core/src/main/java/com/acme/core/api/TaxCalculator.java";
+        FixtureRepo.write(repo.resolve(example),
+                markerLine() + "\npackage com.acme.core.api;\n\nclass TaxCalculator {\n}\n");
+        FixtureRepo.write(repo.resolve("core/target/classes/com/acme/core/api/TaxCalculator.class"), "stale");
+
+        Result result = SetupProgram.run("clean", repo.toString());
+
+        assertThat(result.lines()).containsExactly("deleted: " + example);
+        assertThat(repo.resolve("core/src/main/java/com/acme/core/api")).doesNotExist();
+        assertThat(repo.resolve("core/src/main/java/com/acme/core/PriceCalculator.java")).exists();
+        assertThat(repo.resolve("core/target/classes/com/acme/core/api")).doesNotExist();
+    }
+
+    @Test
+    void cleanDeletesTheThrowawayStoresOfAnInterruptedRun() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.write(repo.resolve("core/target/corral-setup-trial/stored.rules"), "");
+        FixtureRepo.write(repo.resolve("app/build/corral-setup-dry-run/stored.rules"), "");
+        FixtureRepo.write(repo.resolve("core/target/archunit/stored.rules"), "");
+
+        Result result = SetupProgram.run("clean", repo.toString());
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).containsExactly("deleted: app/build/corral-setup-dry-run",
+                "deleted: core/target/corral-setup-trial");
+        assertThat(repo.resolve("core/target/corral-setup-trial")).doesNotExist();
+        assertThat(repo.resolve("app/build/corral-setup-dry-run")).doesNotExist();
+        assertThat(repo.resolve("core/target/archunit/stored.rules")).exists();
+    }
+
     private static String markerLine() {
         return FixtureRepo.markerLine();
     }

@@ -180,6 +180,7 @@ the build.
 ## Using Corral with a coding agent
 
 The `setup` skill adds Corral to a Maven or Gradle repository and proves the result enforces its rules.
+The `enforce` skill turns a behaviour your team wants into a rule, proven to fire, with its debt frozen.
 
 ```text
 /plugin marketplace add MilczekT1/Corral
@@ -187,7 +188,8 @@ The `setup` skill adds Corral to a Maven or Gradle repository and proves the res
 ```
 
 Then ask the agent to set up Corral. For other agents that read `SKILL.md` folders, copy
-`plugins/corral/skills/setup` from the release tag of the Corral version you depend on.
+`plugins/corral/skills` whole, since the skills share one program, and `plugins/corral/agents` beside it,
+from the release tag of the Corral version you depend on.
 
 ## Break it yourself
 
