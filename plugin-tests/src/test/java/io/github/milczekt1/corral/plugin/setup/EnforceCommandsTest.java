@@ -180,6 +180,39 @@ class EnforceCommandsTest {
     }
 
     @Test
+    void proveRefusesAnExampleNamedLikeTheTrialTest() {
+        Path repo = repoWithRule();
+        Path flag = example("a", "TaxCalculator", "com.acme.core");
+        Path ignore = example("b", "CorralSetupTrialTest", "com.acme.core");
+
+        assertRefused(prove(repo, proveOptions("--flag", "main:" + flag, "--ignore", "main:" + ignore)), repo,
+                "example CorralSetupTrialTest.java has the name of the trial test");
+    }
+
+    @Test
+    void proveRefusesAnExampleInsideTheRepository() {
+        Path repo = repoWithRule();
+        Path flag = repo.resolve("examples/TaxCalculator.java");
+        FixtureRepo.write(flag, "package com.acme.core;\n\nclass TaxCalculator {\n}\n");
+        FixtureRepo.commit(repo);
+        Path ignore = example("b", "CalculatorRegistry", "com.acme.core");
+
+        assertRefused(prove(repo, proveOptions("--flag", "main:" + flag, "--ignore", "main:" + ignore)), repo,
+                "example examples/TaxCalculator.java is inside the repository");
+    }
+
+    @Test
+    void proveRefusesACorralIdForATeamRule() {
+        Path repo = repoWithRule();
+        Path flag = example("a", "TaxCalculator", "com.acme.core");
+        Path ignore = example("b", "CalculatorRegistry", "com.acme.core");
+
+        assertRefused(prove(repo, "--rule", RULE, "--id", "corral.no-calculator-suffix", "--module", "core",
+                "--flag", "main:" + flag, "--ignore", "main:" + ignore), repo,
+                "a team rule's id never uses Corral's namespace");
+    }
+
+    @Test
     void proveRefusesAnExampleNamedLikeAClassOfTheModule() {
         Path repo = repoWithRule();
         Path flag = example("a", "PriceCalculator", "com.acme.core");

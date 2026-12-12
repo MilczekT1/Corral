@@ -56,10 +56,10 @@ public final class CorralSetup {
             + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer\n"
             + "  seed       run the Corral architecture tests once, creating each module's freeze store;\n"
             + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer;\n"
-            + "             --rule-id <id> --modules <module,...> also confirms each listed module's store holds that rule id\n"
+            + "             --rule-id <id> [--modules <module,...>] also confirms each listed module's store holds that rule id\n"
             + "  rule-dry-run  wire one rule or group class for one test run against a throwaway store and print its hits;\n"
             + "             --rule <class> --modules <module,...> --build maven|gradle --timeout <minutes>\n"
-            + "  prove      plant a must-flag and must-ignore example files, run one rule on them and say whether it flags\n"
+            + "  prove      plant must-flag and must-ignore example files, run one rule on them and say whether it flags\n"
             + "             only the must-flag one; --rule <class> --id <rule id> --module <module>\n"
             + "             --flag main|test:<file> --ignore main|test:<file> (repeatable) --build maven|gradle --timeout <minutes>\n"
             + "  configure  write the architecture tests and the properties files;\n"
@@ -624,7 +624,7 @@ final class Marker {
 
     private static final String LINE = "// corral-setup:" + "temporary. Setup deletes this file; delete it if you find it.";
     private static final int HEAD_BYTES = LINE.getBytes(StandardCharsets.UTF_8).length + 2;
-    private static final Set<String> SKIPPED_DIRECTORIES =
+    static final Set<String> SKIPPED_DIRECTORIES =
             Set.of(".git", "target", "build", "out", ".gradle", "node_modules");
 
     private Marker() {
@@ -3741,6 +3741,14 @@ final class TemporaryFiles implements AutoCloseable {
         }
     }
 
+    static void deleteTree(Path dir) throws IOException {
+        try (Stream<Path> paths = Files.walk(dir)) {
+            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
+                Files.delete(path);
+            }
+        }
+    }
+
     static void deleteEmptyDirectories(Path from, Path stopAt) throws IOException {
         for (Path dir = from; dir != null && dir.startsWith(stopAt) && !dir.equals(stopAt); dir = dir.getParent()) {
             if (!isEmptyDirectory(dir)) {
@@ -3773,7 +3781,7 @@ final class Store {
         });
     }
 
-    /** Each stored rule id with its non-blank violation lines; an id whose file is missing has none. */
+    /** An id whose violation file is missing has no lines. */
     static Optional<Map<String, List<String>>> violations(Path storeDir) {
         Path index = storeDir.resolve("stored.rules");
         if (!Files.isRegularFile(index)) {
@@ -3938,7 +3946,7 @@ final class DryRun {
     private static final String PACKAGE = "corralsetup.dryrun";
     private static final String TEST_NAME = "CorralSetupDryRunTest";
     private static final String TEST_CLASS = PACKAGE + "." + TEST_NAME;
-    private static final String STORE_DIR = "corral-setup-dry-run";
+    static final String STORE_DIR = "corral-setup-dry-run";
     private static final String TEST_NAME_SEPARATOR = " > ";
     private static final String CORRAL_RULES = "io.github.milczekt1:corral-rules";
 
@@ -4096,7 +4104,7 @@ record RuleClass(String name, Optional<Path> source) {
     }
 }
 
-record Example(SourceSet set, String packageName, String simpleName, String content) {
+record Example(SourceSet set, String packageName, String simpleName, String content, Path file) {
 
     private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
 
@@ -4124,7 +4132,7 @@ record Example(SourceSet set, String packageName, String simpleName, String cont
             throw new SetupException("example " + tagged + " has no package declaration");
         }
         return new Example(set, declaration.group(1), fileName.substring(0, fileName.length() - ".java".length()),
-                content);
+                content, file);
     }
 
     String path() {
@@ -4139,9 +4147,9 @@ record Example(SourceSet set, String packageName, String simpleName, String cont
 final class Trial {
 
     static final String TEST_CLASS = "corralsetup.trial.CorralSetupTrialTest";
-    private static final String TEST_NAME = "CorralSetupTrialTest";
+    static final String TEST_NAME = "CorralSetupTrialTest";
     private static final String STORE_CLASS = "io.github.milczekt1.corral.store.EmptyOmittingViolationStore";
-    private static final String STORE_DIR = "corral-setup-trial";
+    static final String STORE_DIR = "corral-setup-trial";
 
     record Outcome(BuildResult build, Map<Module, Map<String, List<String>>> stores, Map<Module, String> noStore,
             List<String> failures) {
@@ -4233,10 +4241,8 @@ final class Trial {
         if (!Files.exists(store)) {
             return;
         }
-        try (Stream<Path> paths = Files.walk(store)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                Files.delete(path);
-            }
+        try {
+            TemporaryFiles.deleteTree(store);
         } catch (IOException | UncheckedIOException e) {
             throw new SetupException("cannot delete " + repo.relative(store) + ": " + e.getMessage());
         }
@@ -4309,6 +4315,10 @@ final class Prove {
         }
         Repo repo = Repo.load(args.repo(), args.option("build"));
         RuleClass rule = RuleClass.find(repo, args.option("rule"), args.command());
+        if (rule.source().isPresent() && id.startsWith("corral.")) {
+            throw new SetupException("--id " + id + ": a team rule's id never uses Corral's namespace; give it the"
+                    + " team's prefix");
+        }
         List<Module> chosen = Trial.modules(repo, List.of(moduleName));
         if (chosen.size() != 1) {
             throw new SetupException(args.command() + " takes exactly one --module, not '" + moduleName + "'");
@@ -4320,6 +4330,7 @@ final class Prove {
         all.add(flag);
         all.addAll(ignored);
         refuseSharedNames(all);
+        refuseFilesInRepository(repo, all);
         refuseExistingClasses(repo, module, all);
 
         Trial.Outcome outcome = Trial.run(repo, chosen, rule, Map.of(module, all));
@@ -4377,10 +4388,30 @@ final class Prove {
     private static void refuseSharedNames(List<Example> examples) {
         Set<String> names = new LinkedHashSet<>();
         for (Example example : examples) {
+            if (example.simpleName().equals(Trial.TEST_NAME)) {
+                throw new SetupException("example " + Trial.TEST_NAME + ".java has the name of the trial test, whose"
+                        + " lines the proof drops, so rename the example");
+            }
             if (!names.add(example.simpleName())) {
                 throw new SetupException("two examples are named " + example.simpleName()
                         + ".java; the report finds an example by its file name, so give each its own");
             }
+        }
+    }
+
+    private static void refuseFilesInRepository(Repo repo, List<Example> examples) {
+        try {
+            Path root = repo.root().toRealPath();
+            for (Example example : examples) {
+                Path file = example.file().toRealPath();
+                if (file.startsWith(root)) {
+                    throw new SetupException("example " + root.relativize(file).toString().replace('\\', '/')
+                            + " is inside the repository, where it could be committed or frozen; write the examples"
+                            + " to a directory outside it");
+                }
+            }
+        } catch (IOException e) {
+            throw new SetupException("cannot resolve an example's path: " + e.getMessage());
         }
     }
 
@@ -4519,6 +4550,9 @@ final class Seed {
 
 final class Clean {
 
+    private static final Set<String> OUTPUT_DIRECTORIES = Set.of("target", "build");
+    private static final List<String> THROWAWAY_STORES = List.of(Trial.STORE_DIR, DryRun.STORE_DIR);
+
     private Clean() {
     }
 
@@ -4534,6 +4568,39 @@ final class Clean {
             }
             out.println("deleted: " + relative);
         }
+        for (Path store : throwawayStores(root)) {
+            String relative = root.relativize(store).toString().replace('\\', '/');
+            try {
+                TemporaryFiles.deleteTree(store);
+            } catch (IOException | UncheckedIOException e) {
+                throw new SetupException("cannot delete " + relative + ": " + e.getMessage());
+            }
+            out.println("deleted: " + relative);
+        }
+    }
+
+    private static List<Path> throwawayStores(Path root) {
+        List<Path> found = new ArrayList<>();
+        try {
+            Files.walkFileTree(root, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    if (dir.equals(root)) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    String name = dir.getFileName().toString();
+                    if (OUTPUT_DIRECTORIES.contains(name)) {
+                        THROWAWAY_STORES.stream().map(dir::resolve).filter(Files::isDirectory).forEach(found::add);
+                    }
+                    return Marker.SKIPPED_DIRECTORIES.contains(name) ? FileVisitResult.SKIP_SUBTREE
+                            : FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            throw new SetupException("cannot scan " + root + ": " + e.getMessage());
+        }
+        Collections.sort(found);
+        return found;
     }
 
     private static void deleteCompiled(Path root, Path file) throws IOException {

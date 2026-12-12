@@ -73,6 +73,23 @@ class CleanTest {
         assertThat(repo.resolve("core/target/classes/com/acme/core/api")).doesNotExist();
     }
 
+    @Test
+    void cleanDeletesTheThrowawayStoresOfAnInterruptedRun() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.write(repo.resolve("core/target/corral-setup-trial/stored.rules"), "");
+        FixtureRepo.write(repo.resolve("app/build/corral-setup-dry-run/stored.rules"), "");
+        FixtureRepo.write(repo.resolve("core/target/archunit/stored.rules"), "");
+
+        Result result = SetupProgram.run("clean", repo.toString());
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).containsExactly("deleted: app/build/corral-setup-dry-run",
+                "deleted: core/target/corral-setup-trial");
+        assertThat(repo.resolve("core/target/corral-setup-trial")).doesNotExist();
+        assertThat(repo.resolve("app/build/corral-setup-dry-run")).doesNotExist();
+        assertThat(repo.resolve("core/target/archunit/stored.rules")).exists();
+    }
+
     private static String markerLine() {
         return FixtureRepo.markerLine();
     }
