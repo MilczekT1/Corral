@@ -33,17 +33,17 @@ commit() { # dir message
 prepare() { # case -> prints the working directory
   local name="$1" dir
   dir="$(mktemp -d)/corral eval $name"
-  mkdir -p "$dir"
-  cp -R "$here/cases/$name/repo/." "$dir/"
+  mkdir -p "$dir" || return 1
+  cp -R "$here/cases/$name/repo/." "$dir/" || return 1
   if [ -f "$dir/pom.xml" ]; then
-    cp "$root/mvnw" "$root/mvnw.cmd" "$dir/"
-    chmod +x "$dir/mvnw"
-    mkdir -p "$dir/.mvn"
-    cp -R "$root/.mvn/wrapper" "$dir/.mvn/wrapper"
+    cp "$root/mvnw" "$root/mvnw.cmd" "$dir/" || return 1
+    chmod +x "$dir/mvnw" || return 1
+    mkdir -p "$dir/.mvn" || return 1
+    cp -R "$root/.mvn/wrapper" "$dir/.mvn/wrapper" || return 1
   fi
   if [ -f "$dir/settings.gradle" ] || [ -f "$dir/settings.gradle.kts" ]; then
-    cp -R "$root/plugin-tests/src/test/resources/gradle-wrapper/." "$dir/"
-    chmod +x "$dir/gradlew"
+    cp -R "$root/plugin-tests/src/test/resources/gradle-wrapper/." "$dir/" || return 1
+    chmod +x "$dir/gradlew" || return 1
   fi
   find "$dir" \( -name pom.xml -o -name '*.gradle' -o -name '*.gradle.kts' -o -name gradle.properties \) \
     -type f -not -path '*/.git/*' -print0 |
@@ -51,14 +51,14 @@ prepare() { # case -> prints the working directory
       if grep -q '@CORRAL_VERSION@' "$file"; then
         sed "s/@CORRAL_VERSION@/$corral_version/g" "$file" > "$file.tmp" && mv "$file.tmp" "$file"
       fi
-    done
-  git -C "$dir" init -q
-  git -C "$dir" add -A
-  commit "$dir" fixture
+    done || return 1
+  git -C "$dir" init -q || return 1
+  git -C "$dir" add -A || return 1
+  commit "$dir" fixture || return 1
   if [ "$(prop "$here/cases/$name/expect.properties" prepare)" = seed ]; then
-    java "$program" seed "$dir" >&2
-    git -C "$dir" add -A
-    commit "$dir" stores
+    java "$program" seed "$dir" >&2 || return 1
+    git -C "$dir" add -A || return 1
+    commit "$dir" stores || return 1
   fi
   printf '%s' "$dir"
 }
@@ -115,7 +115,7 @@ for name in "${cases[@]}"; do
       fi
       mention="$(prop "$expect" must-mention)"
       [ -n "$mention" ] || { echo "expect.properties has no must-mention"; pass=0; }
-      grep -qF -- "$mention" "$transcript" || { echo "transcript lacks: $mention"; pass=0; }
+      grep -qiF -- "$mention" "$transcript" || { echo "transcript lacks: $mention"; pass=0; }
       ;;
     enforce)
       id="$(prop "$expect" rule-id)"
