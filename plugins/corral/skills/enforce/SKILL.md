@@ -130,7 +130,8 @@ Then give a fresh reviewer the plugin's `agents/review-rule.md`
 (`<this skill's folder>/../../agents/review-rule.md`) as its instructions: as an agent if your tool
 runs agents, otherwise as a new session. If neither is possible, re-read only the proposal and that
 file, and review it yourself. Give it the proposal, the repository path, the repository's docs URL and
-the plugin's docs URL. Its verdict:
+the plugin's docs URL. Wait for its verdict before going on; never start the next step while a review
+is still running. Its verdict:
 
 - `implement`: apply any minor fixes and go to step 6.
 - `revise`: apply the fixes and review again with a fresh reviewer, up to three rounds. After the
@@ -224,7 +225,8 @@ Fix the cause of every `missing:`, `unexpected:` or failure line and run `seed` 
 
 ## 12. Implementation review
 
-Review as in step 5, with a fresh reviewer, adding the written files, the output of `rule-dry-run`,
+This step always runs, even when the proposal review found nothing. Review as in step 5, with a fresh
+reviewer, adding the written files, the output of `rule-dry-run`,
 `prove` and `seed`, and the example test's result when there is one. Fix each material finding and
 rerun the steps the fix affects. When a fix changes the id or what the rule matches, remove the
 wiring, replace each wiring module's store directory with its copy from step 11, and go back to step
