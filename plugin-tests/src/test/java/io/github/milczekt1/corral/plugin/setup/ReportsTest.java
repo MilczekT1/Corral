@@ -15,6 +15,7 @@ class ReportsTest {
 
     private static final String TEST_CLASS = "com.acme.core.architecture.ArchitectureTest";
     private static final String SUREFIRE_DIR = "target/surefire-reports/";
+    private static final String CUSTOM_SUREFIRE_DIR = "target/unit-test-reports/";
     private static final String GRADLE_DIR = "build/test-results/test/";
 
     private static final String SUREFIRE_REPORT = """
@@ -127,9 +128,63 @@ class ReportsTest {
         assertThat(component(read("GRADLE", TEST_CLASS).orElseThrow(), "tests")).isEqualTo(2);
     }
 
+    @Test
+    void surefireReportsDirectoryMovedInsideTargetIsRead() {
+        writeSurefire(CUSTOM_SUREFIRE_DIR, TEST_CLASS, "ArchitectureTest");
+
+        assertThat(component(read("MAVEN", TEST_CLASS).orElseThrow(), "tests")).isEqualTo(3);
+    }
+
+    @Test
+    void gradleJunitXmlOutputLocationMovedInsideBuildIsRead() {
+        FixtureRepo.write(report("build/unit-test-results/", TEST_CLASS), GRADLE_REPORT);
+
+        assertThat(component(read("GRADLE", TEST_CLASS).orElseThrow(), "tests")).isEqualTo(2);
+    }
+
+    @Test
+    void copiesFromTwoSurefireExecutionsAreReadTogether() {
+        writeSurefire(TEST_CLASS, "ArchitectureTest");
+        writeSurefire(CUSTOM_SUREFIRE_DIR, TEST_CLASS, "ArchitectureTest");
+
+        Object result = read("MAVEN", TEST_CLASS).orElseThrow();
+
+        assertThat(component(result, "tests")).isEqualTo(6);
+        assertThat(messages(result)).hasSize(2);
+    }
+
+    @Test
+    void deleteRemovesEveryCopyOfTheClassReport() {
+        writeSurefire(TEST_CLASS, "ArchitectureTest");
+        writeSurefire(CUSTOM_SUREFIRE_DIR, TEST_CLASS, "ArchitectureTest");
+        writeSurefire("com.acme.other.ArchitectureTest", "ArchitectureTest");
+
+        invoke("delete", "MAVEN", TEST_CLASS);
+
+        assertThat(report(SUREFIRE_DIR, TEST_CLASS)).doesNotExist();
+        assertThat(report(CUSTOM_SUREFIRE_DIR, TEST_CLASS)).doesNotExist();
+        assertThat(report(SUREFIRE_DIR, "com.acme.other.ArchitectureTest")).exists();
+    }
+
+    @Test
+    void reportOutsideTheBuildDirectoryIsNeitherReadNorDeleted() {
+        writeSurefire("src/test/resources/", TEST_CLASS, "ArchitectureTest");
+
+        assertThat(read("MAVEN", TEST_CLASS)).isEmpty();
+        invoke("delete", "MAVEN", TEST_CLASS);
+        assertThat(report("src/test/resources/", TEST_CLASS)).exists();
+    }
+
     private void writeSurefire(String suite, String className) {
-        FixtureRepo.write(root.resolve("core").resolve(SUREFIRE_DIR + "TEST-" + suite + ".xml"),
-                SUREFIRE_REPORT.formatted(suite, className, className, className));
+        writeSurefire(SUREFIRE_DIR, suite, className);
+    }
+
+    private void writeSurefire(String directory, String suite, String className) {
+        FixtureRepo.write(report(directory, suite), SUREFIRE_REPORT.formatted(suite, className, className, className));
+    }
+
+    private Path report(String directory, String testClass) {
+        return root.resolve("core").resolve(directory + "TEST-" + testClass + ".xml");
     }
 
     private Optional<?> read(String tool, String testClass) {

@@ -182,6 +182,15 @@ class CheckIT {
         }
     }
 
+    private static void moveTheSurefireReports(Path repo) {
+        FixtureRepo.edit(repo.resolve("pom.xml"), pom -> pom.replace("<version>3.6.0</version>", """
+                <version>3.6.0</version>
+                          <configuration>
+                            <reportsDirectory>${project.build.directory}/unit-test-reports</reportsDirectory>
+                          </configuration>"""));
+        assertThat(FixtureRepo.read(repo.resolve("pom.xml"))).contains("/unit-test-reports</reportsDirectory>");
+    }
+
     private static void wire(Path repo, String className, String field) {
         String simpleName = className.substring(className.lastIndexOf('.') + 1);
         FixtureRepo.edit(repo.resolve(RULES), source -> source
@@ -393,6 +402,18 @@ class CheckIT {
         assertThat(detailsOf(result, "[5]")).contains("core com.acme.core.architecture.ArchitectureRulesCheck: ")
                 .contains("Surefire's default includes would not run ArchitectureRulesCheck")
                 .doesNotContain("app com.acme.app");
+    }
+
+    @Test
+    void reportsDirectoryMovedByTheParentPomPassesEveryLine() {
+        Path repo = seeded("maven-shared", CheckIT::moveTheSurefireReports);
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).as(result.output()).contains(EVERY_LINE_PASSED);
+        assertThat(repo.resolve("app/target/unit-test-reports/TEST-com.acme.app.architecture.ArchitectureTest.xml"))
+                .isRegularFile();
     }
 
     @Test
