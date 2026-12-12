@@ -76,7 +76,7 @@ for name in "${cases[@]}"; do
   [ ! -f "$here/cases/$name/prompt.md" ] || prompt="$here/cases/$name/prompt.md"
   transcript="$(dirname "$dir")/transcript.txt"
   if ! (cd "$dir" && claude -p --plugin-dir "$root/plugins/corral" \
-    --allowedTools "Bash Read Edit Write Glob Grep Skill" ${model[@]+"${model[@]}"} "$(cat "$prompt")" \
+    --allowedTools "Bash Read Edit Write Glob Grep Skill Agent" ${model[@]+"${model[@]}"} "$(cat "$prompt")" \
     > "$transcript"); then
     echo "note: claude exited non-zero for $name; a harness failure, not necessarily a skill failure"
   fi
