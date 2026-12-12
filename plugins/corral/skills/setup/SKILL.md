@@ -29,8 +29,8 @@ decisions only they can make.
 ## 1. Detect
 
 Run `detect`. It prints one `module:` line per module, with `code=`, `tests=`, `rules-module=` (yes for
-a module whose only classes are rules, such as a shared rules module), `java=`, `junit-platform=`,
-`archunit=`, `corral=` and `base-package=`, then:
+a module whose main classes are rules and helpers that use ArchUnit or Corral, such as a shared rules
+module), `java=`, `junit-platform=`, `archunit=`, `corral=` and `base-package=`, then:
 
 - `existing:` configuration, freeze stores and architecture tests already in the repository;
 - `corral-tests:` the Corral architecture tests it found;

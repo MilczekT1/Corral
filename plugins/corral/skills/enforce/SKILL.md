@@ -83,9 +83,9 @@ When a rule fits, offer it, or its group when it sits in one; a grouped rule is 
 - **Otherwise** run `rule-dry-run --rule <class> --modules <modules>` with the class from `catalog`,
   and show the hits for every rule it brings, read as in step 8.
 
-If the person takes it, wire it unless it is wired already (step 10), update the stores with the
-matching rule's id (step 11), `check` (step 13), report (step 14), and end. If not, carry on; the
-proposal's Catalog field says why.
+If the person takes it, wire it unless it is wired already (step 10), update the stores with plain
+`seed`, without `--rule-id` (step 11), `check` (step 13), report (step 14), and end. If not, carry
+on; the proposal's Catalog field says why.
 
 ## 4. Place it
 
@@ -116,10 +116,11 @@ Draft the proposal in the conversation, never in a file in the repository:
 - **Id:** the vendor is the team's prefix from step 1; when there is none, ask the person once. Never
   `corral.`. The id appears nowhere in the repository yet.
 - **Why, How to fix and How NOT to fix** print on every failure, for the agent fixing it. Short is fine.
-- **Examples:** each a whole Java file with its package, marked production (`main`) or test (`test`)
-  code to match what the rule selects, named like no class in the module and not inside another
-  example's name. Dropping any predicate clause, or a predicate matching everything, must get a
-  must-ignore example flagged.
+- **Examples:** each a whole Java file with its package and one top-level type, marked production
+  (`main`) or test (`test`) code to match what the rule selects, named like no class in the module and
+  not inside another example's name. A second top-level type's compiled class stays behind after the
+  proof and can be frozen as debt. Dropping any predicate clause, or a predicate matching everything,
+  must get a must-ignore example flagged.
 - **Predicate sketch:** other libraries' types are fully-qualified strings, and a module rule names
   other types as fully-qualified strings too, so it does not match its own class. A custom violation
   line has one fixed shape and ends with `in ` plus `getSourceCodeLocation()`, or the proof cannot
@@ -159,8 +160,9 @@ class per example in a `fixtures` package beside the rule's test, and that test,
 package, asserting against the raw `DEFINITION`, never the published field, that a failure detail
 contains `(<Name>.java:` for the must-flag class and for no must-ignore class. The first time the
 module gets fixtures, exclude `**/fixtures/**` from its test runner in its own build file, as the doc
-shows. Give it the JUnit Platform test dependencies the other modules use when it has none. Run its
-tests: they pass, and the new test is among those that ran.
+shows. When it lacks them, give it the JUnit Platform test dependencies, and on Gradle
+`useJUnitPlatform()` on its test task, as the other modules have. Run its tests: they pass, and the
+new test is among those that ran.
 
 ## 8. Real hits
 
@@ -204,23 +206,30 @@ step 7 when the rule does not do what it says. Delete the temporary directory.
 ## 11. Update the stores
 
 Before the first `seed`, copy each wiring module's store directory, whole, to a new temporary
-directory outside the repository. Run `seed --rule-id <id> --modules <wiring modules>`. Besides the
-lines of `../setup/SKILL.md` step 8:
+directory outside the repository. Then:
 
-- `rule: <module> <id>=<n>`: the wiring module's store holds the id, with `n` violations frozen;
-- `missing: <module> <id>`: a wiring module's store lacks it, after `no-store:` when it has no store;
-- `unexpected: <module> <id>`: a module outside the list holds it.
+- **A catalog rule or group:** run plain `seed`, never with `--rule-id` or `--modules`. Modules the
+  person did not name may already wire the rule, and `--rule-id` reports them as `unexpected:`.
+  `seed`'s own `missing:` lines cover every catalog id the modules wire.
+- **A team rule:** run `seed --rule-id <id> --modules <wiring modules>`. Besides the lines of
+  `../setup/SKILL.md` step 8, it prints:
+  - `rule: <module> <id>=<n>`: the wiring module's store holds the id, with `n` violations frozen;
+  - `missing: <module> <id>`: a wiring module's store lacks it, after `no-store:` when it has no
+    store;
+  - `unexpected: <module> <id>`: a module outside the list holds it.
 
-The `rule:` counts match step 8's `hits:` unless the code changed in between. Fix the cause of every
-`missing:`, `unexpected:` or failure line and run `seed` again before going on.
+  The `rule:` counts match step 8's `hits:` unless the code changed in between.
+
+Fix the cause of every `missing:`, `unexpected:` or failure line and run `seed` again before going on.
 
 ## 12. Implementation review
 
 Review as in step 5, with a fresh reviewer, adding the written files, the output of `rule-dry-run`,
 `prove` and `seed`, and the example test's result when there is one. Fix each material finding and
-rerun the steps the fix affects. When a fix changes the id or what the rule matches, replace each
-wiring module's store directory with its copy from step 11, then go back to step 8. Mutation runs only
-when the person asks; then also give the reviewer the `prove` command you ran.
+rerun the steps the fix affects. When a fix changes the id or what the rule matches, remove the
+wiring, replace each wiring module's store directory with its copy from step 11, and go back to step
+8; step 10 wires it again. Mutation runs only when the person asks; then also give the reviewer the
+`prove` command you ran.
 
 ## 13. Check
 
@@ -231,8 +240,8 @@ Run `check` and read it as in `../setup/SKILL.md` step 10.
 Tell the person:
 
 - the files changed;
-- the debt frozen per module, from the `rule:` lines, and for a catalog group its rules' `frozen:`
-  lines;
+- the debt frozen per module: a team rule's `rule:` lines, or the `frozen:` lines of a catalog rule's
+  ids;
 - for a team rule, the proof: the `proof:` line, or the example test's result;
 - the paths to `git add`: the rule, the fixtures and their test, any build-file change, the wiring,
   and each wiring module's store directory from the `store:` lines, whole;

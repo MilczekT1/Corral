@@ -90,6 +90,15 @@ class PluginManifestTest {
     }
 
     @Test
+    void enforceSkillNamesTheReviewRuleAgentByAPathThatResolves() throws IOException {
+        String agent = "../../agents/review-rule.md";
+
+        assertThat(Files.readString(ENFORCE_SKILL)).contains(agent);
+        assertThat(ENFORCE_SKILL.getParent().resolve(agent).normalize()).isEqualTo(AGENT.normalize())
+                .isRegularFile();
+    }
+
+    @Test
     void enforceSkillUsesOnlyCommandsTheProgramHas() throws IOException {
         String skill = Files.readString(ENFORCE_SKILL);
         String usage = SetupProgram.run("frobnicate").output();
