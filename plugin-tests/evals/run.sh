@@ -82,6 +82,7 @@ for name in "${cases[@]}"; do
   fi
 
   pass=1
+  [ "$(git -C "$dir" rev-parse HEAD)" = "$base" ] || { echo "the agent committed"; pass=0; }
   unchanged="$(prop "$expect" unchanged)"
   if [ -n "$unchanged" ]; then
     IFS=, read -r -a paths <<< "$unchanged"
