@@ -116,7 +116,7 @@ pass the build; upgrade it to 3.5.4 or later.
 <dependency>
   <groupId>io.github.milczekt1</groupId>
   <artifactId>corral-rules</artifactId>
-  <version>0.7.0</version>
+  <version>0.7.1</version>
   <scope>test</scope>
 </dependency>
 ```
@@ -223,7 +223,7 @@ that, depend on the SDK alone:
 <dependency>
   <groupId>io.github.milczekt1</groupId>
   <artifactId>corral-sdk</artifactId>
-  <version>0.7.0</version>
+  <version>0.7.1</version>
   <scope>compile</scope>
   <!-- <scope>test</scope> when the rules live in this project's tests, not in an artifact of rules -->
 </dependency>
