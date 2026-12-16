@@ -17,7 +17,7 @@ jobs:
       - run: ./gradlew build
       - name: Check the build left the freeze stores unchanged
         run: |
-          changed=$(git status --porcelain -- ':(glob)**/src/test/resources/archunit/frozen/**')
+          changed=$(git status --porcelain -- ':(glob)**/archunit_store/**')
           if [ -n "$changed" ]; then
             echo "::error::The build changed the freeze store. Run the build locally and commit the store changes:"
             echo "$changed"

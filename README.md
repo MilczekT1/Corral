@@ -70,8 +70,9 @@ HOW NOT TO FIX (this rule):
   Console helper, a stream fetched reflectively — the output stays just as unmanaged […]
 
 HOW NOT TO FIX (always):
-  - Do NOT edit, hand-write, or delete files under archunit/frozen/ to make a NEW violation
-    disappear. The store records pre-existing debt only; new violations must be fixed in code.
+  - Do NOT edit, hand-write, or delete files in the freeze store, the directory
+    freeze.store.default.path names, to make a NEW violation disappear. The store records
+    pre-existing debt only; new violations must be fixed in code.
   - …and the rest of the fixed policy…
 
 Offending locations:
@@ -157,9 +158,15 @@ wire each rule from exactly one of them, since a rule id is a freeze-store key.
 of the output above is printed.
 
 ```properties
-freeze.store.default.path=src/test/resources/archunit/frozen
+freeze.store.default.path=archunit_store
 failureDisplayFormat=io.github.milczekt1.corral.format.AgentFriendlyFailureDisplayFormat
 ```
+
+`archunit_store` is ArchUnit's own default, in the module directory. If the module already has a freeze
+store, name its directory instead, so Corral's rules are recorded beside the ones already frozen.
+ArchUnit reads only the first `archunit.properties` on the test classpath: when one is shared from
+another module, such as a `testFixtures` module, add these keys to that file rather than writing a
+second one that hides it.
 
 **4. Seed the freeze store once, then commit it.** Run the tests once with the system property
 `archunit.freeze.store.default.allowStoreCreation=true` on the test JVM — `-D` on the command line
@@ -167,7 +174,7 @@ under Maven; under Gradle, which does not pass `-D` through to the test JVM, `sy
 `test` task for that one run — then commit the store:
 
 ```bash
-git add src/test/resources/archunit/frozen && git commit -m "chore: freeze existing violations"
+git add archunit_store && git commit -m "chore: freeze existing violations"
 ```
 
 Existing violations are now debt; only new ones fail. Two ways to end up green and enforcing nothing:

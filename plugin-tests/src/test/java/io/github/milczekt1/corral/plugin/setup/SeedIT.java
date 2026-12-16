@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 
 class SeedIT {
 
-    private static final String STORE_DIR = "src/test/resources/archunit/frozen";
+    private static final String STORE_DIR = "archunit_store";
     private static final String STORE = STORE_DIR + "/stored.rules";
 
     @BeforeAll

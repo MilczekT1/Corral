@@ -33,7 +33,13 @@ a module whose main code uses ArchUnit or Corral, such as a shared rules module,
 it holds; setup gives such a module no architecture test of its own, so tell the person when one also
 holds application code), `java=`, `junit-platform=`, `archunit=`, `corral=` and `base-package=`, then:
 
-- `existing:` configuration, freeze stores and architecture tests already in the repository;
+- `existing:` configuration, freeze stores and architecture tests already in the repository, among them:
+  - `existing: <module> archunit.properties <path> own|inherited-from <module-or-artifact> keys=<keys>`: the
+    one file ArchUnit reads for that module, the first on its test classpath. `inherited-from` means it comes
+    from another module, such as a shared `testFixtures` module or a Maven `test-jar`, or from a jar;
+  - `existing: <module> store-path <dir> configured|default`: the store the module's build reads and writes;
+  - `existing: <module> freeze-store <dir> rules=<n> non-corral=<m>`: each directory in the module that holds
+    a store, with how many of its rules are the team's own;
 - `corral-tests:` the Corral architecture tests it found;
 - `ci:` each CI file, and for GitHub Actions whether it runs the build and guards the store;
 - `mode: setup` or `mode: audit`;
@@ -118,28 +124,53 @@ throwaway store, removes the wiring, and prints one line per catalog entry:
 - If `ConfigurationPropertiesMustUseProjectPrefixRule` is chosen, ask for the property prefix. Give the
   Kubernetes caveat in one sentence: no Service in the namespace may be named after the prefix, or start
   with it followed by `-`. Link `docs/configuration.md#corralproperties`. Never guess the prefix.
+- Ask where each module's freeze store lives, from its `store-path` and `freeze-store` lines:
+  - A store that has rules: propose reusing its path (recommended), so Corral's rules are recorded beside
+    the team's, or moving it to `archunit_store`. Say how many of its rules are the team's own.
+  - No store, `store-path ... configured`: keep the path the team's file names; pass it, or no `--store-path`.
+  - No store, `store-path ... default`: propose `archunit_store`, ArchUnit's own default, in the module
+    directory.
+  - More than one store in a module: show them; configure refuses until one is left.
+- When a module's `archunit.properties` is `inherited-from` another module, ask:
+  - **Extend the shared file (recommended).** Corral's keys go into that file, and no module gets a file of
+    its own.
+  - **Shadow it.** Each module gets its own file with a copy of the shared file's keys and its store path.
+    Say plainly that each copy hides the shared file: later changes to the shared file no longer reach
+    those modules.
 
 ## 7. Configure
 
 Run `configure --select <Name,...>` with the chosen names, plus:
 
 - `--shared <module>` for the shared rules module;
-- `--property-prefix <prefix>` when the prefix rule is chosen.
+- `--property-prefix <prefix>` when the prefix rule is chosen;
+- `--store-path <path>` for every module, or `--store-path <module>=<path>` for one, with the store path the
+  person chose, relative to the module and inside it. A path other than an existing store's moves that store
+  there. A shadow copy keeps the shared file's path: to move a store whose path a shared file names, extend
+  that file instead;
+- `--inherited-config extend|shadow`, or `--inherited-config <module>=extend|shadow`, when a module's
+  `archunit.properties` is inherited.
 
 `--shared` and `--package <module>=<package>` take the module exactly as `detect` prints it: Maven
 `architecture-rules`, Gradle `:architecture-rules`.
 
-On exit 2, read the `error:` line. When it asks for `--package <module>=<package>` or
-`--shared-package <package>`, ask the person for the package and run `configure` again. When it
-refuses to overwrite a file, show the person the file and ask.
+`configure` runs the build up to test-compile to find the file each module reads. On exit 2, read every
+`error:` line. When one says the project does not build, run `detect` for the errors and make the project
+build first. When one asks for `--package <module>=<package>` or `--shared-package <package>`, ask the
+person for the package and run `configure` again. When one says a module already has a freeze store, or
+reads an inherited `archunit.properties`, ask the person as in step 6 and pass `--store-path` or
+`--inherited-config`. When one refuses to overwrite a file, show the person the file and ask.
 
-Keep the `wrote:`, `updated:` and `removed:` lines for the report.
+It keeps a store-write switch set to `false`, such as `freeze.store.default.allowStoreCreation=false`, and
+removes one set to anything else. Keep the `wrote:`, `updated:`, `removed:`, `shadows:` and `moved:` lines
+for the report.
 
 ## 8. Seed
 
 Run `seed`. It runs the architecture tests once with store creation allowed and prints a
-`store: <module> <directory> (<n> rules)` line per module and a `frozen: <module> <rule-id>=<count>`
-line per rule with debt.
+`store: <module> <directory> (<n> rules)` line per module, then a `frozen: <module> <rule>=<count>` line
+for each entry it added with debt or changed, Corral's and the team's alike; a team rule is named by its
+id or its description.
 
 It exits 1 on any of these lines. Fix the cause and run `seed` again.
 
@@ -147,7 +178,16 @@ It exits 1 on any of these lines. Fix the cause and run `seed` again.
 - `missing: <module> <id>`: a wired rule has no entry in the store;
 - `not-run: <module> <class> (<reason>)`: the test did not run, or skipped tests;
 - `no-test: <module>`: a module with code has no Corral architecture test;
-- `no-store: <module> (<reason>)`: the module has no store.
+- `no-store: <module> (<reason>)`: the module has no store;
+- `refrozen: <module> <rule>=<count> (already recorded in <directory>)`: the rule's debt was recorded again
+  in a new store while another store of the module still holds it, so that store is no longer read. Tell
+  the person; never delete either store to make it pass.
+
+A reused store shows a one-time diff, which goes into the report and does not fail the run:
+
+- `rewritten: <module> <file>`: Corral's store rewrote `stored.rules` sorted by rule, without the date
+  header;
+- `deleted: <module> <file>`: a violation file whose rule has no violations left.
 
 Never put `allowStoreCreation` in a file.
 
@@ -156,12 +196,13 @@ Never put `allowStoreCreation` in a file.
 - Add the step from `docs/configuration.md#failing-on-a-changed-store-instead` to the GitHub Actions
   job that runs the build (`ci: github-actions <file> build=yes`), after the step that runs the tests.
   A step that skips them, with `-DskipTests`, `-Dmaven.test.skip=true` or `-x test`, does not count.
-- Replace the pathspec when a module's `freeze.store.default.path` differs from the one in the step.
+- Build the pathspec from each module's store path, `':(glob)**/<path>/**'` for each distinct path, in
+  place of the one in the step. A failing check line 10 prints it.
 - For any other CI, or none, print the snippet for the person.
 
 ## 10. Check
 
-Run `check`. It prints `[n] PASS|FAIL|UNVERIFIED <summary>` for each of its 11 checks, details
+Run `check`. It prints `[n] PASS|FAIL|UNVERIFIED <summary>` for each of its 13 checks, details
 indented below, one `log:` line per build, then `result:`.
 
 - Fix each failing line and run `check` again. `--only <n,...>` reruns selected lines. A line that
@@ -170,16 +211,23 @@ indented below, one `log:` line per build, then `result:`.
 - Report an unverified line as unverified, never as passed.
 - When line 4 says the store does not match the code, report it with the test it names: the person
   runs the build locally and commits the store.
+- Line 12 fails when a module holds a store its build does not read, and line 13 when a module's own
+  `archunit.properties` hides an inherited one without carrying over its keys. Report both to the person;
+  never move or delete a store, or edit a shared file, without the person.
 
 ## 11. Report
 
 Tell the person:
 
 - the files changed;
-- the debt frozen per rule, from the `frozen:` lines of `seed`;
+- the debt frozen per rule, from the `frozen:` lines of `seed`, and every `refrozen:`, `rewritten:` and
+  `deleted:` line;
+- the store each module reuses, each store `moved:` to a new path, and each file `shadows:` names;
+- the documents, such as a README or a CI file, that name a store path that changed: search the
+  repository for the old path;
 - every unchecked and unverified item;
-- the paths to `git add`: the files you and `configure` changed, and each `store:` directory from
-  `seed`, whole;
+- the paths to `git add`: the files you and `configure` changed, each `store:` directory from `seed`,
+  whole, and the old path of each moved store;
 - both consequences from `docs/configuration.md#ci`: a dependency bump that adds rules, and a fix for
   recorded debt, each need a local build and a store commit.
 
@@ -190,5 +238,6 @@ Nothing is committed.
 - Write to `CLAUDE.md`, `AGENTS.md` or any instructions file.
 - Set `corral.ignore-patterns.fail=false`.
 - Hand-edit the store.
+- Move or delete a team's freeze store, or hide its `archunit.properties`, without the person's choice.
 - Weaken the team's build, test or lint configuration to make a check pass.
 - Commit.

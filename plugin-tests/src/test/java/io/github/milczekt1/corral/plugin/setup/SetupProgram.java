@@ -34,6 +34,20 @@ final class SetupProgram {
         List<String> lines() {
             return output.lines().toList();
         }
+
+        /** The indented lines under the check line that starts with {@code line}, such as {@code [4]}. */
+        String details(String line) {
+            StringBuilder details = new StringBuilder();
+            boolean inside = false;
+            for (String text : lines()) {
+                if (text.startsWith("[")) {
+                    inside = text.startsWith(line);
+                } else if (inside && text.startsWith("    ")) {
+                    details.append(text).append('\n');
+                }
+            }
+            return details.toString();
+        }
     }
 
     static synchronized Result run(String... args) {

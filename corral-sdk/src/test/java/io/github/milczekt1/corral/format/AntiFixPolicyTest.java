@@ -11,7 +11,7 @@ class AntiFixPolicyTest {
     void baselineCoversEveryDocumentedCheat() {
         String all = String.join("\n", AntiFixPolicy.clauses()).toLowerCase();
 
-        assertTrue(all.contains("archunit/frozen"), "must forbid editing the freeze store");
+        assertTrue(all.contains("freeze store"), "must forbid editing the freeze store");
         assertTrue(all.contains("@suppresswarnings"), "must forbid suppressing");
         assertTrue(all.contains("@archignore"), "must forbid @ArchIgnore");
         assertTrue(all.contains("rename"), "must forbid renaming to dodge name-based rules");
@@ -34,7 +34,7 @@ class AntiFixPolicyTest {
     void namesEveryEscapeHatchVerbatim() {
         String all = String.join("\n", AntiFixPolicy.clauses());
 
-        assertTrue(all.contains("archunit/frozen/"), "must forbid editing the freeze store");
+        assertTrue(all.contains("freeze.store.default.path"), "must name the store by the key that locates it");
         assertTrue(all.contains("archunit_ignore_patterns.txt"), "must forbid the ignore-patterns file");
         assertTrue(all.contains("archunit.freeze.refreeze"), "must forbid refreezing");
         assertTrue(all.contains("freeze.store.default.allowStoreCreation"),

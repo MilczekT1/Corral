@@ -16,8 +16,8 @@ import org.junit.jupiter.api.Test;
 class CheckIT {
 
     private static final String VERSION = System.getProperty("corral.version");
-    private static final String EVERY_LINE_PASSED = "result: 0 failed, 0 unverified, 11 passed";
-    private static final String STORE = "src/test/resources/archunit/frozen/stored.rules";
+    private static final String EVERY_LINE_PASSED = "result: 0 failed, 0 unverified, 13 passed";
+    private static final String STORE = "archunit_store/stored.rules";
     private static final String RULES = "architecture-rules/src/main/java/com/acme/architecture/ArchitectureRules.java";
     private static final String PRICE_CALCULATOR = "core/src/main/java/com/acme/core/PriceCalculator.java";
     private static final String RULES_IMPORT = "import com.tngtech.archunit.junit.ArchTests;\n";
@@ -25,7 +25,7 @@ class CheckIT {
     private static final String STORE_DIFF_STEP = """
                   - name: Check the build left the freeze stores unchanged
                     run: |
-                      changed=$(git status --porcelain -- ':(glob)**/src/test/resources/archunit/frozen/**')
+                      changed=$(git status --porcelain -- ':(glob)**/archunit_store/**')
                       if [ -n "$changed" ]; then
                         echo "::error::The build changed the freeze store. Run the build locally and commit the store changes:"
                         echo "$changed"
@@ -71,18 +71,6 @@ class CheckIT {
         return result;
     }
 
-    private static String detailsOf(Result result, String line) {
-        StringBuilder details = new StringBuilder();
-        boolean inside = false;
-        for (String text : result.lines()) {
-            if (text.startsWith("[")) {
-                inside = text.startsWith(line);
-            } else if (inside && text.startsWith("    ")) {
-                details.append(text).append('\n');
-            }
-        }
-        return details.toString();
-    }
 
     private static void dropStoreEntry(Path repo, String module, String ruleId) {
         Path stored = repo.resolve(module).resolve(STORE);
@@ -231,7 +219,7 @@ class CheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("[4] FAIL");
-        assertThat(detailsOf(result, "[4]")).contains("core").contains("commit the store");
+        assertThat(result.details("[4]")).contains("core").contains("commit the store");
     }
 
     @Test
@@ -245,7 +233,7 @@ class CheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("[4] FAIL");
-        assertThat(detailsOf(result, "[4]")).contains("commit the store");
+        assertThat(result.details("[4]")).contains("commit the store");
     }
 
     @Test
@@ -269,7 +257,7 @@ class CheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("[5] FAIL");
-        assertThat(detailsOf(result, "[5]")).contains("skipped");
+        assertThat(result.details("[5]")).contains("skipped");
     }
 
     @Test
@@ -281,7 +269,7 @@ class CheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("[5] FAIL");
-        assertThat(detailsOf(result, "[5]")).contains("core").contains("0 tests");
+        assertThat(result.details("[5]")).contains("core").contains("0 tests");
     }
 
     @Test
@@ -307,7 +295,7 @@ class CheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("[6] UNVERIFIED");
-        assertThat(detailsOf(result, "[6]")).contains("SpringRulesGroup")
+        assertThat(result.details("[6]")).contains("SpringRulesGroup")
                 .contains("missing org.springframework:spring-beans");
     }
 
@@ -335,8 +323,8 @@ class CheckIT {
         Result result = check(repo);
 
         assertThat(result.output()).contains("[3] UNVERIFIED").contains("[6] UNVERIFIED").contains("[4] PASS");
-        assertThat(detailsOf(result, "[3]")).contains("upgrade first");
-        assertThat(detailsOf(result, "[6]")).contains("upgrade first");
+        assertThat(result.details("[3]")).contains("upgrade first");
+        assertThat(result.details("[6]")).contains("upgrade first");
     }
 
     @Test
@@ -373,7 +361,7 @@ class CheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("[4] FAIL").contains("[5] UNVERIFIED");
-        assertThat(detailsOf(result, "[5]")).contains("core").contains("see line 4");
+        assertThat(result.details("[5]")).contains("core").contains("see line 4");
     }
 
     @Test
@@ -384,7 +372,7 @@ class CheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("[4] FAIL").doesNotContain("allowStoreCreation");
-        assertThat(detailsOf(result, "[4]")).contains("core: no store: run seed").contains("app: no store: run seed");
+        assertThat(result.details("[4]")).contains("core: no store: run seed").contains("app: no store: run seed");
     }
 
     @Test
@@ -399,7 +387,7 @@ class CheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("[5] FAIL");
-        assertThat(detailsOf(result, "[5]")).contains("core com.acme.core.architecture.ArchitectureRulesCheck: ")
+        assertThat(result.details("[5]")).contains("core com.acme.core.architecture.ArchitectureRulesCheck: ")
                 .contains("Surefire's default includes would not run ArchitectureRulesCheck")
                 .doesNotContain("app com.acme.app");
     }
@@ -425,7 +413,7 @@ class CheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isZero();
         assertThat(result.output()).contains("[5] UNVERIFIED");
-        assertThat(detailsOf(result, "[5]")).contains("core com.acme.core.architecture.ArchitectureTest: ")
+        assertThat(result.details("[5]")).contains("core com.acme.core.architecture.ArchitectureTest: ")
                 .contains("the project configures its own Surefire includes/excludes; confirm they run ArchitectureTest")
                 .doesNotContain("app com.acme.app");
     }
@@ -440,7 +428,7 @@ class CheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("[5] FAIL 2 architecture test(s) do not run every rule");
-        assertThat(detailsOf(result, "[5]"))
+        assertThat(result.details("[5]"))
                 .contains("core com.acme.core.architecture.ArchitectureTest: 0 tests ran")
                 .contains("app com.acme.app.architecture.ArchitectureTest: 0 tests ran")
                 .contains("core: maven-surefire-plugin 3.5.3")
@@ -496,7 +484,7 @@ class CheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("[4] FAIL");
-        assertThat(detailsOf(result, "[4]")).contains(":core").contains("commit the store");
+        assertThat(result.details("[4]")).contains(":core").contains("commit the store");
     }
 
     @Test
@@ -508,6 +496,6 @@ class CheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.output()).contains("[5] FAIL");
-        assertThat(detailsOf(result, "[5]")).contains("skipped");
+        assertThat(result.details("[5]")).contains("skipped");
     }
 }

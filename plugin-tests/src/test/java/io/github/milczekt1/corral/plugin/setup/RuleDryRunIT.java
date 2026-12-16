@@ -44,7 +44,7 @@ class RuleDryRunIT {
                 "hits: app acme.no-calculator-suffix=0");
         assertThat(result.lines()).anyMatch(line -> line.startsWith("hit: core acme.no-calculator-suffix ")
                 && line.contains("com.acme.core.PriceCalculator") && line.contains("(PriceCalculator.java:"));
-        assertThat(FixtureRepo.read(repo.resolve("core/src/test/resources/archunit/frozen/stored.rules")))
+        assertThat(FixtureRepo.read(repo.resolve("core/archunit_store/stored.rules")))
                 .doesNotContain("acme.no-calculator-suffix");
     }
 
