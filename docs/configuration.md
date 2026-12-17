@@ -5,7 +5,7 @@ The two lines the [quick start](../README.md#quick-start) asks for are the first
 
 | Property | Required | Notes |
 |---|---|---|
-| `freeze.store.default.path` | yes | Resolved against the JVM's **working directory**, not the classpath. Maven sets it to the module directory; an IDE run configuration with a different working directory will not find the store. |
+| `freeze.store.default.path` | yes | Resolved against the JVM's **working directory**, not the classpath. Maven and Gradle set it to the module directory; an IDE run configuration with a different working directory will not find the store. Unset, ArchUnit uses `archunit_store`; Corral's setup writes that value unless the module already has a store, so its rules join the ones already frozen. |
 | `failureDisplayFormat` | recommended | Without it you get ArchUnit's default one-line output instead of WHY / HOW TO FIX. |
 | `freeze.store` | optional | Set to `io.github.milczekt1.corral.store.EmptyOmittingViolationStore` to keep empty violation files out of your commits — see below. |
 | `freeze.store.default.allowStoreCreation` | **never commit as `true`** | See the warning below. |
@@ -55,7 +55,7 @@ above still apply.
 ```yaml
 - name: Check the build left the freeze stores unchanged
   run: |
-    changed=$(git status --porcelain -- ':(glob)**/src/test/resources/archunit/frozen/**')
+    changed=$(git status --porcelain -- ':(top,glob)**/archunit_store/**')
     if [ -n "$changed" ]; then
       echo "::error::The build changed the freeze store. Run the build locally and commit the store changes:"
       echo "$changed"
@@ -66,13 +66,26 @@ above still apply.
 It sees a modified `stored.rules` and a new, untracked violation file. Each of these makes it pass
 without checking anything:
 
-- **A simpler pathspec.** `'*/src/test/resources/archunit/frozen'` matches nothing: git compares a
-  wildcard pathspec against each full file path, and no file path ends in `frozen`. The `:(glob)`
-  form covers single- and multi-module layouts.
-- **Another store path.** Replace `src/test/resources/archunit/frozen` with your
-  `freeze.store.default.path`.
+- **A simpler pathspec.** `'*/archunit_store'` matches nothing: git compares a wildcard pathspec
+  against each full file path, and no file path ends in `archunit_store`. The `:(top,glob)` form covers
+  single- and multi-module layouts, from any working directory.
+- **Another store path.** Replace `archunit_store` with your `freeze.store.default.path`, one
+  pathspec for each distinct path.
+- **A step that only prints.** `git status --porcelain` exits 0 whatever it lists. Fail on its output,
+  as above.
+- **Only `stored.rules`.** A pathspec that names the index misses a new violation file.
 - **A gitignored store.** `git status` does not list ignored files.
 - **Another job.** Run it in the job that ran the build, after the build.
+
+## A shared `archunit.properties`
+
+ArchUnit reads one `archunit.properties` per test run: the first on the test classpath, with no
+merging. A module's own `src/test/resources` comes first, then its main resources, then its
+dependencies, so a file in a shared module's `testFixtures` resources, or in a Maven `test-jar`,
+reaches every module that has none of its own. A module's own file hides the shared one completely:
+every key the shared file sets, such as its `freeze.store.default.path`, stops applying there.
+Either add Corral's keys to the shared file, or copy every key of the shared file into each module's
+own file and keep the copies in step.
 
 ## `corral.properties`
 
@@ -112,13 +125,13 @@ about how the store is written.
 reading a store means resolving names through `stored.rules` first:
 
 ```text
-archunit/frozen/
+archunit_store/
 ├── stored.rules
 ├── corral.test.class-names-must-end-with-test-or-it  # instead of 56d55a4e-91ac-4e12-8682-030d6f3f746f
 └── acme.no-stdout-in-services
 ```
 
-`git log -p archunit/frozen/corral.test.class-names-must-end-with-test-or-it` is then that rule's debt history. Only ids
+`git log -p archunit_store/corral.test.class-names-must-end-with-test-or-it` is then that rule's debt history. Only ids
 get this treatment: the store is global, so it also serves rules frozen without a `RuleDoc`, whose
 descriptions are whole sentences — those keep a UUID. Names are assigned once, when a rule is first
 frozen, so existing stores keep their UUIDs and keep working.

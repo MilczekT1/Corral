@@ -26,6 +26,15 @@ cd "$root"
 ./mvnw -q -B install -DskipTests -pl corral-sdk,corral-rules -am
 corral_version="$(java "$program" version | sed -n 's/^version: //p')"
 
+extra_check() { # expect dir -> 1 when the case's extra-check fails
+  local extra
+  extra="$(prop "$1" extra-check)"
+  if [ -n "$extra" ] && ! (cd "$2" && bash -c "$extra"); then
+    echo "extra-check failed: $extra"
+    return 1
+  fi
+}
+
 commit() { # dir message
   git -C "$1" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m "$2"
 }
@@ -106,6 +115,7 @@ for name in "${cases[@]}"; do
           pass=0
         fi
       fi
+      extra_check "$expect" "$dir" || pass=0
       ;;
     stop)
       touched="$({ git -C "$dir" diff --name-only "$base"; git -C "$dir" ls-files --others --exclude-standard; } |
@@ -137,11 +147,7 @@ for name in "${cases[@]}"; do
         fi
       done < <(find "$dir" -path '*/src/test/resources/*' -name stored.rules \
         -not -path '*/target/*' -not -path '*/build/*' -print0)
-      extra="$(prop "$expect" extra-check)"
-      if [ -n "$extra" ] && ! (cd "$dir" && bash -c "$extra"); then
-        echo "extra-check failed: $extra"
-        pass=0
-      fi
+      extra_check "$expect" "$dir" || pass=0
       git -C "$dir" add -A
       commit "$dir" agent || true
       cp -R "$here/cases/$name/grader/flag/." "$dir/"

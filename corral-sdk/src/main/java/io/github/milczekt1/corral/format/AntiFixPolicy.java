@@ -15,8 +15,9 @@ public class AntiFixPolicy {
 
     private static final List<String> BASELINE = List.of(
             """
-                    Do NOT edit, hand-write, or delete files under archunit/frozen/ to make a NEW violation\
-                     disappear. The store records pre-existing debt only; new violations must be fixed in code.""",
+                    Do NOT edit, hand-write, or delete files in the freeze store, the directory\
+                     freeze.store.default.path names, to make a NEW violation disappear. The store records\
+                     pre-existing debt only; new violations must be fixed in code.""",
             """
                     Do NOT re-run with archunit.freeze.refreeze=true, and do NOT commit\
                      freeze.store.default.allowStoreCreation=true. Either one converts every current violation in\

@@ -23,18 +23,6 @@ class WiringCheckTest {
         return SetupProgram.run(args);
     }
 
-    private static String detailsOf(Result result, String line) {
-        StringBuilder details = new StringBuilder();
-        boolean inside = false;
-        for (String text : result.lines()) {
-            if (text.startsWith("[")) {
-                inside = text.startsWith(line);
-            } else if (inside && text.startsWith("    ")) {
-                details.append(text).append('\n');
-            }
-        }
-        return details.toString();
-    }
 
     @Test
     void afterStatePassesLines1And9() {
@@ -56,7 +44,7 @@ class WiringCheckTest {
 
         assertThat(result.exitCode()).isEqualTo(1);
         assertThat(result.output()).contains("[1] FAIL");
-        assertThat(detailsOf(result, "[1]")).contains("app");
+        assertThat(result.details("[1]")).contains("app");
     }
 
     @Test
@@ -69,7 +57,7 @@ class WiringCheckTest {
 
         assertThat(result.exitCode()).isEqualTo(1);
         assertThat(result.output()).contains("[1] FAIL");
-        assertThat(detailsOf(result, "[1]")).contains("packages");
+        assertThat(result.details("[1]")).contains("packages");
     }
 
     @Test
@@ -83,7 +71,7 @@ class WiringCheckTest {
 
         assertThat(result.exitCode()).isEqualTo(1);
         assertThat(result.output()).contains("[1] FAIL");
-        assertThat(detailsOf(result, "[1]")).contains("importOptions");
+        assertThat(result.details("[1]")).contains("importOptions");
     }
 
     @Test
@@ -94,7 +82,7 @@ class WiringCheckTest {
 
         assertThat(result.exitCode()).isZero();
         assertThat(result.output()).contains("[1] UNVERIFIED");
-        assertThat(detailsOf(result, "[1]")).contains("core");
+        assertThat(result.details("[1]")).contains("core");
     }
 
     @Test
@@ -102,7 +90,7 @@ class WiringCheckTest {
         Result result = check(FixtureRepo.copy("maven-shared"));
 
         assertThat(result.output()).contains("[1] PASS");
-        assertThat(detailsOf(result, "[1]")).doesNotContain("architecture-rules");
+        assertThat(result.details("[1]")).doesNotContain("architecture-rules");
     }
 
     @Test
@@ -134,7 +122,7 @@ class WiringCheckTest {
         Result result = check(repo);
 
         assertThat(result.output()).contains("[1] PASS");
-        assertThat(detailsOf(result, "[1]")).doesNotContain("architecture-rules");
+        assertThat(result.details("[1]")).doesNotContain("architecture-rules");
     }
 
     @Test
@@ -154,7 +142,7 @@ class WiringCheckTest {
 
         Result result = check(repo);
 
-        assertThat(detailsOf(result, "[1]")).contains("core: no architecture test wires Corral");
+        assertThat(result.details("[1]")).contains("core: no architecture test wires Corral");
     }
 
     @Test
@@ -171,12 +159,12 @@ class WiringCheckTest {
 
         assertThat(result.exitCode()).isEqualTo(1);
         assertThat(result.output()).contains("[9] FAIL");
-        assertThat(detailsOf(result, "[9]")).contains("TestingJunitRulesGroup");
+        assertThat(result.details("[9]")).contains("TestingJunitRulesGroup");
     }
 
     @Test
     void unknownLineIsAUsageError() {
-        Result result = SetupProgram.run("check", FixtureRepo.copy("maven-shared").toString(), "--only", "12");
+        Result result = SetupProgram.run("check", FixtureRepo.copy("maven-shared").toString(), "--only", "14");
 
         assertThat(result.exitCode()).isEqualTo(2);
         assertThat(result.output()).startsWith("error: ");
@@ -212,7 +200,7 @@ class WiringCheckTest {
         Result result = check(repo);
 
         assertThat(result.output()).contains("[1] FAIL");
-        assertThat(detailsOf(result, "[1]")).contains("packages");
+        assertThat(result.details("[1]")).contains("packages");
     }
 
     @Test
@@ -268,7 +256,7 @@ class WiringCheckTest {
 
         assertThat(result.exitCode()).isEqualTo(1);
         assertThat(result.output()).contains("[1] FAIL");
-        assertThat(detailsOf(result, "[1]")).contains("app: no architecture test wires Corral");
+        assertThat(result.details("[1]")).contains("app: no architecture test wires Corral");
     }
 
     private static Path kotlinOnlyCore() throws IOException {

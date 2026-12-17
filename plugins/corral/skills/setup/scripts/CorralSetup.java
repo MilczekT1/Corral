@@ -5,6 +5,7 @@ import java.io.PrintStream;
 import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
@@ -13,6 +14,8 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -26,11 +29,15 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
@@ -64,7 +71,8 @@ public final class CorralSetup {
             + "             --flag main|test:<file> --ignore main|test:<file> (repeatable) --build maven|gradle --timeout <minutes>\n"
             + "  configure  write the architecture tests and the properties files;\n"
             + "             --select <Name,...> --shared <module> --shared-package <pkg> --package <module>=<pkg>\n"
-            + "             --property-prefix <p> --build maven|gradle\n"
+            + "             --property-prefix <p> --store-path [<module>=]<path> --inherited-config [<module>=]extend|shadow\n"
+            + "             --build maven|gradle --timeout <minutes>\n"
             + "  check      verify the wiring in [repo]; --only <n,...> selects lines, --strict fails on\n"
             + "             UNVERIFIED, --build maven|gradle picks the build tool,\n"
             + "             --timeout <minutes> stops a build that runs longer\n"
@@ -566,11 +574,20 @@ final class Catalog {
     }
 }
 
-final class SetupException extends RuntimeException {
+class SetupException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
     SetupException(String message) {
+        super(message);
+    }
+}
+
+final class NoClasspathAnswer extends SetupException {
+
+    private static final long serialVersionUID = 1L;
+
+    NoClasspathAnswer(String message) {
         super(message);
     }
 }
@@ -1278,6 +1295,99 @@ record ModuleClasspath(Set<Coordinate> mainCompile, Set<Coordinate> testCompile,
     }
 }
 
+/**
+ * One element of a module's test classpath that can hold a resource. {@code processed} is the directory or jar the
+ * test JVM reads, or null, or absent when not yet built; {@code locations}, each a directory or a jar, hold the file
+ * a person edits.
+ */
+record ResourceRoot(String owner, boolean own, Path processed, List<Path> locations) {
+
+    /** The content is the processed file's when there is one, so a filtered or excluded resource reads as the JVM's. */
+    Optional<FoundFile> find(String name) {
+        boolean jar = processed != null && Files.isRegularFile(processed);
+        boolean checked = jar || processed != null && Files.isDirectory(processed);
+        Path output = checked && !jar ? processed.resolve(name) : null;
+        byte[] read = jar ? readEntry(processed, name).orElse(null)
+                : output != null && Files.isRegularFile(output) ? bytes(output) : null;
+        if (checked && read == null) {
+            return Optional.empty();
+        }
+        for (Path location : locations) {
+            if (Files.isDirectory(location)) {
+                Path file = location.resolve(name);
+                if (Files.isRegularFile(file)) {
+                    return Optional.of(new FoundFile(file, false, true, owner, own, read != null ? read : bytes(file)));
+                }
+            } else if (Files.isRegularFile(location)) {
+                Optional<byte[]> entry = readEntry(location, name);
+                if (entry.isPresent()) {
+                    return Optional.of(new FoundFile(location, true, false, owner, own, entry.get()));
+                }
+            }
+        }
+        if (jar) {
+            return Optional.of(new FoundFile(processed, true, false, owner, own, read));
+        }
+        return output == null ? Optional.empty() : Optional.of(new FoundFile(output, false, false, owner, own, read));
+    }
+
+    private static byte[] bytes(Path file) {
+        try {
+            return Files.readAllBytes(file);
+        } catch (IOException e) {
+            throw new SetupException("cannot read " + file + ": " + e.getMessage());
+        }
+    }
+
+    private static Optional<byte[]> readEntry(Path jar, String name) {
+        try (ZipFile zip = new ZipFile(jar.toFile())) {
+            ZipEntry entry = zip.getEntry(name);
+            if (entry == null) {
+                return Optional.empty();
+            }
+            try (InputStream in = zip.getInputStream(entry)) {
+                return Optional.of(in.readAllBytes());
+            }
+        } catch (IOException e) {
+            return Optional.empty();
+        }
+    }
+}
+
+/**
+ * {@code inJar} means {@code path} is the jar that holds the file; {@code source} means {@code path} is the file a
+ * person edits rather than a build output.
+ */
+record FoundFile(Path path, boolean inJar, boolean source, String owner, boolean own, byte[] bytes) {
+
+    String display(Repo repo) {
+        String shown = path.toAbsolutePath().normalize().startsWith(repo.root()) ? repo.relative(path)
+                : path.toString().replace('\\', '/');
+        return inJar ? shown + "!/" + EffectiveConfig.ARCHUNIT_FILE : shown;
+    }
+
+    boolean editable(Repo repo) {
+        return source && !inJar && path.toAbsolutePath().normalize().startsWith(repo.root());
+    }
+
+    /** Decoded as ArchUnit loads the file, with {@code Properties.load(InputStream)}: ISO 8859-1. */
+    Map<String, String> values() {
+        return PropertiesText.values(new String(bytes, StandardCharsets.ISO_8859_1), path.toString());
+    }
+
+    String text() {
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException e) {
+            throw new SetupException("cannot read " + path + " as UTF-8; convert it to UTF-8, then run this command"
+                    + " again");
+        }
+    }
+}
+
+record TestRuntime(Path workingDir, Path buildDir, List<ResourceRoot> roots) {
+}
+
 final class Versions {
 
     private Versions() {
@@ -1341,9 +1451,13 @@ record BuildResult(int exitCode, Path log) {
     }
 }
 
-/** {@code sourceSetsByModule} is filled by Gradle only, {@code surefireVersionByModule} by Maven only. */
+/**
+ * {@code sourceSetsByModule} is filled by Gradle only, {@code surefireVersionByModule} by Maven only. A module the build
+ * did not answer for has no {@code runtimeByModule} entry.
+ */
 record ClasspathQuery(BuildResult result, Map<String, ModuleClasspath> byModule,
-        Map<String, List<String>> sourceSetsByModule, Map<String, String> surefireVersionByModule) {
+        Map<String, List<String>> sourceSetsByModule, Map<String, String> surefireVersionByModule,
+        Map<String, TestRuntime> runtimeByModule) {
 
     /** Runs ArchUnit's {@code @ArchTest} fields but drops their results: 0 tests reported, and a violation passes. */
     static final String SUREFIRE_DROPPING_FIELD_TESTS = "3.5.3";
@@ -1356,7 +1470,9 @@ record ClasspathQuery(BuildResult result, Map<String, ModuleClasspath> byModule,
 final class Build {
 
     private static final String DEPENDENCY_LIST = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:list";
-    private static final String DEPENDENCY_FILE = "corral-setup-dependencies.txt";
+    private static final String DEPENDENCY_FILE = "corral-setup-dependencies-%s.txt";
+    private static final String BUILD_CLASSPATH = "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath";
+    private static final String CLASSPATH_FILE = "corral-setup-classpath-%s.txt";
     private static final String EFFECTIVE_POM = "org.apache.maven.plugins:maven-help-plugin:3.5.1:effective-pom";
     private static final String EFFECTIVE_POM_FILE = "corral-setup-effective-pom.xml";
     private static final Set<String> MAIN_SCOPES = Set.of("compile", "provided", "system");
@@ -1383,6 +1499,10 @@ final class Build {
                     }
                 }
                 p.tasks.register('corralSetupQuery') {
+                    dependsOn {
+                        def test = p.tasks.findByName('test')
+                        test instanceof org.gradle.api.tasks.testing.Test ? test.classpath : []
+                    }
                     doLast {
                         describe()
                         ['compileClasspath', 'testCompileClasspath', 'testRuntimeClasspath'].each { name ->
@@ -1393,6 +1513,37 @@ final class Build {
                                     if (id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier) {
                                         println "corral-setup|dep|${p.path}|${name}|${id.group}:${id.module}:${id.version}"
                                     }
+                                }
+                            }
+                        }
+                        def sourceSets = p.extensions.findByName('sourceSets')
+                        if (sourceSets != null) {
+                            sourceSets.each { set ->
+                                def output = set.output.resourcesDir
+                                set.resources.srcDirs.each { dir ->
+                                    println "corral-setup|resources|${p.path}|${set.name}|${output == null ? '' : output.absolutePath}|${dir.absolutePath}"
+                                }
+                            }
+                        }
+                        println "corral-setup|build-dir|${p.path}|${p.layout.buildDirectory.get().asFile.absolutePath}"
+                        def test = p.tasks.findByName('test')
+                        if (test instanceof org.gradle.api.tasks.testing.Test) {
+                            println "corral-setup|cwd|${p.path}|${test.workingDir.absolutePath}"
+                            test.classpath.files.each { file ->
+                                println "corral-setup|cp|${p.path}|${file.absolutePath}"
+                            }
+                        }
+                        def runtime = p.configurations.findByName('testRuntimeClasspath')
+                        if (runtime != null && runtime.canBeResolved) {
+                            runtime.incoming.artifacts.artifacts.each { artifact ->
+                                def id = artifact.id.componentIdentifier
+                                def thisBuild = id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier
+                                        && (id.build.hasProperty('buildPath') ? id.build.buildPath == ':' : id.build.isCurrentBuild())
+                                if (thisBuild) {
+                                    def fixtures = artifact.variant.capabilities.any { it.name.endsWith('-test-fixtures') }
+                                    println "corral-setup|project-artifact|${p.path}|${id.projectPath}|${fixtures ? 'testFixtures' : 'main'}|${artifact.file.absolutePath}"
+                                } else {
+                                    println "corral-setup|artifact|${p.path}|${id.displayName}|${artifact.file.absolutePath}"
                                 }
                             }
                         }
@@ -1425,7 +1576,25 @@ final class Build {
     }
 
     static ClasspathQuery compileAndQuery(Repo repo) {
-        return repo.tool() == BuildTool.MAVEN ? mavenQuery(repo) : gradleQuery(repo);
+        if (repo.tool() == BuildTool.MAVEN) {
+            return mavenQuery(repo, List.of("test-compile"));
+        }
+        return gradleOutput(repo, runGradle(repo.root(), repo.wrapper(), QUERY_SCRIPT, List.of(),
+                List.of("testClasses", "corralSetupQuery")));
+    }
+
+    static ClasspathQuery runTestsAndQuery(Repo repo, List<String> testClasses, Map<String, String> systemProperties) {
+        if (testClasses.isEmpty()) {
+            throw new SetupException("no test classes to run");
+        }
+        if (repo.tool() == BuildTool.MAVEN) {
+            List<String> args = new ArrayList<>(mavenTestArgs(testClasses));
+            systemProperties.forEach((key, value) -> args.add("-D" + key + "=" + value));
+            return mavenQuery(repo, args);
+        }
+        return gradleOutput(repo, runGradle(repo.root(), repo.wrapper(),
+                testScript(testClasses, systemProperties) + QUERY_SCRIPT, List.of("--no-build-cache", "--continue"),
+                List.of("test", "corralSetupQuery")));
     }
 
     static BuildResult runTests(Repo repo, List<String> testClasses, Map<String, String> systemProperties) {
@@ -1446,11 +1615,16 @@ final class Build {
             return runGradle(repo.root(), repo.wrapper(), testScript(testClasses, systemProperties),
                     List.of("--no-build-cache", "--continue"), List.of("test"));
         }
-        List<String> args = new ArrayList<>(List.of("-B", "-fae", "test", "-Dtest=" + String.join(",", testClasses),
-                "-Dsurefire.failIfNoSpecifiedTests=false", "-Dmaven.test.failure.ignore=true"));
+        List<String> args = new ArrayList<>(List.of("-B", "-fae"));
+        args.addAll(mavenTestArgs(testClasses));
         args.addAll(mavenOptions);
         systemProperties.forEach((key, value) -> args.add("-D" + key + "=" + value));
         return run(repo.root(), command(repo.wrapper(), args));
+    }
+
+    private static List<String> mavenTestArgs(List<String> testClasses) {
+        return List.of("test", "-Dtest=" + String.join(",", testClasses), "-Dsurefire.failIfNoSpecifiedTests=false",
+                "-Dmaven.test.failure.ignore=true");
     }
 
     static List<Module> gradleProjects(Path root, List<String> wrapper) {
@@ -1477,58 +1651,181 @@ final class Build {
         return List.copyOf(modules);
     }
 
-    private static ClasspathQuery mavenQuery(Repo repo) {
-        for (Module module : repo.modules()) {
-            deleteIfExists(dependencyFile(module));
+    private static ClasspathQuery mavenQuery(Repo repo, List<String> phase) {
+        Path effectivePom;
+        try {
+            effectivePom = Files.createTempFile("corral-setup-", "-" + EFFECTIVE_POM_FILE);
+            Files.delete(effectivePom);
+        } catch (IOException e) {
+            throw new SetupException("cannot create a file for the effective POM: " + e.getMessage());
         }
-        Path effectivePom = repo.root().resolve("target").resolve(EFFECTIVE_POM_FILE);
-        deleteIfExists(effectivePom);
-        // Pass ${project.build.directory} literally; Maven expands it per module, and to the root's for effective-pom,
-        // which runs once for the whole reactor.
-        List<String> args = new ArrayList<>(List.of("-B", "-fae", "test-compile", DEPENDENCY_LIST, "-DincludeScope=test",
-                "-DoutputFile=${project.build.directory}/" + DEPENDENCY_FILE, "-DappendOutput=false",
-                EFFECTIVE_POM, "-Doutput=${project.build.directory}/" + EFFECTIVE_POM_FILE));
+        String invocation = UUID.randomUUID().toString();
+        String dependencyFile = DEPENDENCY_FILE.formatted(invocation);
+        String classpathFile = CLASSPATH_FILE.formatted(invocation);
+        // Keep the effective POM first: the build directories must be known when a later goal fails or times out.
+        // Pass ${project.build.directory} literally; Maven expands it per module.
+        List<String> args = new ArrayList<>(List.of("-B", "-fae", EFFECTIVE_POM, "-Doutput=" + effectivePom));
+        args.addAll(phase);
+        args.addAll(List.of(DEPENDENCY_LIST, "-DincludeScope=test",
+                "-DoutputFile=${project.build.directory}/" + dependencyFile, "-DappendOutput=false",
+                BUILD_CLASSPATH, "-Dmdep.outputFile=${project.build.directory}/" + classpathFile));
         BuildResult result = run(repo.root(), command(repo.wrapper(), args));
+        Map<String, MavenLayout> layouts = Map.of();
+        try {
+            layouts = Files.isRegularFile(effectivePom) ? mavenLayouts(repo, effectivePom) : Map.of();
+        } catch (SetupException e) {
+            if (result.failure().isEmpty()) {
+                throw e;
+            }
+        } finally {
+            deleteIfExists(effectivePom);
+        }
         Map<String, ModuleClasspath> byModule = new LinkedHashMap<>();
+        Map<String, String> surefire = new LinkedHashMap<>();
         for (Module module : repo.modules()) {
-            Path file = dependencyFile(module);
-            if (Files.isRegularFile(file)) {
-                byModule.put(module.name(), mavenClasspath(ModuleScan.read(file)));
+            MavenLayout layout = layouts.getOrDefault(module.name(), MavenLayout.defaults(module));
+            consume(layout.directory().resolve(dependencyFile))
+                    .ifPresent(listing -> byModule.put(module.name(), mavenClasspath(listing)));
+            if (layout.surefire() != null) {
+                surefire.put(module.name(), layout.surefire());
             }
         }
-        Map<String, String> surefire = Files.isRegularFile(effectivePom) ? surefireVersions(repo, effectivePom) : Map.of();
-        return new ClasspathQuery(result, byModule, Map.of(), surefire);
+        return new ClasspathQuery(result, byModule, Map.of(), surefire, mavenRuntimes(repo, layouts, classpathFile));
     }
 
-    private static Path dependencyFile(Module module) {
-        return module.dir().resolve("target").resolve(DEPENDENCY_FILE);
+    /** The answer file's text, deleted once read; empty when this invocation's build did not write it. */
+    private static Optional<String> consume(Path answer) {
+        if (!Files.isRegularFile(answer)) {
+            return Optional.empty();
+        }
+        String text = ModuleScan.read(answer);
+        deleteIfExists(answer);
+        return Optional.of(text);
     }
 
-    /** A module whose build directory is not {@code target} gets no version, so no Surefire stop either. */
-    private static Map<String, String> surefireVersions(Repo repo, Path effectivePom) {
+    /** {@code surefire} is null when the build declares no Surefire; {@code testWorkingDir} is the forked JVM's. */
+    private record MavenLayout(String surefire, Path testWorkingDir, Path directory, Path classes, Path testClasses,
+            List<Path> resources, List<Path> testResources) {
+
+        static MavenLayout defaults(Module module) {
+            Path target = module.dir().resolve("target");
+            return new MavenLayout(null, module.dir(), target, target.resolve("classes"),
+                    target.resolve("test-classes"), List.of(module.dir().resolve("src/main/resources")),
+                    List.of(module.dir().resolve("src/test/resources")));
+        }
+    }
+
+    /** A project's build directory belongs to the module whose directory is its longest prefix. */
+    private static Map<String, MavenLayout> mavenLayouts(Repo repo, Path effectivePom) {
         Element root = Xml.parse(effectivePom);
         List<Element> projects = root.getNodeName().equals("projects") ? Xml.children(root, "project") : List.of(root);
-        Map<Path, String> byBuildDirectory = new LinkedHashMap<>();
+        Map<String, MavenLayout> byModule = new LinkedHashMap<>();
         for (Element project : projects) {
             for (Element build : Xml.children(project, "build")) {
                 String directory = Xml.childText(build, "directory");
+                Optional<Module> owner = directory.isEmpty() ? Optional.empty() : repo.modules().stream()
+                        .filter(module -> realPath(Path.of(directory)).startsWith(realPath(module.dir())))
+                        .max(Comparator.comparingInt(module -> realPath(module.dir()).getNameCount()));
+                if (owner.isEmpty()) {
+                    continue;
+                }
+                MavenLayout defaults = MavenLayout.defaults(owner.get());
+                String surefire = null;
+                Path testWorkingDir = defaults.testWorkingDir();
                 for (Element plugins : Xml.children(build, "plugins")) {
                     for (Element plugin : Xml.children(plugins, "plugin")) {
-                        if (!directory.isEmpty() && Xml.childText(plugin, "artifactId").equals("maven-surefire-plugin")) {
-                            byBuildDirectory.put(realPath(Path.of(directory)), Xml.childText(plugin, "version"));
+                        if (Xml.childText(plugin, "artifactId").equals("maven-surefire-plugin")) {
+                            surefire = Xml.childText(plugin, "version");
+                            List<Element> configurations = new ArrayList<>(Xml.children(plugin, "configuration"));
+                            for (Element executions : Xml.children(plugin, "executions")) {
+                                for (Element execution : Xml.children(executions, "execution")) {
+                                    if (Xml.childText(execution, "id").equals("default-test")) {
+                                        configurations.addAll(Xml.children(execution, "configuration"));
+                                    }
+                                }
+                            }
+                            for (Element configuration : configurations) {
+                                String workingDirectory = Xml.childText(configuration, "workingDirectory");
+                                if (!workingDirectory.isEmpty()) {
+                                    testWorkingDir = inRepo(repo.root(), owner.get().dir().resolve(workingDirectory));
+                                }
+                            }
                         }
                     }
                 }
-            }
-        }
-        Map<String, String> byModule = new LinkedHashMap<>();
-        for (Module module : repo.modules()) {
-            String version = byBuildDirectory.get(realPath(module.dir().resolve("target")));
-            if (version != null) {
-                byModule.put(module.name(), version);
+                byModule.put(owner.get().name(), new MavenLayout(surefire, testWorkingDir,
+                        Build.inRepo(repo.root(), Path.of(directory)),
+                        pathOr(repo, Xml.childText(build, "outputDirectory"), defaults.classes()),
+                        pathOr(repo, Xml.childText(build, "testOutputDirectory"), defaults.testClasses()),
+                        directories(repo, build, "resources", "resource", defaults.resources()),
+                        directories(repo, build, "testResources", "testResource", defaults.testResources())));
             }
         }
         return byModule;
+    }
+
+    private static Path pathOr(Repo repo, String text, Path fallback) {
+        return text.isEmpty() ? fallback : inRepo(repo.root(), Path.of(text));
+    }
+
+    private static List<Path> directories(Repo repo, Element build, String group, String item, List<Path> fallback) {
+        List<Path> found = new ArrayList<>();
+        for (Element list : Xml.children(build, group)) {
+            for (Element resource : Xml.children(list, item)) {
+                String directory = Xml.childText(resource, "directory");
+                if (!directory.isEmpty()) {
+                    found.add(inRepo(repo.root(), Path.of(directory)));
+                }
+            }
+        }
+        return found.isEmpty() ? fallback : List.copyOf(found);
+    }
+
+    /**
+     * A reactor module on the classpath appears as its output directory once {@code test-compile} ran in the same
+     * build; it is read from its resource source directories instead.
+     */
+    private static Map<String, TestRuntime> mavenRuntimes(Repo repo, Map<String, MavenLayout> layouts,
+            String classpathFile) {
+        Map<Path, ResourceRoot> outputs = new LinkedHashMap<>();
+        for (Module module : repo.modules()) {
+            MavenLayout layout = layouts.getOrDefault(module.name(), MavenLayout.defaults(module));
+            outputs.put(realPath(layout.classes()),
+                    new ResourceRoot(module.name(), false, layout.classes(), layout.resources()));
+            outputs.put(realPath(layout.testClasses()),
+                    new ResourceRoot(module.name(), false, layout.testClasses(), layout.testResources()));
+        }
+        Map<String, TestRuntime> runtimes = new LinkedHashMap<>();
+        for (Module module : repo.modules()) {
+            MavenLayout layout = layouts.getOrDefault(module.name(), MavenLayout.defaults(module));
+            Optional<String> answer = consume(layout.directory().resolve(classpathFile));
+            if (answer.isEmpty()) {
+                continue;
+            }
+            List<ResourceRoot> roots = new ArrayList<>(List.of(
+                    new ResourceRoot(module.name(), true, layout.testClasses(), layout.testResources()),
+                    new ResourceRoot(module.name(), true, layout.classes(), layout.resources())));
+            for (String entry : answer.get().strip().split(Pattern.quote(File.pathSeparator))) {
+                if (entry.isBlank()) {
+                    continue;
+                }
+                Path path = inRepo(repo.root(), Path.of(entry.strip()));
+                ResourceRoot sibling = outputs.get(realPath(path));
+                roots.add(sibling != null ? sibling
+                        : new ResourceRoot(String.valueOf(path.getFileName()), false, null, List.of(path)));
+            }
+            runtimes.put(module.name(),
+                    new TestRuntime(layout.testWorkingDir(), layout.directory(), List.copyOf(roots)));
+        }
+        return runtimes;
+    }
+
+    /** Maps a path the build printed, which may go through the repository's real path, into {@code root}. */
+    static Path inRepo(Path root, Path path) {
+        Path normalized = path.toAbsolutePath().normalize();
+        Path realRoot = realPath(root);
+        return normalized.startsWith(realRoot) && !normalized.startsWith(root)
+                ? root.resolve(realRoot.relativize(normalized).toString()) : normalized;
     }
 
     private static ModuleClasspath mavenClasspath(String listing) {
@@ -1556,12 +1853,11 @@ final class Build {
         return classpath(main, test, runtime);
     }
 
-    private static ClasspathQuery gradleQuery(Repo repo) {
-        BuildResult result = runGradle(repo.root(), repo.wrapper(), QUERY_SCRIPT, List.of(),
-                List.of("testClasses", "corralSetupQuery"));
+    private static ClasspathQuery gradleOutput(Repo repo, BuildResult result) {
         Map<String, Map<String, Set<Coordinate>>> found = new LinkedHashMap<>();
         Map<String, List<String>> sourceSets = new LinkedHashMap<>();
-        for (String line : logLines(result.log())) {
+        List<String> lines = logLines(result.log());
+        for (String line : lines) {
             int bar = line.indexOf('|', PROJECT_LINE.length());
             if (line.startsWith(PROJECT_LINE) && bar > PROJECT_LINE.length()) {
                 String path = line.substring(PROJECT_LINE.length(), bar);
@@ -1583,7 +1879,7 @@ final class Build {
                 configurations.getOrDefault("compileClasspath", Set.of()),
                 configurations.getOrDefault("testCompileClasspath", Set.of()),
                 configurations.getOrDefault("testRuntimeClasspath", Set.of()))));
-        return new ClasspathQuery(result, byModule, sourceSets, Map.of());
+        return new ClasspathQuery(result, byModule, sourceSets, Map.of(), GradleRuntimes.parse(repo.root(), lines));
     }
 
     private static ModuleClasspath classpath(Set<Coordinate> main, Set<Coordinate> test, Set<Coordinate> runtime) {
@@ -1739,7 +2035,7 @@ final class Build {
         }
     }
 
-    private static Path realPath(Path path) {
+    static Path realPath(Path path) {
         try {
             return path.toRealPath();
         } catch (IOException e) {
@@ -1753,6 +2049,121 @@ final class Build {
         } catch (IOException e) {
             throw new SetupException("cannot delete " + file + ": " + e.getMessage());
         }
+    }
+}
+
+final class GradleRuntimes {
+
+    private static final String PROJECT = "corral-setup|project|";
+    private static final String RESOURCES = "corral-setup|resources|";
+    private static final String WORKING_DIR = "corral-setup|cwd|";
+    private static final String BUILD_DIR = "corral-setup|build-dir|";
+    private static final String CLASSPATH = "corral-setup|cp|";
+    private static final String PROJECT_ARTIFACT = "corral-setup|project-artifact|";
+    private static final String ARTIFACT = "corral-setup|artifact|";
+
+    private record ProjectSet(String project, String name) {
+    }
+
+    private GradleRuntimes() {
+    }
+
+    /**
+     * {@code root} is the repository as setup sees it; the build may print it through its real path. A project's own
+     * {@code test} and {@code main} resources are {@code own}; a sibling project or a jar is not, and neither is the
+     * project's own {@code testFixtures}, which reaches its tests as a dependency.
+     */
+    static Map<String, TestRuntime> parse(Path root, List<String> lines) {
+        Map<String, Path> projectDirs = new LinkedHashMap<>();
+        Map<ProjectSet, List<Path>> sourceDirs = new LinkedHashMap<>();
+        Map<Path, ProjectSet> outputs = new LinkedHashMap<>();
+        Map<String, Path> workingDirs = new LinkedHashMap<>();
+        Map<String, Path> buildDirs = new LinkedHashMap<>();
+        Map<String, List<Path>> classpaths = new LinkedHashMap<>();
+        Map<String, Map<Path, ProjectSet>> projectArtifacts = new LinkedHashMap<>();
+        Map<String, Map<Path, String>> artifacts = new LinkedHashMap<>();
+        for (String line : lines) {
+            if (line.startsWith(PROJECT)) {
+                String rest = line.substring(PROJECT.length());
+                int first = rest.indexOf('|');
+                int last = rest.lastIndexOf('|');
+                if (first > 0 && last > first) {
+                    projectDirs.put(rest.substring(0, first), path(rest.substring(first + 1, last)));
+                }
+            } else if (line.startsWith(RESOURCES)) {
+                String[] fields = line.substring(RESOURCES.length()).split("\\|", 4);
+                if (fields.length == 4) {
+                    ProjectSet set = new ProjectSet(fields[0], fields[1]);
+                    sourceDirs.computeIfAbsent(set, key -> new ArrayList<>()).add(path(fields[3]));
+                    if (!fields[2].isEmpty()) {
+                        outputs.put(path(fields[2]), set);
+                    }
+                }
+            } else if (line.startsWith(WORKING_DIR)) {
+                String[] fields = line.substring(WORKING_DIR.length()).split("\\|", 2);
+                if (fields.length == 2) {
+                    workingDirs.put(fields[0], path(fields[1]));
+                }
+            } else if (line.startsWith(BUILD_DIR)) {
+                String[] fields = line.substring(BUILD_DIR.length()).split("\\|", 2);
+                if (fields.length == 2) {
+                    buildDirs.put(fields[0], path(fields[1]));
+                }
+            } else if (line.startsWith(CLASSPATH)) {
+                String[] fields = line.substring(CLASSPATH.length()).split("\\|", 2);
+                if (fields.length == 2) {
+                    classpaths.computeIfAbsent(fields[0], key -> new ArrayList<>()).add(path(fields[1]));
+                }
+            } else if (line.startsWith(PROJECT_ARTIFACT)) {
+                String[] fields = line.substring(PROJECT_ARTIFACT.length()).split("\\|", 4);
+                if (fields.length == 4) {
+                    projectArtifacts.computeIfAbsent(fields[0], key -> new LinkedHashMap<>())
+                            .put(path(fields[3]), new ProjectSet(fields[1], fields[2]));
+                }
+            } else if (line.startsWith(ARTIFACT)) {
+                String[] fields = line.substring(ARTIFACT.length()).split("\\|", 3);
+                if (fields.length == 3) {
+                    artifacts.computeIfAbsent(fields[0], key -> new LinkedHashMap<>()).put(path(fields[2]), fields[1]);
+                }
+            }
+        }
+        Map<String, TestRuntime> runtimes = new LinkedHashMap<>();
+        classpaths.forEach((project, files) -> {
+            List<ResourceRoot> roots = new ArrayList<>();
+            for (Path file : files) {
+                ProjectSet output = outputs.get(file);
+                ProjectSet artifact = projectArtifacts.getOrDefault(project, Map.of()).get(file);
+                if (output != null) {
+                    boolean own = output.project().equals(project)
+                            && (output.name().equals("test") || output.name().equals("main"));
+                    roots.add(new ResourceRoot(output.project(), own, Build.inRepo(root, file),
+                            inRepo(root, sourceDirs.getOrDefault(output, List.of()))));
+                } else if (artifact != null && sourceDirs.containsKey(artifact)) {
+                    roots.add(new ResourceRoot(artifact.project(), false, Build.inRepo(root, file),
+                            inRepo(root, sourceDirs.get(artifact))));
+                } else {
+                    String owner = artifact != null ? artifact.project()
+                            : artifacts.getOrDefault(project, Map.of()).getOrDefault(file, String.valueOf(file.getFileName()));
+                    roots.add(new ResourceRoot(owner, false, null, List.of(file)));
+                }
+            }
+            Path workingDir = workingDirs.getOrDefault(project, projectDirs.get(project));
+            Path buildDir = buildDirs.getOrDefault(project,
+                    projectDirs.containsKey(project) ? projectDirs.get(project).resolve("build") : null);
+            if (workingDir != null && buildDir != null) {
+                runtimes.put(project, new TestRuntime(Build.inRepo(root, workingDir), Build.inRepo(root, buildDir),
+                        List.copyOf(roots)));
+            }
+        });
+        return runtimes;
+    }
+
+    private static Path path(String text) {
+        return Path.of(text).normalize();
+    }
+
+    private static List<Path> inRepo(Path root, List<Path> paths) {
+        return paths.stream().map(path -> Build.inRepo(root, path)).toList();
     }
 }
 
@@ -2022,27 +2433,12 @@ enum Status { PASS, FAIL, UNVERIFIED }
 record LineResult(int number, Status status, String summary, List<String> details) {
 }
 
-record ModuleConfig(Module module, Path archunitFile, Map<String, String> archunit,
-        Path corralFile, Map<String, String> corral, Path storeDir) {
+final class PropertiesText {
 
-    static final String STORE_PATH_KEY = "freeze.store.default.path";
-    private static final String DEFAULT_STORE = "archunit_store";
-
-    static ModuleConfig read(Module module) {
-        Path archunitFile = module.dir().resolve("src/test/resources/archunit.properties");
-        Path corralFile = module.dir().resolve("src/test/resources/corral.properties");
-        Map<String, String> archunit = properties(archunitFile);
-        Map<String, String> corral = properties(corralFile);
-        String configured = archunit.getOrDefault(STORE_PATH_KEY, "");
-        Path storeDir = module.dir().resolve(configured.isBlank() ? DEFAULT_STORE : configured).normalize();
-        return new ModuleConfig(module, archunitFile, archunit, corralFile, corral, storeDir);
+    private PropertiesText() {
     }
 
-    private static Map<String, String> properties(Path file) {
-        if (!Files.isRegularFile(file)) {
-            return Map.of();
-        }
-        String text = ModuleScan.read(file);
+    static Map<String, String> values(String text, String file) {
         Properties properties = new Properties();
         try {
             properties.load(new StringReader(text.startsWith("﻿") ? text.substring(1) : text));
@@ -2053,6 +2449,246 @@ record ModuleConfig(Module module, Path archunitFile, Map<String, String> archun
         properties.stringPropertyNames().forEach(key -> values.put(key, properties.getProperty(key).strip()));
         return values;
     }
+
+    /** {@code value} as a properties value that reads back the same from bytes in any ASCII-compatible encoding. */
+    static String escape(String value) {
+        StringBuilder escaped = new StringBuilder();
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '\\' || (i == 0 && c == ' ')) {
+                escaped.append('\\').append(c);
+            } else if (c < 0x20 || c > 0x7E) {
+                escaped.append(String.format("\\u%04x", (int) c));
+            } else {
+                escaped.append(c);
+            }
+        }
+        return escaped.toString();
+    }
+}
+
+final class CorralSettings {
+
+    private CorralSettings() {
+    }
+
+    static Path file(Module module) {
+        return module.dir().resolve("src/test/resources/corral.properties");
+    }
+
+    static Map<String, String> read(Module module) {
+        Path file = file(module);
+        return Files.isRegularFile(file) ? PropertiesText.values(ModuleScan.read(file), file.toString()) : Map.of();
+    }
+}
+
+/**
+ * {@code copies} holds every archunit.properties on the module's test classpath in classpath order; ArchUnit reads
+ * only the first. A store path is resolved against {@code workingDir}, the test JVM's working directory.
+ */
+record EffectiveConfig(Module module, List<FoundFile> copies, Map<String, String> archunit, Path workingDir,
+        Path buildDir) {
+
+    static final String ARCHUNIT_FILE = "archunit.properties";
+    static final String STORE_PATH_KEY = "freeze.store.default.path";
+    static final String DEFAULT_STORE = "archunit_store";
+
+    Optional<FoundFile> effective() {
+        return copies.isEmpty() ? Optional.empty() : Optional.of(copies.get(0));
+    }
+
+    boolean inherited() {
+        return effective().isPresent() && !effective().get().own();
+    }
+
+    /** The first inherited copy that the module's own copy hides; empty unless the module reads its own copy. */
+    Optional<FoundFile> shadowed() {
+        if (effective().isEmpty() || !effective().get().own()) {
+            return Optional.empty();
+        }
+        return copies.stream().filter(copy -> !copy.own()).findFirst();
+    }
+
+    /** The path the effective copy names; blank when it names none and ArchUnit's default applies. */
+    String configuredStorePath() {
+        return archunit.getOrDefault(STORE_PATH_KEY, "");
+    }
+
+    String storePath() {
+        return configuredStorePath().isBlank() ? DEFAULT_STORE : configuredStorePath();
+    }
+
+    Path storeDir() {
+        return storeDirFor(storePath());
+    }
+
+    Path ownFile() {
+        return module.dir().resolve("src/test/resources").resolve(ARCHUNIT_FILE);
+    }
+
+    Path storeDirFor(String storePath) {
+        return workingDir.resolve(storePath).normalize();
+    }
+
+    String storePathOf(Path dir) {
+        return workingDir.relativize(dir).toString().replace('\\', '/');
+    }
+
+    /** A store directory in the build output is a copy the build made, unless the module reads it. */
+    boolean buildCopy(Path dir) {
+        return dir.startsWith(buildDir) && !dir.equals(storeDir());
+    }
+}
+
+final class EffectiveConfigs {
+
+    private final ClasspathQuery query;
+    private final Map<Module, EffectiveConfig> resolved = new LinkedHashMap<>();
+
+    private EffectiveConfigs(ClasspathQuery query) {
+        this.query = query;
+    }
+
+    static EffectiveConfigs of(ClasspathQuery query) {
+        return new EffectiveConfigs(query);
+    }
+
+    /** Throws {@link NoClasspathAnswer} when the build reported no test classpath for {@code module}. */
+    EffectiveConfig of(Module module) {
+        EffectiveConfig known = resolved.get(module);
+        if (known != null) {
+            return known;
+        }
+        TestRuntime runtime = query.runtimeByModule().get(module.name());
+        if (runtime == null) {
+            throw new NoClasspathAnswer(module.name() + ": the build did not report its test classpath"
+                    + query.result().failure().map(failure -> " (" + failure + ")").orElse("") + "; see "
+                    + query.result().log());
+        }
+        List<FoundFile> copies = runtime.roots().stream()
+                .map(root -> root.find(EffectiveConfig.ARCHUNIT_FILE)).flatMap(Optional::stream).toList();
+        EffectiveConfig config = new EffectiveConfig(module, copies,
+                copies.isEmpty() ? Map.of() : copies.get(0).values(), runtime.workingDir(), runtime.buildDir());
+        resolved.put(module, config);
+        return config;
+    }
+
+    /**
+     * The stores the other modules' tests read: a module the build reported a test runtime for, or one with test
+     * sources. {@code unknown} gets why the store of such a module is unknown.
+     */
+    Set<Path> storesOfOthers(Repo repo, Module module, List<String> unknown) {
+        Set<Path> stores = new LinkedHashSet<>();
+        for (Module other : repo.modules()) {
+            if (other.equals(module)
+                    || !(query.runtimeByModule().containsKey(other.name()) || other.hasTestCode())) {
+                continue;
+            }
+            try {
+                stores.add(of(other).storeDir());
+            } catch (NoClasspathAnswer e) {
+                unknown.add(e.getMessage());
+            } catch (SetupException e) {
+                unknown.add(other.name() + ": " + e.getMessage());
+            }
+        }
+        return stores;
+    }
+}
+
+/** {@code entries} maps each stored.rules key to its violation lines; {@code files} names every file in the directory. */
+record StoreState(String index, Map<String, List<String>> entries, Set<String> files) {
+}
+
+final class FreezeStores {
+
+    static final String INDEX = "stored.rules";
+
+    private FreezeStores() {
+    }
+
+    /** Every directory in the module that holds a stored.rules, outside build outputs, nested modules and checkouts. */
+    static List<Path> find(Repo repo, Module module) {
+        Path top = module.dir();
+        Set<Path> nested = nested(repo, module);
+        List<Path> found = new ArrayList<>();
+        if (!Files.isDirectory(top)) {
+            return found;
+        }
+        try {
+            Files.walkFileTree(top, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    if (dir.equals(top)) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    return skipped(dir, nested) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (attrs.isRegularFile() && file.getFileName().toString().equals(INDEX)) {
+                        found.add(file.getParent());
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            throw new SetupException("cannot scan " + top + ": " + e.getMessage());
+        }
+        Collections.sort(found);
+        return found;
+    }
+
+    /** Whether {@link #find} looks in {@code dir}. */
+    static boolean scanned(Repo repo, Module module, Path dir) {
+        if (!dir.startsWith(module.dir())) {
+            return false;
+        }
+        Set<Path> nested = nested(repo, module);
+        for (Path step = dir; !step.equals(module.dir()); step = step.getParent()) {
+            if (skipped(step, nested)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static Set<Path> nested(Repo repo, Module module) {
+        return repo.modules().stream().map(Module::dir)
+                .filter(dir -> !dir.equals(module.dir()) && dir.startsWith(module.dir())).collect(Collectors.toSet());
+    }
+
+    private static boolean skipped(Path dir, Set<Path> nested) {
+        return Marker.SKIPPED_DIRECTORIES.contains(dir.getFileName().toString()) || nested.contains(dir)
+                || Files.exists(dir.resolve(".git"));
+    }
+
+    static Map<Path, StoreState> snapshot(Repo repo, Module module) {
+        Map<Path, StoreState> states = new TreeMap<>();
+        for (Path dir : find(repo, module)) {
+            states.put(dir, state(dir));
+        }
+        return states;
+    }
+
+    static StoreState state(Path dir) {
+        Set<String> files = new TreeSet<>();
+        try (Stream<Path> list = Files.list(dir)) {
+            list.filter(Files::isRegularFile).forEach(file -> files.add(file.getFileName().toString()));
+        } catch (IOException e) {
+            throw new SetupException("cannot list " + dir + ": " + e.getMessage());
+        }
+        return new StoreState(ModuleScan.read(dir.resolve(INDEX)), Store.violations(dir).orElse(Map.of()), files);
+    }
+
+    static long nonCorral(Collection<String> keys) {
+        return keys.stream().filter(key -> !key.startsWith("corral.")).count();
+    }
+}
+
+/** {@code directory} is relative to the repository root; null is the root itself. */
+record RunStep(List<String> lines, String directory) {
 }
 
 final class Ci {
@@ -2065,6 +2701,7 @@ final class Ci {
             + "(?:=true)?(?=[\\s\"']|$)|(?:^|\\s)(?:-x|--exclude-task)(?:\\s+|=):?test(?=[\\s\"']|$)");
     private static final Pattern RUN = Pattern.compile("^\\s*(?:-\\s+)?(run):(.*)$");
     private static final Pattern BLOCK_SCALAR = Pattern.compile("^[|>][-+0-9]*$");
+    private static final Pattern WORKING_DIRECTORY = Pattern.compile("^\\s*(?:-\\s+)?working-directory:\\s*(.*)$");
 
     private Ci() {
     }
@@ -2099,29 +2736,111 @@ final class Ci {
 
     /** The shell lines of the {@code run:} steps in {@code lines}, in order; step names and other keys are left out. */
     static List<String> runLines(List<String> lines) {
-        List<String> commands = new ArrayList<>();
+        return runSteps(lines, null).stream().flatMap(step -> step.lines().stream()).toList();
+    }
+
+    /**
+     * The {@code run:} steps in {@code lines}, with backslash continuations joined, each in the
+     * {@code working-directory} it or its job's defaults set, else {@code inherited}; null means the repository root.
+     */
+    static List<RunStep> runSteps(List<String> lines, String inherited) {
+        List<List<String>> commands = new ArrayList<>();
+        List<String> directories = new ArrayList<>();
+        String jobDirectory = inherited;
+        List<String> step = null;
+        String stepDirectory = null;
+        boolean inItem = false;
+        int stepsIndent = -1;
+        int itemIndent = -1;
         int blockKeyColumn = -1;
         for (String raw : lines) {
             String trimmed = raw.strip();
             int indent = raw.length() - raw.stripLeading().length();
             if (blockKeyColumn >= 0 && (trimmed.isEmpty() || indent > blockKeyColumn)) {
                 if (!trimmed.isEmpty()) {
-                    commands.add(trimmed);
+                    addLine(step, trimmed);
                 }
                 continue;
             }
             blockKeyColumn = -1;
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            if (stepsIndent >= 0 && (indent < stepsIndent || indent == stepsIndent && !trimmed.startsWith("-"))) {
+                stepsIndent = -1;
+                inItem = false;
+            }
+            if (trimmed.equals("steps:")) {
+                stepsIndent = indent;
+                itemIndent = -1;
+                continue;
+            }
+            if (stepsIndent >= 0 && trimmed.startsWith("-") && (itemIndent < 0 || indent == itemIndent)) {
+                itemIndent = indent;
+                inItem = true;
+                step = null;
+                stepDirectory = null;
+            }
+            Matcher directory = WORKING_DIRECTORY.matcher(raw);
+            if (directory.matches()) {
+                String value = unquoted(directory.group(1).strip());
+                if (inItem) {
+                    stepDirectory = value;
+                    if (step != null) {
+                        directories.set(directories.size() - 1, value);
+                    }
+                } else {
+                    jobDirectory = value;
+                }
+                continue;
+            }
             Matcher run = RUN.matcher(raw);
-            if (run.matches()) {
+            if (inItem && run.matches()) {
+                step = new ArrayList<>();
+                commands.add(step);
+                directories.add(stepDirectory);
                 String value = run.group(2).strip();
                 if (BLOCK_SCALAR.matcher(value).matches()) {
                     blockKeyColumn = run.start(1);
                 } else if (!value.isEmpty()) {
-                    commands.add(value);
+                    step.add(value);
                 }
             }
         }
-        return commands;
+        List<RunStep> steps = new ArrayList<>();
+        for (int i = 0; i < commands.size(); i++) {
+            steps.add(new RunStep(commands.get(i), directories.get(i) != null ? directories.get(i) : jobDirectory));
+        }
+        return steps;
+    }
+
+    /** The {@code working-directory} that a workflow's own {@code defaults} set for every job, or null. */
+    static String workflowDirectory(String workflow) {
+        for (String raw : workflow.split("\\R")) {
+            if (raw.strip().equals("jobs:")) {
+                break;
+            }
+            Matcher directory = WORKING_DIRECTORY.matcher(raw);
+            if (directory.matches()) {
+                return unquoted(directory.group(1).strip());
+            }
+        }
+        return null;
+    }
+
+    private static String unquoted(String value) {
+        return value.length() > 1 && (value.startsWith("'") && value.endsWith("'")
+                || value.startsWith("\"") && value.endsWith("\"")) ? value.substring(1, value.length() - 1) : value;
+    }
+
+    private static void addLine(List<String> step, String line) {
+        int last = step.size() - 1;
+        if (last >= 0 && step.get(last).endsWith("\\")) {
+            String continued = step.get(last);
+            step.set(last, continued.substring(0, continued.length() - 1) + " " + line);
+        } else {
+            step.add(line);
+        }
     }
 
     static List<Path> otherCiFiles(Path root) {
@@ -2129,10 +2848,272 @@ final class Ci {
     }
 }
 
+/**
+ * The step forms that fail when {@code git status --porcelain} prints a change: {@code test -z "$(git status ...)"},
+ * {@code if [ -n "$(git status ...)" ]; then ... exit 1}, or either test on a variable assigned the output.
+ */
+final class GuardStep {
+
+    static final String GIT_STATUS = "git status --porcelain";
+    private static final String GIT = "git status";
+    private static final String SHELL_OPERATORS = ")|;&<>";
+    private static final String TEST = "(?:test|\\[|\\[\\[)\\s+";
+    private static final String TEST_END = "\"?\\s*(?:\\]|\\]\\])?\\s*";
+    private static final String THEN = "(?:;\\s*then)?\\s*";
+    private static final Pattern EMPTY_OUTPUT = Pattern.compile("\\s*" + TEST + "-z\\s+\"?\\$\\(");
+    private static final Pattern IF_OUTPUT = Pattern.compile("\\s*if\\s+" + TEST + "-n\\s+\"?\\$\\(");
+    private static final Pattern ASSIGNED = Pattern.compile("\\s*(?:export\\s+|local\\s+)?([A-Za-z_]\\w*)=\"?\\$\\(");
+    private static final Pattern TEST_ENDS = Pattern.compile("\\)" + TEST_END);
+    private static final Pattern IF_ENDS = Pattern.compile("\\)" + TEST_END + THEN);
+    private static final Pattern ASSIGNMENT_ENDS = Pattern.compile("\\)\"?\\s*");
+    private static final Pattern EXIT_NON_ZERO = Pattern.compile("\\s*exit\\s+[1-9]\\d*\\s*");
+    private static final Pattern BRANCH_ENDS = Pattern.compile("\\s*(?:fi|else|elif)\\b.*");
+
+    private GuardStep() {
+    }
+
+    /** Whether {@code step} fails when the status command at {@code status} on its line {@code index} prints. */
+    static boolean failsOnOutput(List<String> step, int index, int status) {
+        String line = step.get(index);
+        String before = line.substring(0, status);
+        String after = line.substring(end(line, status));
+        if (EMPTY_OUTPUT.matcher(before).matches()) {
+            return TEST_ENDS.matcher(after).matches();
+        }
+        if (IF_OUTPUT.matcher(before).matches()) {
+            return IF_ENDS.matcher(after).matches() && exitsInBranch(step, index + 1);
+        }
+        Matcher assigned = ASSIGNED.matcher(before);
+        if (!assigned.matches() || !ASSIGNMENT_ENDS.matcher(after).matches()) {
+            return false;
+        }
+        String variable = Pattern.quote(assigned.group(1));
+        String reference = "\"?\\$(?:" + variable + "|\\{" + variable + "\\})";
+        Pattern empty = Pattern.compile("\\s*" + TEST + "-z\\s+" + reference + TEST_END);
+        Pattern nonEmpty = Pattern.compile("\\s*if\\s+" + TEST + "-n\\s+" + reference + TEST_END + THEN);
+        for (int next = index + 1; next < step.size(); next++) {
+            if (empty.matcher(step.get(next)).matches()) {
+                return true;
+            }
+            if (nonEmpty.matcher(step.get(next)).matches()) {
+                return exitsInBranch(step, next + 1);
+            }
+        }
+        return false;
+    }
+
+    private static boolean exitsInBranch(List<String> step, int from) {
+        for (int i = from; i < step.size(); i++) {
+            if (BRANCH_ENDS.matcher(step.get(i)).matches()) {
+                return false;
+            }
+            if (EXIT_NON_ZERO.matcher(step.get(i)).matches()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The words after {@code git status} in the command at {@code status}, quotes removed. */
+    static List<String> arguments(String line, int status) {
+        List<String> words = new ArrayList<>();
+        StringBuilder word = null;
+        char quote = 0;
+        for (char c : line.substring(status + GIT.length(), end(line, status)).toCharArray()) {
+            if (quote != 0) {
+                if (c == quote) {
+                    quote = 0;
+                } else {
+                    word.append(c);
+                }
+            } else if (c == '\'' || c == '"') {
+                quote = c;
+                word = word == null ? new StringBuilder() : word;
+            } else if (Character.isWhitespace(c)) {
+                if (word != null) {
+                    words.add(word.toString());
+                    word = null;
+                }
+            } else {
+                word = word == null ? new StringBuilder() : word;
+                word.append(c);
+            }
+        }
+        if (word != null) {
+            words.add(word.toString());
+        }
+        return words;
+    }
+
+    /** Where the command at {@code from} ends: its first unquoted operator, less a redirect's descriptor number. */
+    private static int end(String line, int from) {
+        char quote = 0;
+        for (int i = from; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (quote != 0) {
+                quote = c == quote ? 0 : quote;
+            } else if (c == '\'' || c == '"') {
+                quote = c;
+            } else if (SHELL_OPERATORS.indexOf(c) >= 0) {
+                int descriptor = i;
+                while ((c == '<' || c == '>') && descriptor > from && Character.isDigit(line.charAt(descriptor - 1))) {
+                    descriptor--;
+                }
+                return Character.isWhitespace(line.charAt(descriptor - 1)) ? descriptor : i;
+            }
+        }
+        return line.length();
+    }
+}
+
+/**
+ * Runs a workflow's {@code git status} arguments in a scratch repository that holds each store as a build leaves it:
+ * stored.rules and the store's existing files changed, new violation files under ArchUnit's and Corral's names
+ * added. Git itself decides what the command lists.
+ */
+final class StatusProbe implements AutoCloseable {
+
+    enum Coverage { LISTS_EVERY_FILE, MISSES_A_FILE, UNKNOWN }
+
+    /** ArchUnit names a new violation file with a random UUID, Corral's store with the rule's id. */
+    private static final List<String> NEW_VIOLATION_FILES =
+            List.of("00000000-0000-0000-0000-000000000000", "corral.logging.no-system-out");
+    private static final int GIT_TIMEOUT_SECONDS = 30;
+
+    private record Invocation(List<String> arguments, String directory) {
+    }
+
+    private final Path root;
+    private final List<String> stores;
+    private final List<String> tracked = new ArrayList<>();
+    private final List<String> untracked = new ArrayList<>();
+    private final Map<Invocation, Coverage> results = new LinkedHashMap<>();
+    private Path scratch;
+
+    /** {@code stores} are the repository-relative store directories of the repository at {@code root}. */
+    StatusProbe(Path root, Collection<String> stores) {
+        this.root = root;
+        this.stores = List.copyOf(stores);
+    }
+
+    /** {@code directory} is the repository-relative directory the command runs in; null is the root. */
+    Coverage covers(List<String> arguments, String directory) {
+        if (Stream.concat(arguments.stream(), Stream.ofNullable(directory))
+                .anyMatch(word -> word.contains("$") || word.contains("`"))) {
+            return Coverage.UNKNOWN;
+        }
+        return results.computeIfAbsent(new Invocation(List.copyOf(arguments), directory), this::run);
+    }
+
+    private Coverage run(Invocation invocation) {
+        Path repo = repository();
+        Path directory = repo.resolve(invocation.directory() == null ? "" : invocation.directory()).normalize();
+        if (!directory.startsWith(repo)) {
+            return Coverage.UNKNOWN;
+        }
+        try {
+            Files.createDirectories(directory);
+        } catch (IOException e) {
+            return Coverage.UNKNOWN;
+        }
+        List<String> command = new ArrayList<>(List.of("-c", "core.quotePath=false", "-c", "status.relativePaths=false",
+                "status"));
+        command.addAll(invocation.arguments());
+        Optional<String> output = git(directory, command);
+        if (output.isEmpty()) {
+            return Coverage.UNKNOWN;
+        }
+        List<String> records = List.of(output.get().split("[\\n\\x00]"));
+        boolean every = Stream.concat(tracked.stream(), untracked.stream())
+                .allMatch(file -> records.stream().anyMatch(record -> record.equals(file)
+                        || record.endsWith(" " + file) || record.endsWith("\t" + file)));
+        return every ? Coverage.LISTS_EVERY_FILE : Coverage.MISSES_A_FILE;
+    }
+
+    private Path repository() {
+        if (scratch != null) {
+            return scratch.resolve("repo");
+        }
+        try {
+            scratch = Files.createTempDirectory("corral-setup-guard-");
+            Files.createFile(scratch.resolve("gitconfig"));
+            Path repo = Files.createDirectory(scratch.resolve("repo"));
+            for (String store : stores) {
+                Path dir = repo.resolve(store).normalize();
+                if (!dir.startsWith(repo) || dir.equals(repo)) {
+                    throw new SetupException("the freeze store " + store + " lies outside the repository");
+                }
+                tracked.add(store + "/" + FreezeStores.INDEX);
+                if (Files.isDirectory(root.resolve(store))) {
+                    FreezeStores.state(root.resolve(store)).files().stream()
+                            .filter(name -> !name.equals(FreezeStores.INDEX))
+                            .forEach(name -> tracked.add(store + "/" + name));
+                }
+                NEW_VIOLATION_FILES.forEach(name -> untracked.add(store + "/" + name));
+            }
+            for (String file : tracked) {
+                Files.createDirectories(repo.resolve(file).getParent());
+                Files.writeString(repo.resolve(file), "recorded\n");
+            }
+            List<String> add = new ArrayList<>(List.of("add", "--"));
+            add.addAll(tracked);
+            if (git(repo, List.of("init", "-q")).isEmpty() || git(repo, add).isEmpty()) {
+                throw new SetupException("git could not set up a scratch repository in " + scratch);
+            }
+            for (String file : tracked) {
+                Files.writeString(repo.resolve(file), "changed\n");
+            }
+            for (String file : untracked) {
+                Files.createDirectories(repo.resolve(file).getParent());
+                Files.writeString(repo.resolve(file), "a violation\n");
+            }
+            return repo;
+        } catch (IOException e) {
+            throw new SetupException("cannot create a scratch repository: " + e.getMessage());
+        }
+    }
+
+    /** Git's standard output, or empty when it fails or times out; the person's own git configuration is not read. */
+    private Optional<String> git(Path directory, List<String> arguments) {
+        List<String> command = new ArrayList<>(List.of("git"));
+        command.addAll(arguments);
+        Path output = scratch.resolve("git-output");
+        ProcessBuilder builder = new ProcessBuilder(command).directory(directory.toFile())
+                .redirectOutput(output.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
+        builder.environment().put("GIT_CONFIG_GLOBAL", scratch.resolve("gitconfig").toString());
+        builder.environment().put("GIT_CONFIG_NOSYSTEM", "1");
+        try {
+            Process process = builder.start();
+            if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return Optional.empty();
+            }
+            return process.exitValue() == 0 ? Optional.of(Files.readString(output)) : Optional.empty();
+        } catch (IOException e) {
+            return Optional.empty();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
+        }
+    }
+
+    @Override
+    public void close() {
+        if (scratch != null) {
+            try {
+                TemporaryFiles.deleteTree(scratch);
+            } catch (IOException e) {
+                // a scratch directory left in the temporary directory changes nothing
+            }
+        }
+    }
+}
+
 final class FilesChecks {
 
-    private static final String FORMAT_CLASS = "io.github.milczekt1.corral.format.AgentFriendlyFailureDisplayFormat";
-    private static final List<String> STORE_WRITE_SWITCHES = List.of("freeze.store.default.allowStoreCreation",
+    static final String FORMAT_KEY = "failureDisplayFormat";
+    static final String FORMAT_CLASS = "io.github.milczekt1.corral.format.AgentFriendlyFailureDisplayFormat";
+    static final List<String> STORE_WRITE_SWITCHES = List.of("freeze.store.default.allowStoreCreation",
             "freeze.store.default.allowStoreUpdate", "freeze.refreeze");
     private static final Set<String> CORRAL_KEYS = Set.of("corral.base-package", "corral.property-prefix",
             "corral.ignore-patterns.fail", "corral.generated-sources");
@@ -2146,39 +3127,62 @@ final class FilesChecks {
     private FilesChecks() {
     }
 
-    static LineResult line2(Repo repo) {
+    /** A store-write switch set to anything but {@code false} lets the build write the store. */
+    static boolean unlocks(String value) {
+        return !value.strip().equalsIgnoreCase("false");
+    }
+
+    private static final String NO_CLASSPATH = " module(s) have no known test classpath";
+
+    /**
+     * Empty when the module's configuration cannot be read: a module the build did not answer for goes to
+     * {@code unknown}, a file that does not parse to {@code unreadable}.
+     */
+    private static Optional<EffectiveConfig> config(EffectiveConfigs configs, Module module, List<String> unknown,
+            List<String> unreadable) {
+        try {
+            return Optional.of(configs.of(module));
+        } catch (NoClasspathAnswer e) {
+            unknown.add(e.getMessage());
+        } catch (SetupException e) {
+            unreadable.add(module.name() + ": " + e.getMessage());
+        }
+        return Optional.empty();
+    }
+
+    static LineResult line2(Repo repo, EffectiveConfigs configs) {
         List<String> failures = new ArrayList<>();
+        List<String> unverified = new ArrayList<>();
         for (Module module : repo.modulesWithCode()) {
             String name = module.name();
-            ModuleConfig config;
-            try {
-                config = ModuleConfig.read(module);
-            } catch (SetupException e) {
-                failures.add(name + ": " + e.getMessage());
+            Optional<EffectiveConfig> read = config(configs, module, unverified, failures);
+            if (read.isEmpty()) {
                 continue;
             }
-            if (!Files.isRegularFile(config.archunitFile())) {
-                failures.add(name + ": " + repo.relative(config.archunitFile()) + " does not exist");
-                continue;
-            }
+            EffectiveConfig config = read.get();
             Map<String, String> values = config.archunit();
-            if (values.getOrDefault(ModuleConfig.STORE_PATH_KEY, "").isBlank()) {
-                failures.add(name + ": " + ModuleConfig.STORE_PATH_KEY + " is missing or blank");
+            if (config.effective().isEmpty()) {
+                failures.add(name + ": no " + EffectiveConfig.ARCHUNIT_FILE + " on the test classpath");
+                continue;
             }
-            if (!FORMAT_CLASS.equals(values.get("failureDisplayFormat"))) {
-                failures.add(name + ": failureDisplayFormat must be " + FORMAT_CLASS);
+            String where = name + ": " + config.effective().get().display(repo) + ": ";
+            if (values.getOrDefault(EffectiveConfig.STORE_PATH_KEY, "").isBlank()) {
+                failures.add(where + EffectiveConfig.STORE_PATH_KEY + " is missing or blank");
+            }
+            if (!FORMAT_CLASS.equals(values.get(FORMAT_KEY))) {
+                failures.add(where + FORMAT_KEY + " must be " + FORMAT_CLASS);
             }
             if (!values.containsKey("freeze.store")) {
-                failures.add(name + ": freeze.store is missing");
+                failures.add(where + "freeze.store is missing");
             }
             for (String key : STORE_WRITE_SWITCHES) {
-                if (values.containsKey(key)) {
-                    failures.add(name + ": " + key + " is set; remove it so the store stays read-only in CI");
+                if (values.containsKey(key) && unlocks(values.get(key))) {
+                    failures.add(where + key + " is set; remove it so the store stays read-only in CI");
                 }
             }
         }
-        return result(2, failures, "archunit.properties is complete and does not unlock the store",
-                " problem(s) in archunit.properties");
+        return result(2, failures, unverified, "archunit.properties is complete and does not unlock the store",
+                " problem(s) in archunit.properties", NO_CLASSPATH);
     }
 
     /** {@code mismatchedCorral} maps a module to the reason its Corral version cannot be checked against. */
@@ -2190,14 +3194,13 @@ final class FilesChecks {
                 unverified.add(module.name() + ": " + mismatchedCorral.get(module));
                 continue;
             }
-            ModuleConfig config;
+            Map<String, String> corralSettings;
             try {
-                config = ModuleConfig.read(module);
+                corralSettings = CorralSettings.read(module);
             } catch (SetupException e) {
                 failures.add(module.name() + ": " + e.getMessage());
                 continue;
             }
-            Map<String, String> corralSettings = config.corral();
             Set<String> required = new TreeSet<>();
             for (ArchitectureTest test : tests) {
                 if (test.module().equals(module)) {
@@ -2210,7 +3213,7 @@ final class FilesChecks {
             for (String key : required) {
                 if (corralSettings.getOrDefault(key, "").isBlank()) {
                     failures.add(module.name() + ": " + key + " is required by a wired rule and is missing or blank in "
-                            + repo.relative(config.corralFile()));
+                            + repo.relative(CorralSettings.file(module)));
                 }
             }
             corralSettings.forEach((key, value) -> problemWith(key, value)
@@ -2255,18 +3258,15 @@ final class FilesChecks {
         return CORRAL_KEYS.contains(key) ? Optional.empty() : Optional.of("is not a key Corral defines");
     }
 
-    static LineResult line7(Repo repo) {
+    static LineResult line7(Repo repo, EffectiveConfigs configs) {
         List<String> failures = new ArrayList<>();
         List<String> unverified = new ArrayList<>();
         for (Module module : repo.modulesWithCode()) {
-            ModuleConfig config;
-            try {
-                config = ModuleConfig.read(module);
-            } catch (SetupException e) {
-                unverified.add(module.name() + ": " + e.getMessage());
+            Optional<EffectiveConfig> config = config(configs, module, unverified, unverified);
+            if (config.isEmpty()) {
                 continue;
             }
-            String stored = repo.relative(config.storeDir()) + "/stored.rules";
+            String stored = repo.relative(config.get().storeDir()) + "/" + FreezeStores.INDEX;
             int exit = gitCheckIgnore(repo.root(), stored);
             if (exit == 0) {
                 failures.add(module.name() + ": git ignores " + stored + "; remove the matching .gitignore rule");
@@ -2328,15 +3328,19 @@ final class FilesChecks {
         return result(8, found, "no archunit_ignore_patterns.txt", " archunit_ignore_patterns.txt file(s)");
     }
 
-    static LineResult line10(Repo repo) {
+    static LineResult line10(Repo repo, EffectiveConfigs configs) {
         try {
-            return guardedStore(repo);
+            return guardedStore(repo, configs);
         } catch (SetupException e) {
             return new LineResult(10, Status.UNVERIFIED, "the CI guard could not be checked", List.of(e.getMessage()));
         }
     }
 
-    private static LineResult guardedStore(Repo repo) {
+    static String pathspec(String storePath) {
+        return "':(top,glob)**/" + storePath + "/**'";
+    }
+
+    private static LineResult guardedStore(Repo repo, EffectiveConfigs configs) {
         List<Path> workflows = Ci.githubWorkflows(repo.root());
         if (workflows.isEmpty()) {
             List<Path> others = Ci.otherCiFiles(repo.root());
@@ -2346,45 +3350,72 @@ final class FilesChecks {
             return new LineResult(10, Status.UNVERIFIED, "CI is not GitHub Actions; read it to confirm the store guard",
                     others.stream().map(repo::relative).toList());
         }
-        List<String> storePaths = new ArrayList<>();
+        Set<String> pathspecs = new LinkedHashSet<>();
+        Set<String> stores = new LinkedHashSet<>();
         for (Module module : repo.modulesWithCode()) {
-            Path store = ModuleConfig.read(module).storeDir();
-            storePaths.add(module.dir().relativize(store).toString().replace('\\', '/'));
+            Path store = configs.of(module).storeDir();
+            String inModule = module.dir().relativize(store).toString().replace('\\', '/');
+            pathspecs.add(inModule.startsWith("..") ? "':(top,literal)" + repo.relative(store) + "'"
+                    : pathspec(inModule));
+            stores.add(repo.relative(store));
         }
-        for (Path workflow : workflows) {
-            for (List<String> job : jobs(ModuleScan.read(workflow))) {
-                if (guards(Ci.runLines(job), storePaths, repo.tool() == BuildTool.MAVEN)) {
-                    return new LineResult(10, Status.PASS,
-                            "CI fails when the build changes a freeze store (" + repo.relative(workflow) + ")", List.of());
+        List<String> unconfirmed = new ArrayList<>();
+        try (StatusProbe probe = new StatusProbe(repo.root(), stores)) {
+            for (Path workflow : workflows) {
+                String text = ModuleScan.read(workflow);
+                for (List<String> job : jobs(text)) {
+                    Guard guard = guard(Ci.runSteps(job, Ci.workflowDirectory(text)), probe,
+                            repo.tool() == BuildTool.MAVEN);
+                    if (guard == Guard.FAILS_ON_CHANGE) {
+                        return new LineResult(10, Status.PASS, "CI fails when the build changes a freeze store ("
+                                + repo.relative(workflow) + ")", List.of());
+                    }
+                    if (guard == Guard.LISTS_CHANGES) {
+                        unconfirmed.add(repo.relative(workflow));
+                    }
                 }
             }
+        }
+        if (!unconfirmed.isEmpty()) {
+            return new LineResult(10, Status.UNVERIFIED, "a job runs git status after the build, but setup cannot"
+                    + " confirm that it fails when a freeze store changes", unconfirmed.stream().distinct()
+                            .map(workflow -> workflow + ": write the step as Corral documents it, or confirm by hand"
+                                    + " that it exits non-zero when git status --porcelain prints anything")
+                            .toList());
         }
         return new LineResult(10, Status.FAIL, "no GitHub workflow job fails when the build changes a freeze store",
-                List.of("after the step that runs the tests (not one that skips them), run git status --porcelain over "
-                        + String.join(", ", storePaths) + " and fail on output, in the same job"));
+                List.of("after the step that runs the tests (not one that skips them), fail on the output of git status"
+                        + " --porcelain -- " + String.join(" ", pathspecs) + ", in the same job"));
     }
 
-    private static boolean guards(List<String> commands, List<String> storePaths, boolean maven) {
-        for (int build = 0; build < commands.size(); build++) {
-            String command = commands.get(build);
-            if (!Ci.runsTests(command)) {
-                continue;
-            }
-            if (maven && command.contains(ALLOW_STORE_UPDATE_OFF)) {
-                return true;
-            }
-            for (int diff = build + 1; diff < commands.size(); diff++) {
-                if (commands.get(diff).contains("git status --porcelain")
-                        && namesEvery(commands.subList(diff, commands.size()), storePaths)) {
-                    return true;
+    private static Guard guard(List<RunStep> steps, StatusProbe probe, boolean maven) {
+        Guard found = Guard.NONE;
+        boolean built = false;
+        for (RunStep step : steps) {
+            for (int line = 0; line < step.lines().size(); line++) {
+                String command = step.lines().get(line);
+                if (Ci.runsTests(command)) {
+                    if (maven && command.contains(ALLOW_STORE_UPDATE_OFF)) {
+                        return Guard.FAILS_ON_CHANGE;
+                    }
+                    built = true;
+                    continue;
+                }
+                int status = command.indexOf(GuardStep.GIT_STATUS);
+                if (!built || status < 0) {
+                    continue;
+                }
+                StatusProbe.Coverage coverage = probe.covers(GuardStep.arguments(command, status), step.directory());
+                if (coverage == StatusProbe.Coverage.LISTS_EVERY_FILE
+                        && GuardStep.failsOnOutput(step.lines(), line, status)) {
+                    return Guard.FAILS_ON_CHANGE;
+                }
+                if (coverage != StatusProbe.Coverage.MISSES_A_FILE) {
+                    found = Guard.LISTS_CHANGES;
                 }
             }
         }
-        return false;
-    }
-
-    private static boolean namesEvery(List<String> lines, List<String> storePaths) {
-        return storePaths.stream().allMatch(path -> lines.stream().anyMatch(line -> line.contains(path)));
+        return found;
     }
 
     private static List<List<String>> jobs(String workflow) {
@@ -2418,24 +3449,113 @@ final class FilesChecks {
         return jobs;
     }
 
+    private enum Guard { NONE, LISTS_CHANGES, FAILS_ON_CHANGE }
+
     static LineResult line11(Repo repo) {
         List<String> found = Marker.find(repo.root()).stream().map(repo::relative).toList();
         return result(11, found, "no temporary setup file is left behind", " leftover setup file(s); delete them");
     }
 
-    private static LineResult result(int number, List<String> failures, String passSummary, String failSuffix) {
-        if (failures.isEmpty()) {
-            return new LineResult(number, Status.PASS, passSummary, List.of());
+    static LineResult line12(Repo repo, EffectiveConfigs configs) {
+        List<String> failures = new ArrayList<>();
+        List<String> unverified = new ArrayList<>();
+        for (Module module : repo.modulesWithCode()) {
+            List<Path> stores = FreezeStores.find(repo, module);
+            if (stores.isEmpty()) {
+                continue;
+            }
+            Optional<EffectiveConfig> config = config(configs, module, unverified, unverified);
+            if (config.isEmpty()) {
+                continue;
+            }
+            Path effective = config.get().storeDir();
+            List<String> unknown = new ArrayList<>();
+            Set<Path> others = configs.storesOfOthers(repo, module, unknown);
+            for (Path store : stores) {
+                if (store.equals(effective) || others.contains(store) || config.get().buildCopy(store)) {
+                    continue;
+                }
+                if (!unknown.isEmpty()) {
+                    unverified.add(module.name() + ": " + repo.relative(store) + " holds a freeze store that "
+                            + module.name() + " does not read, and setup cannot tell whether another module does: "
+                            + String.join("; ", unknown));
+                } else {
+                    failures.add(module.name() + ": " + repo.relative(store) + " holds a freeze store ("
+                            + Store.count(store).map(Map::size).orElse(0) + " rules) that the build does not read;"
+                            + " the module's store is " + repo.relative(effective) + ". Point "
+                            + EffectiveConfig.STORE_PATH_KEY + " back at it, or delete it once "
+                            + repo.relative(effective) + " holds its entries");
+                }
+            }
         }
-        return new LineResult(number, Status.FAIL, failures.size() + failSuffix, failures);
+        return result(12, failures, unverified, "no freeze store is orphaned", " orphaned freeze store(s)",
+                " module(s) or store(s) could not be checked");
+    }
+
+    /** An own file hides an inherited one deliberately only when it carries every inherited key with its value. */
+    static LineResult line13(Repo repo, EffectiveConfigs configs) {
+        List<String> failures = new ArrayList<>();
+        List<String> unverified = new ArrayList<>();
+        for (Module module : repo.modulesWithCode()) {
+            Optional<EffectiveConfig> config = config(configs, module, unverified, unverified);
+            Optional<FoundFile> hidden = config.flatMap(EffectiveConfig::shadowed);
+            if (hidden.isEmpty()) {
+                continue;
+            }
+            Map<String, String> inherited;
+            try {
+                inherited = hidden.get().values();
+            } catch (SetupException e) {
+                unverified.add(module.name() + ": " + e.getMessage());
+                continue;
+            }
+            List<String> dropped = dropped(config.get().archunit(), inherited);
+            if (!dropped.isEmpty()) {
+                failures.add(module.name() + ": " + config.get().effective().orElseThrow().display(repo) + " hides "
+                        + hidden.get().display(repo) + " and does not carry over " + String.join(", ", dropped)
+                        + ". Copy them over, or delete it and add Corral's keys to " + hidden.get().display(repo));
+            }
+        }
+        return result(13, failures, unverified, "no inherited archunit.properties is hidden without its keys",
+                " archunit.properties file(s) hide an inherited one", NO_CLASSPATH);
+    }
+
+    /** The inherited keys the own file lacks or sets differently, except those configure replaces. */
+    private static List<String> dropped(Map<String, String> own, Map<String, String> inherited) {
+        List<String> dropped = new ArrayList<>();
+        inherited.forEach((key, value) -> {
+            boolean replacedByConfigure = key.equals(FORMAT_KEY) || (STORE_WRITE_SWITCHES.contains(key) && unlocks(value));
+            if (!replacedByConfigure && !value.equals(own.get(key))) {
+                dropped.add(own.containsKey(key) ? key + " (different value)" : key);
+            }
+        });
+        return dropped;
+    }
+
+    private static LineResult result(int number, List<String> failures, String passSummary, String failSuffix) {
+        return result(number, failures, List.of(), passSummary, failSuffix, "");
+    }
+
+    private static LineResult result(int number, List<String> failures, List<String> unverified, String passSummary,
+            String failSuffix, String unverifiedSuffix) {
+        List<String> details = new ArrayList<>(failures);
+        details.addAll(unverified);
+        if (!failures.isEmpty()) {
+            return new LineResult(number, Status.FAIL, failures.size() + failSuffix, details);
+        }
+        if (!unverified.isEmpty()) {
+            return new LineResult(number, Status.UNVERIFIED, unverified.size() + unverifiedSuffix, details);
+        }
+        return new LineResult(number, Status.PASS, passSummary, List.of());
     }
 }
 
 final class Check {
 
-    private static final List<Integer> IMPLEMENTED = List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+    private static final List<Integer> IMPLEMENTED = List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
     private static final Set<Integer> BUILD_LINES = Set.of(4, 5, 6);
-    private static final Set<Integer> AFTER_QUERY = Set.of(3, 4, 5, 6);
+    private static final Set<Integer> CONFIG_LINES = Set.of(2, 7, 10, 12, 13);
+    private static final Set<Integer> AFTER_QUERY = Set.of(2, 3, 4, 5, 6, 7, 10, 12, 13);
 
     private Check() {
     }
@@ -2450,18 +3570,24 @@ final class Check {
         Map<Integer, LineResult> results = new TreeMap<>();
         for (int number : selected) {
             if (!AFTER_QUERY.contains(number)) {
-                results.put(number, line(number, repo, tests, Map.of(), null));
+                results.put(number, line(number, repo, tests, Map.of(), null, null));
             }
         }
-        Map<Module, String> mismatchedCorral = Map.of();
+        boolean queried = selected.stream().anyMatch(number -> BUILD_LINES.contains(number) || CONFIG_LINES.contains(number));
+        List<Path> leftovers = queried ? Marker.find(repo.root()) : List.of();
+        ClasspathQuery query = queried && leftovers.isEmpty() ? Build.compileAndQuery(repo) : null;
+        Map<Module, String> mismatchedCorral = query == null ? Map.of() : BuildChecks.mismatchedCorral(repo, query);
         BuildChecks.Outcome built = null;
         if (selected.stream().anyMatch(BUILD_LINES::contains)) {
-            built = BuildChecks.run(repo, tests, selected.contains(6));
-            mismatchedCorral = built.mismatchedCorral();
+            built = BuildChecks.run(repo, tests, selected.contains(6), query, mismatchedCorral, leftovers);
         }
+        EffectiveConfigs configs = query == null ? null : EffectiveConfigs.of(query);
         for (int number : selected) {
             if (AFTER_QUERY.contains(number)) {
-                results.put(number, line(number, repo, tests, mismatchedCorral, built));
+                results.put(number, configs == null && CONFIG_LINES.contains(number)
+                        ? new LineResult(number, Status.UNVERIFIED, BuildChecks.LEFTOVERS,
+                                leftovers.stream().map(repo::relative).toList())
+                        : line(number, repo, tests, mismatchedCorral, built, configs));
             }
         }
         int[] counts = new int[Status.values().length];
@@ -2469,6 +3595,9 @@ final class Check {
             counts[result.status().ordinal()]++;
             out.println("[" + result.number() + "] " + result.status() + " " + result.summary());
             result.details().forEach(detail -> out.println("    " + detail));
+        }
+        if (query != null) {
+            out.println("log: " + query.result().log());
         }
         if (built != null) {
             built.logs().forEach(log -> out.println("log: " + log));
@@ -2480,19 +3609,24 @@ final class Check {
         return failed > 0 || strict && unverified > 0 ? 1 : 0;
     }
 
-    /** {@code built} is null unless a line in {@link #BUILD_LINES} is selected. */
+    /**
+     * {@code built} is null unless a line in {@link #BUILD_LINES} is selected; {@code configs} is null unless a line in
+     * {@link #CONFIG_LINES} is.
+     */
     private static LineResult line(int number, Repo repo, List<ArchitectureTest> tests,
-            Map<Module, String> mismatchedCorral, BuildChecks.Outcome built) {
+            Map<Module, String> mismatchedCorral, BuildChecks.Outcome built, EffectiveConfigs configs) {
         return switch (number) {
             case 1 -> line1(repo, tests);
-            case 2 -> FilesChecks.line2(repo);
+            case 2 -> FilesChecks.line2(repo, configs);
             case 3 -> FilesChecks.line3(repo, tests, mismatchedCorral);
             case 4, 5, 6 -> built.lines().get(number);
-            case 7 -> FilesChecks.line7(repo);
+            case 7 -> FilesChecks.line7(repo, configs);
             case 8 -> FilesChecks.line8(repo);
             case 9 -> line9(repo, tests);
-            case 10 -> FilesChecks.line10(repo);
+            case 10 -> FilesChecks.line10(repo, configs);
             case 11 -> FilesChecks.line11(repo);
+            case 12 -> FilesChecks.line12(repo, configs);
+            case 13 -> FilesChecks.line13(repo, configs);
             default -> throw new IllegalStateException("no check line " + number);
         };
     }
@@ -2590,11 +3724,10 @@ final class BuildChecks {
             Map.of("archunit.freeze.store.default.allowStoreUpdate", "false");
     private static final Pattern CORRAL_FAILURE = Pattern.compile("Architecture Violation \\[([^\\]\\s]+)\\] \\[Priority:");
 
-    /**
-     * {@code lines} holds 4 and 5, and 6 when the canaries were asked for; {@code mismatchedCorral} is empty when no
-     * query ran.
-     */
-    record Outcome(Map<Integer, LineResult> lines, Map<Module, String> mismatchedCorral, List<Path> logs) {
+    static final String LEFTOVERS = "a temporary file from an earlier run is in the way; run clean, then check again";
+
+    /** {@code lines} holds 4 and 5, and 6 when the canaries were asked for. */
+    record Outcome(Map<Integer, LineResult> lines, List<Path> logs) {
     }
 
     private record Planted(Module module, CatalogEntry entry) {
@@ -2614,20 +3747,17 @@ final class BuildChecks {
     private BuildChecks() {
     }
 
-    static Outcome run(Repo repo, List<ArchitectureTest> tests, boolean withCanaries) {
+    /** {@code query} is null when {@code leftovers} kept the build from running. */
+    static Outcome run(Repo repo, List<ArchitectureTest> tests, boolean withCanaries, ClasspathQuery query,
+            Map<Module, String> mismatchedCorral, List<Path> leftovers) {
         List<Integer> numbers = withCanaries ? List.of(4, 5, 6) : List.of(4, 5);
-        List<Path> leftovers = Marker.find(repo.root());
-        if (!leftovers.isEmpty()) {
-            return new Outcome(unverified(numbers,
-                    "a temporary file from an earlier run is in the way; run clean, then check again",
-                    leftovers.stream().map(repo::relative).toList()), Map.of(), List.of());
+        if (query == null) {
+            return new Outcome(unverified(numbers, LEFTOVERS, leftovers.stream().map(repo::relative).toList()),
+                    List.of());
         }
-        ClasspathQuery query = Build.compileAndQuery(repo);
-        Map<Module, String> mismatchedCorral = mismatchedCorral(repo, query);
-        List<Path> logs = new ArrayList<>(List.of(query.result().log()));
+        List<Path> logs = new ArrayList<>();
         if (tests.isEmpty()) {
-            return new Outcome(unverified(numbers, "no Corral architecture test to run", List.of("see line 1")),
-                    mismatchedCorral, logs);
+            return new Outcome(unverified(numbers, "no Corral architecture test to run", List.of("see line 1")), logs);
         }
         Map<Integer, LineResult> lines = new TreeMap<>();
         List<String> classes = tests.stream().map(ArchitectureTest::className).distinct().toList();
@@ -2646,10 +3776,10 @@ final class BuildChecks {
         if (canaries != null) {
             lines.put(6, line6(canaries, query.result(), build, lines.get(4)));
         }
-        return new Outcome(lines, mismatchedCorral, logs);
+        return new Outcome(lines, logs);
     }
 
-    private static Map<Module, String> mismatchedCorral(Repo repo, ClasspathQuery query) {
+    static Map<Module, String> mismatchedCorral(Repo repo, ClasspathQuery query) {
         Map<Module, String> mismatched = new LinkedHashMap<>();
         for (Module module : repo.modulesWithCode()) {
             query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY).corralVersion()
@@ -2696,7 +3826,7 @@ final class BuildChecks {
             }
             Map<String, String> corralSettings;
             try {
-                corralSettings = ModuleConfig.read(module).corral();
+                corralSettings = CorralSettings.read(module);
             } catch (SetupException e) {
                 unproven.add(module.name() + ": " + e.getMessage());
                 continue;
@@ -2966,7 +4096,7 @@ final class Detect {
         facts.forEach(fact -> out.println(fact.line()));
         out.println("base-package: " + ModuleFacts.orDash(commonPackage(
                 facts.stream().map(ModuleFacts::basePackage).filter(Objects::nonNull).toList())));
-        existing(repo, corralTests).forEach(out::println);
+        existing(repo, corralTests, EffectiveConfigs.of(query)).forEach(out::println);
         corralTests.forEach(test -> out.println("corral-tests: " + test.module().name() + " " + test.className()));
         ci(repo).forEach(out::println);
         out.println("mode: " + (corralTests.isEmpty() ? "setup" : "audit"));
@@ -3061,23 +4191,28 @@ final class Detect {
         return lines;
     }
 
-    private static List<String> existing(Repo repo, List<ArchitectureTest> corralTests) {
+    private static List<String> existing(Repo repo, List<ArchitectureTest> corralTests, EffectiveConfigs configs) {
         Set<Path> corralSources = corralTests.stream().map(ArchitectureTest::source).collect(Collectors.toSet());
+        Set<Module> withCode = new LinkedHashSet<>(repo.modulesWithCode());
         List<String> lines = new ArrayList<>();
         for (Module module : repo.modules()) {
-            ModuleConfig config = ModuleConfig.read(module);
-            if (!config.archunit().isEmpty()) {
-                lines.add("existing: " + module.name() + " archunit.properties keys="
-                        + String.join(",", config.archunit().keySet()));
+            if (withCode.contains(module)) {
+                Optional<EffectiveConfig> config = knownConfig(configs, module);
+                config.ifPresent(known -> lines.addAll(configLines(repo, module, known)));
+                List<Path> stores = new ArrayList<>(FreezeStores.find(repo, module));
+                config.ifPresent(known -> stores.removeIf(known::buildCopy));
+                config.map(EffectiveConfig::storeDir)
+                        .filter(dir -> !stores.contains(dir) && Files.isRegularFile(dir.resolve(FreezeStores.INDEX)))
+                        .ifPresent(stores::add);
+                for (Path store : stores) {
+                    Map<String, Integer> counts = Store.count(store).orElse(Map.of());
+                    lines.add("existing: " + module.name() + " freeze-store " + repo.relative(store) + " rules="
+                            + counts.size() + " non-corral=" + FreezeStores.nonCorral(counts.keySet()));
+                }
             }
-            Path rules = config.storeDir().resolve("stored.rules");
-            if (Files.isRegularFile(rules)) {
-                lines.add("existing: " + module.name() + " freeze-store " + repo.relative(config.storeDir())
-                        + " rules=" + storedRules(rules));
-            }
-            if (!config.corral().isEmpty()) {
-                lines.add("existing: " + module.name() + " corral.properties keys="
-                        + String.join(",", config.corral().keySet()));
+            Map<String, String> settings = CorralSettings.read(module);
+            if (!settings.isEmpty()) {
+                lines.add("existing: " + module.name() + " corral.properties keys=" + String.join(",", settings.keySet()));
             }
             List<Path> analyze = new ArrayList<>(Wiring.javaAnalyzeClasses(module));
             analyze.addAll(Wiring.kotlinAnalyzeClasses(module));
@@ -3090,14 +4225,23 @@ final class Detect {
         return lines;
     }
 
-    private static int storedRules(Path file) {
-        Properties properties = new Properties();
+    /** Empty when the build did not report the module's test classpath; the build failure is reported as a stop. */
+    private static Optional<EffectiveConfig> knownConfig(EffectiveConfigs configs, Module module) {
         try {
-            properties.load(new StringReader(ModuleScan.read(file)));
-        } catch (IOException | IllegalArgumentException e) {
-            throw new SetupException("cannot parse " + file + ": " + e.getMessage());
+            return Optional.of(configs.of(module));
+        } catch (NoClasspathAnswer e) {
+            return Optional.empty();
         }
-        return properties.size();
+    }
+
+    private static List<String> configLines(Repo repo, Module module, EffectiveConfig config) {
+        List<String> lines = new ArrayList<>();
+        config.effective().ifPresent(copy -> lines.add("existing: " + module.name() + " " + EffectiveConfig.ARCHUNIT_FILE
+                + " " + copy.display(repo) + (copy.own() ? " own" : " inherited-from " + copy.owner()) + " keys="
+                + String.join(",", config.archunit().keySet())));
+        lines.add("existing: " + module.name() + " store-path " + repo.relative(config.storeDir())
+                + (config.configuredStorePath().isBlank() ? " default" : " configured"));
+        return lines;
     }
 
     private static List<String> ci(Repo repo) {
@@ -3337,7 +4481,7 @@ final class PropertiesFile {
     void set(String key, String value) {
         for (int i = entries.size() - 1; i >= 0; i--) {
             if (key.equals(entries.get(i).key())) {
-                entries.set(i, new Entry(key, key + "=" + value + entries.get(i).terminator()));
+                entries.set(i, new Entry(key, key + "=" + PropertiesText.escape(value) + entries.get(i).terminator()));
                 return;
             }
         }
@@ -3345,7 +4489,7 @@ final class PropertiesFile {
             Entry last = entries.remove(entries.size() - 1);
             entries.add(new Entry(last.key(), last.text() + separator));
         }
-        entries.add(new Entry(key, key + "=" + value + separator));
+        entries.add(new Entry(key, key + "=" + PropertiesText.escape(value) + separator));
     }
 
     boolean remove(String key) {
@@ -3363,18 +4507,28 @@ record PlannedFile(Path path, String content, List<String> messages) {
 final class Configure {
 
     private static final String PREFIX_KEY = "corral.property-prefix";
-    private static final String FORMAT_KEY = "failureDisplayFormat";
-    private static final String STORE_PATH_KEY = ModuleConfig.STORE_PATH_KEY;
     private static final String STORE_KEY = "freeze.store";
-    private static final String FORMAT_CLASS = "io.github.milczekt1.corral.format.AgentFriendlyFailureDisplayFormat";
     private static final String STORE_CLASS = "io.github.milczekt1.corral.store.EmptyOmittingViolationStore";
-    private static final String STORE_PATH = "src/test/resources/archunit/frozen";
-    private static final List<String> STORE_WRITE_SWITCHES = List.of("freeze.store.default.allowStoreCreation",
-            "freeze.store.default.allowStoreUpdate", "freeze.refreeze");
     private static final String RULES_CLASS = "ArchitectureRules";
     private static final String TEST_FILE = "ArchitectureTest.java";
     private static final String ARCH_TEST = "com.tngtech.archunit.junit.ArchTest";
     private static final String ARCH_TESTS = "com.tngtech.archunit.junit.ArchTests";
+
+    private enum Inherited { EXTEND, SHADOW }
+
+    private record PerModule<T>(T global, Map<String, T> byModule) {
+
+        T of(Module module) {
+            return byModule.getOrDefault(module.name(), global);
+        }
+    }
+
+    private record PlannedMove(Module module, Path from, Path to) {
+    }
+
+    /** One archunit.properties file and the store path it must end up naming; a shared file is edited once. */
+    private record PropertiesEdit(Path path, boolean exists, PropertiesFile file, String storePath, String module) {
+    }
 
     private Configure() {
     }
@@ -3389,6 +4543,8 @@ final class Configure {
                     + repo.modules().stream().map(Module::name).toList());
         }
         String prefix = prefix(args, selection);
+        PerModule<String> storePaths = perModule(args, repo, "store-path", Configure::storePath);
+        PerModule<Inherited> inheritedChoices = perModule(args, repo, "inherited-config", Configure::inherited);
         List<Module> modules = repo.modulesWithCode().stream()
                 .filter(module -> !module.name().equals(sharedModule)).toList();
         if (modules.isEmpty()) {
@@ -3403,15 +4559,324 @@ final class Configure {
         }
         for (Module module : modules) {
             plan.add(architectureTest(repo, module, packages.get(module), selection, sharedPackage));
-            plan.add(archunitProperties(repo, module));
-            if (prefix != null) {
-                plan.add(corralProperties(repo, module, prefix));
+        }
+        ClasspathQuery query = Build.compileAndQuery(repo);
+        query.result().failure().ifPresent(failure -> {
+            throw new SetupException("the project does not build up to test-compile (" + failure + "), so configure"
+                    + " cannot read each module's archunit.properties; run detect for the errors, see "
+                    + query.result().log());
+        });
+        EffectiveConfigs configs = EffectiveConfigs.of(query);
+        Map<Path, PropertiesEdit> edits = new LinkedHashMap<>();
+        List<PlannedMove> moves = new ArrayList<>();
+        List<String> shadows = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+        for (Module module : modules) {
+            try {
+                EffectiveConfig config = configs.of(module);
+                Set<Path> others = configs.storesOfOthers(repo, module, new ArrayList<>());
+                boolean shared = others.remove(config.storeDir());
+                planStore(repo, module, config, others, shared, storePaths.of(module), inheritedChoices.of(module),
+                        edits, moves, shadows);
+            } catch (SetupException e) {
+                errors.add(e.getMessage());
             }
         }
-        for (PlannedFile file : plan) {
-            write(repo, file, out);
+        if (!errors.isEmpty()) {
+            throw new SetupException(String.join("\nerror: ", errors));
         }
+        edits.values().forEach(edit -> plan.add(planned(repo, edit)));
+        if (prefix != null) {
+            modules.forEach(module -> plan.add(corralProperties(repo, module, prefix)));
+        }
+        for (PlannedMove move : moves) {
+            plan.stream().map(PlannedFile::path).filter(path -> path.startsWith(move.from())).findFirst()
+                    .ifPresent(path -> errors.add(move.module().name() + " cannot move its store from "
+                            + repo.relative(move.from()) + ": it holds " + repo.relative(path) + ", which configure"
+                            + " writes; move the store by hand"));
+        }
+        if (!errors.isEmpty()) {
+            throw new SetupException(String.join("\nerror: ", errors));
+        }
+        apply(repo, plan, moves, out);
+        shadows.forEach(out::println);
+        moves.forEach(move -> out.println("moved: " + move.module().name() + " " + repo.relative(move.from()) + " -> "
+                + repo.relative(move.to())));
         return 0;
+    }
+
+    private static <T> PerModule<T> perModule(Args args, Repo repo, String option, Function<String, T> parse) {
+        T global = null;
+        Map<String, T> byModule = new LinkedHashMap<>();
+        for (String value : args.options(option)) {
+            int equals = value.indexOf('=');
+            String module = equals < 0 ? null : value.substring(0, equals);
+            if (module != null && repo.modules().stream().anyMatch(candidate -> candidate.name().equals(module))) {
+                byModule.put(module, parse.apply(value.substring(equals + 1)));
+            } else if (module != null) {
+                throw new SetupException("--" + option + " " + value + ": '" + module + "' is not a module of the build;"
+                        + " modules: " + repo.modules().stream().map(Module::name).toList());
+            } else {
+                global = parse.apply(value);
+            }
+        }
+        return new PerModule<>(global, byModule);
+    }
+
+    /** Seed and check look for a module's stores only inside the module; {@link #refuseStoreDir} checks that. */
+    private static String storePath(String value) {
+        String path = value.strip().replace('\\', '/');
+        if (path.isEmpty() || Path.of(path).isAbsolute() || path.startsWith("/")) {
+            throw new SetupException("--store-path takes a path relative to the module's test working directory, not '"
+                    + value + "'");
+        }
+        for (Path segment : Path.of(path).normalize()) {
+            if (Marker.SKIPPED_DIRECTORIES.contains(segment.toString())) {
+                throw new SetupException("--store-path '" + value + "' lies under " + segment + "/, which builds and"
+                        + " clean may delete and where seed and check do not look for stores");
+            }
+        }
+        return path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
+    }
+
+    private static Inherited inherited(String value) {
+        return switch (value.strip()) {
+            case "extend" -> Inherited.EXTEND;
+            case "shadow" -> Inherited.SHADOW;
+            default -> throw new SetupException("--inherited-config takes extend or shadow, not '" + value + "'");
+        };
+    }
+
+    /** A store with entries is never left behind: it is reused, or moved to {@code explicitPath}. */
+    private static void planStore(Repo repo, Module module, EffectiveConfig config, Set<Path> others, boolean shared,
+            String explicitPath, Inherited choice, Map<Path, PropertiesEdit> edits, List<PlannedMove> moves,
+            List<String> shadows) {
+        String configured = config.configuredStorePath();
+        String target = config.storePath();
+        Path targetDir = config.storeDir();
+        if (explicitPath != null) {
+            targetDir = config.storeDirFor(explicitPath);
+            refuseStoreDir(repo, module, config, explicitPath, targetDir);
+            target = config.storePathOf(targetDir);
+        }
+        List<Path> stores = FreezeStores.find(repo, module).stream()
+                .filter(dir -> !others.contains(dir) && !config.buildCopy(dir)
+                        && !Store.count(dir).orElse(Map.of()).isEmpty())
+                .toList();
+        Path current = config.storeDir();
+        int currentRules = Store.count(current).map(Map::size).orElse(0);
+        if (!targetDir.equals(current) && currentRules > 0 && (shared || !stores.contains(current))) {
+            String keep = shared ? "pass --store-path " + module.name() + "=" + config.storePath() + " to keep it"
+                    : "leave out --store-path for " + module.name() + " to keep it, giving the modules to move"
+                            + " --store-path <module>=<path>";
+            throw new SetupException(module.name() + " reads the freeze store at " + repo.relative(current) + " ("
+                    + currentRules + " rules), which "
+                    + (shared ? "another module reads too" : "lies outside the module")
+                    + ", so configure cannot move it; " + keep + ", or move it by hand and point "
+                    + EffectiveConfig.STORE_PATH_KEY + " at the new place");
+        }
+        if (stores.size() > 1) {
+            throw new SetupException(module.name() + " has freeze stores at " + stores.stream()
+                    .map(dir -> config.storePathOf(dir) + " (" + Store.count(dir).orElseThrow().size() + " rules)")
+                    .collect(Collectors.joining(", ")) + "; keep one of them, then run configure again");
+        }
+        if (stores.size() == 1) {
+            Path existing = stores.get(0);
+            String existingPath = config.storePathOf(existing);
+            boolean named = !configured.isBlank() && existing.equals(config.storeDir());
+            if (explicitPath == null && !named) {
+                int rules = Store.count(existing).orElseThrow().size();
+                throw new SetupException(module.name() + " already has a freeze store at " + existingPath + " (" + rules
+                        + " rules); pass --store-path " + existingPath + " to reuse it, or --store-path "
+                        + (existingPath.equals(EffectiveConfig.DEFAULT_STORE) ? "<path>"
+                                : EffectiveConfig.DEFAULT_STORE) + " to move it");
+            }
+            if (!existing.equals(targetDir)) {
+                refuseMoveTarget(repo, module, existing, targetDir);
+                moves.add(new PlannedMove(module, existing, targetDir));
+            }
+        }
+        Optional<FoundFile> effective = config.effective();
+        if (effective.isPresent() && config.inherited()) {
+            FoundFile copy = effective.get();
+            if (choice == null) {
+                throw new SetupException(module.name() + " reads " + copy.display(repo) + " from " + copy.owner()
+                        + "; pass --inherited-config extend to add Corral's keys to that file, or --inherited-config"
+                        + " shadow to write " + repo.relative(config.ownFile()) + ", which hides it");
+            }
+            if (choice == Inherited.EXTEND) {
+                if (!copy.editable(repo)) {
+                    throw new SetupException(module.name() + " reads " + copy.display(repo) + ", which configure cannot"
+                            + " edit; pass --inherited-config shadow");
+                }
+                addEdit(repo, edits, copy.path(), true, target, module);
+                return;
+            }
+            if (!configured.isBlank() && !configured.equals(target)) {
+                throw new SetupException(module.name() + ": a shadow copy keeps the store path " + copy.display(repo)
+                        + " names, " + configured + "; to change it, pass --inherited-config extend with --store-path");
+            }
+            refuseUnreadOwnFile(repo, module, config);
+            edits.put(config.ownFile(), new PropertiesEdit(config.ownFile(), false, PropertiesFile.parse(copy.text()),
+                    target, module.name()));
+            shadows.add("shadows: " + module.name() + " " + copy.display(repo));
+            return;
+        }
+        if (effective.isEmpty()) {
+            refuseUnreadOwnFile(repo, module, config);
+        }
+        addEdit(repo, edits, effective.map(FoundFile::path).orElse(config.ownFile()), effective.isPresent(), target,
+                module);
+        config.shadowed().ifPresent(hidden -> shadows.add("shadows: " + module.name() + " " + hidden.display(repo)));
+    }
+
+    /** A file that several modules read, such as a test-jar's, is edited once and must name one store path. */
+    private static void addEdit(Repo repo, Map<Path, PropertiesEdit> edits, Path file, boolean exists, String storePath,
+            Module module) {
+        PropertiesEdit other = edits.get(file);
+        if (other == null) {
+            edits.put(file, new PropertiesEdit(file, exists,
+                    PropertiesFile.parse(exists ? ModuleScan.readToRewrite(file) : ""), storePath, module.name()));
+        } else if (!other.storePath().equals(storePath)) {
+            throw new SetupException(module.name() + " and " + other.module() + " both read " + repo.relative(file)
+                    + " but would store at " + storePath + " and " + other.storePath()
+                    + "; give the modules that share it one --store-path");
+        }
+    }
+
+    /** A file at the module's own path that the test run does not read would stay unread after configure rewrote it. */
+    private static void refuseUnreadOwnFile(Repo repo, Module module, EffectiveConfig config) {
+        if (Files.exists(config.ownFile())) {
+            throw new SetupException(module.name() + ": " + repo.relative(config.ownFile()) + " exists, but the test"
+                    + " run does not read it"
+                    + config.effective().map(copy -> "; it reads " + copy.display(repo)).orElse("")
+                    + ". Make the build read that file, or pass --inherited-config extend, then run configure again");
+        }
+    }
+
+    private static void refuseStoreDir(Repo repo, Module module, EffectiveConfig config, String explicitPath,
+            Path targetDir) {
+        Path real = realTarget(targetDir);
+        boolean inModule = FreezeStores.scanned(repo, module, targetDir)
+                && real.startsWith(Build.realPath(module.dir()));
+        boolean inBuildOutput = targetDir.startsWith(config.buildDir())
+                || real.startsWith(realTarget(config.buildDir()));
+        if (inModule && !inBuildOutput && !targetDir.equals(config.workingDir())) {
+            return;
+        }
+        String workingDir = repo.relative(config.workingDir());
+        throw new SetupException("--store-path " + explicitPath + " resolves to " + repo.relative(targetDir)
+                + " against " + module.name() + "'s test working directory " + (workingDir.isEmpty() ? "." : workingDir)
+                + ", outside the module or in a build output, nested module or checkout, where seed and check do not"
+                + " look for stores");
+    }
+
+    /** {@code path} with the links in its longest existing ancestor resolved. */
+    private static Path realTarget(Path path) {
+        Path existing = path;
+        while (existing != null && !Files.exists(existing)) {
+            existing = existing.getParent();
+        }
+        return existing == null ? path : Build.realPath(existing).resolve(existing.relativize(path).toString());
+    }
+
+    private static void refuseMoveTarget(Repo repo, Module module, Path from, Path to) {
+        if (to.startsWith(from) || from.startsWith(to)) {
+            throw new SetupException(module.name() + " cannot move its store from " + repo.relative(from) + " to "
+                    + repo.relative(to) + ": one is inside the other");
+        }
+        if (Files.exists(to.resolve(FreezeStores.INDEX))) {
+            throw new SetupException(module.name() + " cannot move its store to " + repo.relative(to)
+                    + ": it already holds a " + FreezeStores.INDEX);
+        }
+        if (Files.exists(to) && !isEmptyDirectory(to)) {
+            throw new SetupException(module.name() + " cannot move its store to " + repo.relative(to)
+                    + ": it exists and is not empty");
+        }
+    }
+
+    private static boolean isEmptyDirectory(Path dir) {
+        try (Stream<Path> entries = Files.list(dir)) {
+            return entries.findAny().isEmpty();
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** Moves the stores and writes the files; when one fails, it puts back every store and file it changed. */
+    private static void apply(Repo repo, List<PlannedFile> plan, List<PlannedMove> moves, PrintStream out) {
+        Map<Path, byte[]> originals = new LinkedHashMap<>();
+        for (PlannedFile file : plan) {
+            originals.put(file.path(), Files.isRegularFile(file.path()) ? bytes(file.path()) : null);
+        }
+        List<PlannedMove> moved = new ArrayList<>();
+        List<String> messages = new ArrayList<>();
+        try {
+            for (PlannedMove move : moves) {
+                move(move.from(), move.to());
+                moved.add(move);
+            }
+            for (PlannedFile file : plan) {
+                messages.addAll(write(repo, file));
+            }
+        } catch (IOException | SetupException e) {
+            List<String> stuck = restore(repo, originals);
+            for (int i = moved.size() - 1; i >= 0; i--) {
+                PlannedMove back = moved.get(i);
+                try {
+                    move(back.to(), back.from());
+                } catch (IOException undo) {
+                    stuck.add("move " + repo.relative(back.to()) + " back to " + repo.relative(back.from()));
+                }
+            }
+            String cause = e instanceof IOException ? "cannot move a freeze store: " + e.getMessage() : e.getMessage();
+            throw new SetupException(cause + (stuck.isEmpty() ? "; configure put back every store and file it changed"
+                    : "; configure put back the rest, but " + String.join(", ", stuck) + " by hand"));
+        }
+        for (PlannedMove move : moved) {
+            try {
+                TemporaryFiles.deleteEmptyDirectories(move.from().getParent(), move.module().dir());
+            } catch (IOException e) {
+                // an empty directory left behind changes nothing
+            }
+        }
+        messages.forEach(out::println);
+    }
+
+    /** Puts back each changed file's bytes and deletes the files that did not exist; returns what it could not. */
+    private static List<String> restore(Repo repo, Map<Path, byte[]> originals) {
+        List<String> stuck = new ArrayList<>();
+        originals.forEach((path, original) -> {
+            try {
+                if (original == null) {
+                    if (Files.isRegularFile(path)) {
+                        Files.delete(path);
+                    }
+                } else if (!Arrays.equals(Files.readAllBytes(path), original)) {
+                    Files.write(path, original);
+                }
+            } catch (IOException e) {
+                stuck.add("restore " + repo.relative(path));
+            }
+        });
+        return stuck;
+    }
+
+    private static byte[] bytes(Path file) {
+        try {
+            return Files.readAllBytes(file);
+        } catch (IOException e) {
+            throw new SetupException("cannot read " + file + ": " + e.getMessage());
+        }
+    }
+
+    /** {@code to} is absent or an empty directory, as {@link #refuseMoveTarget} checked. */
+    private static void move(Path from, Path to) throws IOException {
+        if (Files.isDirectory(to)) {
+            Files.delete(to);
+        }
+        Files.createDirectories(to.getParent());
+        Files.move(from, to);
     }
 
     private static List<CatalogEntry> selection(Args args) {
@@ -3568,42 +5033,46 @@ final class Configure {
         return Character.toLowerCase(name.charAt(0)) + name.substring(1);
     }
 
-    private static PlannedFile archunitProperties(Repo repo, Module module) {
-        Path path = module.dir().resolve("src/test/resources/archunit.properties");
-        if (!Files.isRegularFile(path)) {
-            return new PlannedFile(path, STORE_PATH_KEY + "=" + STORE_PATH + "\n" + FORMAT_KEY + "=" + FORMAT_CLASS
-                    + "\n" + STORE_KEY + "=" + STORE_CLASS + "\n", List.of("wrote: " + repo.relative(path)));
-        }
-        PropertiesFile file = PropertiesFile.parse(ModuleScan.readToRewrite(path));
+    /** Adds Corral's keys and the store path; the file's other keys and its comments stay. */
+    private static PlannedFile planned(Repo repo, PropertiesEdit edit) {
+        PropertiesFile file = edit.file();
         List<String> changed = new ArrayList<>();
-        if (!file.has(STORE_PATH_KEY)) {
-            file.set(STORE_PATH_KEY, STORE_PATH);
-            changed.add(STORE_PATH_KEY);
+        if (!edit.storePath().equals(file.get(EffectiveConfig.STORE_PATH_KEY))) {
+            file.set(EffectiveConfig.STORE_PATH_KEY, edit.storePath());
+            changed.add(EffectiveConfig.STORE_PATH_KEY);
         }
-        if (!FORMAT_CLASS.equals(file.get(FORMAT_KEY))) {
-            file.set(FORMAT_KEY, FORMAT_CLASS);
-            changed.add(FORMAT_KEY);
+        if (!FilesChecks.FORMAT_CLASS.equals(file.get(FilesChecks.FORMAT_KEY))) {
+            file.set(FilesChecks.FORMAT_KEY, FilesChecks.FORMAT_CLASS);
+            changed.add(FilesChecks.FORMAT_KEY);
         }
         if (!file.has(STORE_KEY)) {
             file.set(STORE_KEY, STORE_CLASS);
             changed.add(STORE_KEY);
         }
-        List<String> messages = new ArrayList<>();
-        if (!changed.isEmpty()) {
-            messages.add("updated: " + repo.relative(path) + " (" + String.join(", ", changed) + ")");
-        }
-        for (String key : STORE_WRITE_SWITCHES) {
-            if (file.remove(key)) {
-                messages.add("removed: " + repo.relative(path) + " " + key);
+        List<String> removed = new ArrayList<>();
+        for (String key : FilesChecks.STORE_WRITE_SWITCHES) {
+            String value = file.get(key);
+            if (value != null && FilesChecks.unlocks(value)) {
+                file.remove(key);
+                removed.add(key);
             }
         }
-        return new PlannedFile(path, file.text(), messages);
+        String relative = repo.relative(edit.path());
+        List<String> messages = new ArrayList<>();
+        if (!edit.exists()) {
+            messages.add("wrote: " + relative);
+        } else if (!changed.isEmpty()) {
+            messages.add("updated: " + relative + " (" + String.join(", ", changed) + ")");
+        }
+        removed.forEach(key -> messages.add("removed: " + relative + " " + key));
+        return new PlannedFile(edit.path(), file.text(), messages);
     }
 
     private static PlannedFile corralProperties(Repo repo, Module module, String prefix) {
         Path path = module.dir().resolve("src/test/resources/corral.properties");
         if (!Files.isRegularFile(path)) {
-            return new PlannedFile(path, PREFIX_KEY + "=" + prefix + "\n", List.of("wrote: " + repo.relative(path)));
+            return new PlannedFile(path, PREFIX_KEY + "=" + PropertiesText.escape(prefix) + "\n",
+                    List.of("wrote: " + repo.relative(path)));
         }
         PropertiesFile file = PropertiesFile.parse(ModuleScan.readToRewrite(path));
         if (prefix.equals(file.get(PREFIX_KEY))) {
@@ -3613,19 +5082,19 @@ final class Configure {
         return new PlannedFile(path, file.text(), List.of("updated: " + repo.relative(path) + " (" + PREFIX_KEY + ")"));
     }
 
-    private static void write(Repo repo, PlannedFile file, PrintStream out) {
+    private static List<String> write(Repo repo, PlannedFile file) {
         List<String> messages = file.messages().isEmpty() && !Files.exists(file.path())
                 ? List.of("wrote: " + repo.relative(file.path())) : file.messages();
         try {
             if (Files.isRegularFile(file.path()) && ModuleScan.read(file.path()).equals(file.content())) {
-                return;
+                return List.of();
             }
             Files.createDirectories(file.path().getParent());
             Files.writeString(file.path(), file.content(), StandardCharsets.UTF_8);
         } catch (IOException e) {
-            throw new SetupException("cannot write " + file.path() + ": " + e.getMessage());
+            throw new SetupException("cannot write " + repo.relative(file.path()) + ": " + e.getMessage());
         }
-        messages.forEach(out::println);
+        return messages;
     }
 }
 
@@ -4466,16 +5935,24 @@ final class Seed {
         for (ArchitectureTest test : tests) {
             Reports.delete(repo, test.module(), test.className());
         }
-        BuildResult result = Build.runTests(repo, tests.stream().map(ArchitectureTest::className).distinct().toList(),
+        Map<Module, Map<Path, StoreState>> before = new LinkedHashMap<>();
+        for (Module module : repo.modules()) {
+            before.put(module, FreezeStores.snapshot(repo, module));
+        }
+        ClasspathQuery query = Build.runTestsAndQuery(repo,
+                tests.stream().map(ArchitectureTest::className).distinct().toList(),
                 Map.of("archunit.freeze.store.default.allowStoreCreation", "true"));
+        BuildResult result = query.result();
+        EffectiveConfigs configs = EffectiveConfigs.of(query);
         List<String> problems = new ArrayList<>();
         result.failure().ifPresent(failure -> problems.add("failed: " + failure));
         List<String> frozen = new ArrayList<>();
+        List<String> notes = new ArrayList<>();
         Set<Module> seen = new LinkedHashSet<>();
         for (ArchitectureTest test : tests) {
             Module module = test.module();
             if (seen.add(module)) {
-                seed(repo, module, tests, out, frozen, problems);
+                seed(repo, module, tests, configs, before.getOrDefault(module, Map.of()), out, frozen, notes, problems);
             }
             notRun(repo, test).ifPresentOrElse(
                     reason -> problems.add("not-run: " + module.name() + " " + test.className() + " (" + reason + ")"),
@@ -4489,17 +5966,23 @@ final class Seed {
             }
         }
         frozen.forEach(out::println);
+        notes.forEach(out::println);
         problems.forEach(out::println);
-        boolean ruleConfirmed = ruleId == null || confirmRule(repo, ruleId, wiring, out);
+        boolean ruleConfirmed = ruleId == null || confirmRule(repo, ruleId, wiring, configs, out);
         out.println("log: " + result.log());
         return problems.isEmpty() && ruleConfirmed ? 0 : 1;
     }
 
-    private static boolean confirmRule(Repo repo, String ruleId, List<Module> wiring, PrintStream out) {
+    private static boolean confirmRule(Repo repo, String ruleId, List<Module> wiring, EffectiveConfigs configs,
+            PrintStream out) {
         boolean confirmed = true;
         for (Module module : repo.modulesWithCode()) {
-            Integer count = Store.count(ModuleConfig.read(module).storeDir()).map(store -> store.get(ruleId))
-                    .orElse(null);
+            Integer count;
+            try {
+                count = Store.count(configs.of(module).storeDir()).map(store -> store.get(ruleId)).orElse(null);
+            } catch (SetupException e) {
+                count = null;
+            }
             if (wiring.contains(module) && count != null) {
                 out.println("rule: " + module.name() + " " + ruleId + "=" + count);
             } else if (wiring.contains(module)) {
@@ -4513,21 +5996,40 @@ final class Seed {
         return confirmed;
     }
 
-    private static void seed(Repo repo, Module module, List<ArchitectureTest> tests, PrintStream out,
-            List<String> frozen, List<String> problems) {
-        ModuleConfig config = ModuleConfig.read(module);
+    private static void seed(Repo repo, Module module, List<ArchitectureTest> tests, EffectiveConfigs configs,
+            Map<Path, StoreState> before, PrintStream out, List<String> frozen, List<String> notes,
+            List<String> problems) {
+        EffectiveConfig config;
+        try {
+            config = configs.of(module);
+        } catch (SetupException e) {
+            problems.add("failed: " + e.getMessage());
+            return;
+        }
         Optional<Map<String, Integer>> store = Store.count(config.storeDir());
+        Set<Path> others = configs.storesOfOthers(repo, module, new ArrayList<>());
+        others.remove(config.storeDir());
+        Map<Path, StoreState> mine = new TreeMap<>(before);
+        mine.keySet().removeAll(others);
+        mine.keySet().removeIf(config::buildCopy);
+        Map<Path, StoreState> after = new TreeMap<>(FreezeStores.snapshot(repo, module));
+        after.keySet().removeAll(others);
+        after.keySet().removeIf(config::buildCopy);
+        if (store.isPresent()) {
+            after.putIfAbsent(config.storeDir(), FreezeStores.state(config.storeDir()));
+            if (!before.containsKey(config.storeDir()) && !FreezeStores.scanned(repo, module, config.storeDir())) {
+                notes.add("unscanned: " + module.name() + " " + repo.relative(config.storeDir()) + " (seed did not see"
+                        + " it before the run, so frozen: lists every entry with debt)");
+            }
+        }
+        changes(repo, module, mine, after, frozen, notes, problems);
         if (store.isEmpty()) {
-            problems.add("no-store: " + module.name() + " (no stored.rules in " + repo.relative(config.storeDir()) + ")");
+            problems.add("no-store: " + module.name() + " (no stored.rules in " + repo.relative(config.storeDir())
+                    + ")");
             return;
         }
         out.println("store: " + module.name() + " " + repo.relative(config.storeDir()) + " (" + store.get().size()
                 + " rules)");
-        store.get().forEach((id, count) -> {
-            if (count > 0) {
-                frozen.add("frozen: " + module.name() + " " + id + "=" + count);
-            }
-        });
         Set<String> wired = new TreeSet<>();
         for (ArchitectureTest test : tests) {
             if (test.module().equals(module)) {
@@ -4537,9 +6039,50 @@ final class Seed {
                 }
             }
         }
+        Map<String, String> corralSettings = CorralSettings.read(module);
         for (String id : wired) {
-            if (!store.get().containsKey(id) && !config.corral().containsKey("corral.exclude." + id)) {
+            if (!store.get().containsKey(id) && !corralSettings.containsKey("corral.exclude." + id)) {
                 problems.add("missing: " + module.name() + " " + id);
+            }
+        }
+    }
+
+    /** A new entry whose key another store of the module held before the run is a re-freeze. */
+    private static void changes(Repo repo, Module module, Map<Path, StoreState> before, Map<Path, StoreState> after,
+            List<String> frozen, List<String> notes, List<String> problems) {
+        Set<Path> dirs = new TreeSet<>(before.keySet());
+        dirs.addAll(after.keySet());
+        for (Path dir : dirs) {
+            StoreState then = before.get(dir);
+            StoreState now = after.get(dir);
+            Map<String, List<String>> previous = then == null ? Map.of() : then.entries();
+            Map<String, List<String>> current = now == null ? Map.of() : now.entries();
+            current.forEach((key, lines) -> {
+                boolean added = !previous.containsKey(key);
+                Optional<Path> elsewhere = added ? before.entrySet().stream()
+                        .filter(other -> !other.getKey().equals(dir) && other.getValue().entries().containsKey(key))
+                        .map(Map.Entry::getKey).findFirst() : Optional.empty();
+                boolean changed = added ? !lines.isEmpty() : !lines.equals(previous.get(key));
+                if (elsewhere.isPresent()) {
+                    problems.add("refrozen: " + module.name() + " " + key + "=" + lines.size() + " (already recorded in "
+                            + repo.relative(elsewhere.get()) + ")");
+                } else if (changed) {
+                    frozen.add("frozen: " + module.name() + " " + key + "=" + lines.size());
+                }
+            });
+            if (then == null) {
+                continue;
+            }
+            if (now != null && !then.index().equals(now.index())
+                    && then.index().lines().anyMatch(line -> line.startsWith("#"))) {
+                notes.add("rewritten: " + module.name() + " " + repo.relative(dir.resolve(FreezeStores.INDEX))
+                        + " (sorted by rule, date header dropped)");
+            }
+            for (String file : then.files()) {
+                if (now == null || !now.files().contains(file)) {
+                    notes.add("deleted: " + module.name() + " " + repo.relative(dir.resolve(file))
+                            + (now == null ? " (its store was removed)" : " (no violations)"));
+                }
             }
         }
     }
