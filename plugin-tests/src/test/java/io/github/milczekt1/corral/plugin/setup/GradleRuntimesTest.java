@@ -83,6 +83,21 @@ class GradleRuntimesTest {
     }
 
     @Test
+    void aProjectsOwnTestFixturesAreInherited() {
+        List<String> roots = roots(with(
+                "corral-setup|resources|:shared|test|/repo/shared/build/resources/test|/repo/shared/src/test/resources",
+                "corral-setup|cp|:shared|/repo/shared/build/resources/test",
+                "corral-setup|cp|:shared|/repo/shared/build/resources/main",
+                "corral-setup|cp|:shared|/repo/shared/build/resources/testFixtures"), ":shared");
+
+        assertThat(roots).containsExactly(
+                ":shared own /repo/shared/src/test/resources read from /repo/shared/build/resources/test",
+                ":shared own /repo/shared/src/main/resources read from /repo/shared/build/resources/main",
+                ":shared inherited /repo/shared/src/testFixtures/resources"
+                        + " read from /repo/shared/build/resources/testFixtures");
+    }
+
+    @Test
     void aSiblingsJarIsReadFromItsSourcesWhereverItIsBuilt() {
         List<String> roots = roots(with(
                 "corral-setup|cp|:app|/repo/build/shared/libs/shared-test-fixtures.jar",
