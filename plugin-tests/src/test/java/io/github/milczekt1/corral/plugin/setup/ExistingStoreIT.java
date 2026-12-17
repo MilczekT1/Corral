@@ -136,6 +136,42 @@ class ExistingStoreIT {
     }
 
     @Test
+    void anOwnFileThatAlreadyHidesTheSharedOneIsReportedAsShadowing() {
+        Path repo = sharedFixturesWithCorral();
+        FixtureRepo.write(repo.resolve("core/src/test/resources/archunit.properties"), SHARED_TEXT);
+        FixtureRepo.commit(repo);
+
+        Result configured = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend");
+
+        succeeds(configured);
+        assertThat(configured.lines()).contains(
+                "updated: core/src/test/resources/archunit.properties (failureDisplayFormat, freeze.store)",
+                "updated: " + SHARED + " (failureDisplayFormat, freeze.store)",
+                "shadows: :core " + SHARED);
+        assertThat(configured.output()).doesNotContain("shadows: :app");
+    }
+
+    @Test
+    void seedReportsTheViolationFileOfARuleWithNoViolationsLeft() throws IOException {
+        Path repo = sharedFixturesWithCorral();
+        succeeds(program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend"));
+        succeeds(program(repo, "seed"));
+        String appStore = "app/src/test/resources/archunit_store";
+        String noSystemOut = Files.readAllLines(repo.resolve(appStore).resolve("stored.rules")).stream()
+                .filter(line -> line.startsWith("corral.logging.no-system-out=")).findFirst().orElseThrow()
+                .substring("corral.logging.no-system-out=".length());
+        FixtureRepo.edit(repo.resolve("app/src/main/java/com/acme/app/Checkout.java"),
+                text -> text.replace("System.out.println(\"paid\");", ""));
+        FixtureRepo.commit(repo);
+
+        Result seeded = program(repo, "seed");
+
+        succeeds(seeded);
+        assertThat(seeded.lines()).contains("deleted: :app " + appStore + "/" + noSystemOut + " (no violations)");
+        assertThat(repo.resolve(appStore).resolve(noSystemOut)).doesNotExist();
+    }
+
+    @Test
     void shadowRefusesAStorePathOtherThanTheSharedOne() {
         Path repo = sharedFixturesWithCorral();
 
