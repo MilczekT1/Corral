@@ -214,6 +214,70 @@ class ExistingStoreIT {
     }
 
     @Test
+    void twoModulesCannotMoveTheirStoresIntoOneDirectory() {
+        Path repo = sharedFixturesWithCorral();
+        FixtureRepo.write(repo.resolve("app/src/test/resources/archunit_store/stored.rules"), "app.rule=app-uuid\n");
+        FixtureRepo.write(repo.resolve("app/src/test/resources/archunit_store/app-uuid"), "a violation\n");
+        for (String module : List.of("core", "app")) {
+            FixtureRepo.edit(repo.resolve(module).resolve("build.gradle.kts"),
+                    text -> text + "\ntasks.test {\n    workingDir = rootProject.projectDir\n}\n");
+        }
+        FixtureRepo.commit(repo);
+
+        Result result = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend",
+                "--store-path", "merged");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.lines()).contains(
+                "error: :app and :core would both move their store to merged; give them different --store-path values");
+        assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
+    }
+
+    @Test
+    void aFileTheBuildLeavesOutOfTheTestResourcesIsNotRead() {
+        Path repo = FixtureRepo.copy("gradle-shared-fixtures");
+        FixtureRepo.write(repo.resolve("core/src/test/resources/archunit.properties"), "freeze.store.default.path=x\n");
+        FixtureRepo.edit(repo.resolve("core/build.gradle.kts"),
+                text -> text + "\ntasks.processTestResources {\n    exclude(\"archunit.properties\")\n}\n");
+        FixtureRepo.commit(repo);
+
+        Result result = program(repo, "detect");
+
+        succeeds(result);
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("existing: :core archunit.properties " + SHARED
+                + " inherited-from :testing"));
+    }
+
+    @Test
+    void mavenModuleWithItsOwnBuildDirectoryIsAnswered() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("</project>",
+                "  <build>\n    <directory>${project.basedir}/out</directory>\n  </build>\n</project>"));
+        FixtureRepo.commit(repo);
+
+        Result result = program(repo, "detect");
+
+        succeeds(result);
+        assertThat(result.lines()).contains("existing: core archunit.properties core/src/test/resources/archunit.properties"
+                + " own keys=failureDisplayFormat,freeze.store,freeze.store.default.path");
+    }
+
+    @Test
+    void detectListsAStoreOutsideTheModule() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("core/src/test/resources/archunit.properties"), text -> text.replace(
+                "freeze.store.default.path=archunit_store", "freeze.store.default.path=../shared-store"));
+        FixtureRepo.write(repo.resolve("shared-store/stored.rules"), "corral.logging.no-system-out=x\n");
+        FixtureRepo.commit(repo);
+
+        Result result = program(repo, "detect");
+
+        succeeds(result);
+        assertThat(result.lines()).contains("existing: core store-path shared-store configured",
+                "existing: core freeze-store shared-store rules=1 non-corral=0");
+    }
+
+    @Test
     void mavenTestJarSharesItsArchunitProperties() throws IOException {
         Path repo = FixtureRepo.copy("maven-shared");
         FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("</project>", """

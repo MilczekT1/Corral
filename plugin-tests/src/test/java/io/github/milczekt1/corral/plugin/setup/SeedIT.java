@@ -92,6 +92,20 @@ class SeedIT {
     }
 
     @Test
+    void seedSaysWhenItCouldNotSeeAStoreBeforeTheRun() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("core/src/test/resources/archunit.properties"), text -> text.replace(
+                "freeze.store.default.path=archunit_store", "freeze.store.default.path=target/team-store"));
+        FixtureRepo.commit(repo);
+
+        Result result = seed(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("unscanned: core core/target/team-store (seed did not see it before the run,"
+                + " so frozen: lists every entry with debt)");
+    }
+
+    @Test
     void seedFailsWhenAModuleTestDidNotRun() {
         Path repo = FixtureRepo.copy("maven-shared");
         FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("</project>", """

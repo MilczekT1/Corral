@@ -171,7 +171,8 @@ second one that hides it.
 **4. Seed the freeze store once, then commit it.** Run the tests once with the system property
 `archunit.freeze.store.default.allowStoreCreation=true` on the test JVM — `-D` on the command line
 under Maven; under Gradle, which does not pass `-D` through to the test JVM, `systemProperty` in the
-`test` task for that one run — then commit the store:
+`test` task for that one run — then commit the store, the directory `freeze.store.default.path` names
+in each module (`archunit_store` by default):
 
 ```bash
 git add archunit_store && git commit -m "chore: freeze existing violations"

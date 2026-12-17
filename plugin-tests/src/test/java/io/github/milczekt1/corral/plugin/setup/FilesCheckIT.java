@@ -90,6 +90,44 @@ class FilesCheckIT {
     }
 
     @Test
+    void storeAnotherModuleReadsPassesLine12() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("core").resolve(ARCHUNIT), text -> text.replace(
+                "freeze.store.default.path=archunit_store", "freeze.store.default.path=../app/team-store"));
+        FixtureRepo.write(repo.resolve("app/team-store/stored.rules"), "corral.logging.no-system-out=x\n");
+
+        assertThat(check(repo, "12").output()).contains("[12] PASS");
+    }
+
+    @Test
+    void guardWhoseGlobCoversAnotherStorePathPassesLine10() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("core").resolve(ARCHUNIT), text -> text.replace(
+                "freeze.store.default.path=archunit_store", "freeze.store.default.path=src/test/resources/archunit_store"));
+
+        assertThat(check(repo, "10").output()).contains("[10] PASS");
+    }
+
+    @Test
+    void guardWithoutAPathspecPassesLine10() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve(WORKFLOW),
+                text -> text.replace(" -- ':(glob)**/archunit_store/**'", ""));
+        assertThat(FixtureRepo.read(repo.resolve(WORKFLOW))).contains("changed=$(git status --porcelain)");
+
+        assertThat(check(repo, "10").output()).contains("[10] PASS");
+    }
+
+    @Test
+    void guardWhosePathspecMissesAStoreFailsLine10() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve(WORKFLOW),
+                text -> text.replace("':(glob)**/archunit_store/**'", "core/archunit_store"));
+
+        assertThat(check(repo, "10").output()).contains("[10] FAIL");
+    }
+
+    @Test
     void line10NamesThePathspecOfTheEffectiveStore() {
         Path repo = FixtureRepo.copy("maven-shared");
         FixtureRepo.edit(repo.resolve(WORKFLOW), text -> text.replace(storeDiffStep(text), ""));

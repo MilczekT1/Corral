@@ -31,7 +31,7 @@ class GradleRuntimesTest {
         }
     }
 
-    /** Each root of {@code project}'s runtime as {@code owner own|inherited location,...}. */
+    /** Each root of {@code project}'s runtime as {@code owner own|inherited location,... [read from processed]}. */
     private static List<String> roots(List<String> lines, String project) {
         try {
             Method parse = SetupProgram.type("GradleRuntimes").getDeclaredMethod("parse", Path.class, List.class);
@@ -40,7 +40,8 @@ class GradleRuntimesTest {
             return ((List<?>) call(runtime, "roots")).stream()
                     .map(root -> call(root, "owner") + " " + ((boolean) call(root, "own") ? "own" : "inherited") + " "
                             + ((List<?>) call(root, "locations")).stream().map(Object::toString)
-                                    .reduce((left, right) -> left + "," + right).orElse(""))
+                                    .reduce((left, right) -> left + "," + right).orElse("")
+                            + (call(root, "processed") == null ? "" : " read from " + call(root, "processed")))
                     .toList();
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
@@ -66,17 +67,16 @@ class GradleRuntimesTest {
                 "corral-setup|artifact|:app|com.acme:lib:1.0|/cache/lib-1.0.jar"), ":app");
 
         assertThat(roots).containsExactly(
-                ":app own /repo/app/src/test/resources",
-                ":app own /repo/app/src/main/resources",
+                ":app own /repo/app/src/test/resources read from /repo/app/build/resources/test",
+                ":app own /repo/app/src/main/resources read from /repo/app/build/resources/main",
                 ":shared inherited /repo/shared/src/testFixtures/resources",
                 ":shared inherited /repo/shared/src/main/resources",
                 "com.acme:lib:1.0 inherited /cache/lib-1.0.jar");
     }
 
     @Test
-    void aSiblingWhoseBuildDirectoryIsElsewhereIsStillReadFromItsSources() {
+    void aSiblingsJarIsReadFromItsSourcesWhereverItIsBuilt() {
         List<String> roots = roots(with(
-                "corral-setup|builddir|:shared|/repo/build/shared",
                 "corral-setup|cp|:app|/repo/build/shared/libs/shared-test-fixtures.jar",
                 "corral-setup|project-artifact|:app|:shared|testFixtures|/repo/build/shared/libs/shared-test-fixtures.jar"),
                 ":app");
@@ -87,9 +87,9 @@ class GradleRuntimesTest {
     @Test
     void aProjectOfAnotherBuildIsReadFromItsJar() {
         List<String> roots = roots(with(
-                "corral-setup|cp|:app|/elsewhere/shared/build/libs/shared.jar",
-                "corral-setup|project-artifact|:app|:shared|main|/elsewhere/shared/build/libs/shared.jar"), ":app");
+                "corral-setup|cp|:app|/repo/vendor/lib/build/libs/lib.jar",
+                "corral-setup|artifact|:app|project :lib|/repo/vendor/lib/build/libs/lib.jar"), ":app");
 
-        assertThat(roots).containsExactly(":shared inherited /elsewhere/shared/build/libs/shared.jar");
+        assertThat(roots).containsExactly("project :lib inherited /repo/vendor/lib/build/libs/lib.jar");
     }
 }

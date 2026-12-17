@@ -126,6 +126,16 @@ class ConfigureTest {
     }
 
     @Test
+    void storePathUnderABuildDirectoryIsRefused() {
+        for (String path : new String[] {"build/corral-setup-trial", "core=target/store", "out"}) {
+            Result result = configureShared(strippedCopy(), "--store-path", path);
+
+            assertThat(result.exitCode()).as(path).isEqualTo(2);
+            assertThat(result.output()).as(path).contains("which builds and clean may delete");
+        }
+    }
+
+    @Test
     void storePathForAModuleOutsideTheBuildIsRefused() {
         Result result = configureShared(strippedCopy(), "--store-path", "nosuch=archunit_store");
 

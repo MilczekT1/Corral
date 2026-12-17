@@ -145,8 +145,9 @@ Run `configure --select <Name,...>` with the chosen names, plus:
 - `--shared <module>` for the shared rules module;
 - `--property-prefix <prefix>` when the prefix rule is chosen;
 - `--store-path <path>` for every module, or `--store-path <module>=<path>` for one, with the store path the
-  person chose, relative to the module and inside it. A path other than an existing store's moves that store
-  there. A shadow copy keeps the shared file's path: to move a store whose path a shared file names, extend
+  person chose, relative to the module, inside it and outside its build directories. A path other than an
+  existing store's moves that store there; when a move fails, configure puts the stores back and changes no
+  file. A shadow copy keeps the shared file's path: to move a store whose path a shared file names, extend
   that file instead;
 - `--inherited-config extend|shadow`, or `--inherited-config <module>=extend|shadow`, when a module's
   `archunit.properties` is inherited.
@@ -187,7 +188,10 @@ A reused store shows a one-time diff, which goes into the report and does not fa
 
 - `rewritten: <module> <file>`: Corral's store rewrote `stored.rules` sorted by rule, without the date
   header;
-- `deleted: <module> <file>`: a violation file whose rule has no violations left.
+- `deleted: <module> <file>`: a violation file whose rule has no violations left, or that went with its
+  whole store;
+- `unscanned: <module> <directory>`: a store outside the module or under a build directory, which seed
+  could not see before the run, so its `frozen:` lines list every entry with debt, not only new ones.
 
 Never put `allowStoreCreation` in a file.
 
