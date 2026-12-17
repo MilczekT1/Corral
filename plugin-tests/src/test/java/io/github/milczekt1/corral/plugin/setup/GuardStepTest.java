@@ -62,6 +62,19 @@ class GuardStepTest {
     }
 
     @Test
+    void aStepMaySitAtTheIndentationOfStepsAndSetItsWorkingDirectory() throws ReflectiveOperationException {
+        Method runSteps = SetupProgram.type("Ci").getDeclaredMethod("runSteps", List.class, String.class);
+        runSteps.setAccessible(true);
+        List<?> steps = (List<?>) runSteps.invoke(null, List.of("  build:", "    defaults:", "      run:",
+                "        working-directory: app", "    steps:", "    - run: ./mvnw verify", "    - name: Guard",
+                "      working-directory: core", "      run: git status --porcelain", "    timeout-minutes: 5"), null);
+
+        assertThat(steps).hasSize(2);
+        assertThat(steps.get(0).toString()).contains("./mvnw verify").contains("directory=app");
+        assertThat(steps.get(1).toString()).contains("git status --porcelain").contains("directory=core");
+    }
+
+    @Test
     void argumentsAreReadUpToTheEndOfTheCommand() {
         assertThat(arguments("changed=$(git status --porcelain -- ':(glob)**/archunit_store/**' \"core/x\")"))
                 .containsExactly("--porcelain", "--", ":(glob)**/archunit_store/**", "core/x");

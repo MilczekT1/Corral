@@ -6,10 +6,10 @@ import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -373,13 +373,17 @@ class ExistingStoreIT {
     @Test
     void aFailedWritePutsBackEveryStoreAndFile() throws IOException {
         Path repo = sharedFixturesWithCorral();
-        Files.setPosixFilePermissions(repo.resolve(SHARED), PosixFilePermissions.fromString("r--r--r--"));
+        FixtureRepo.write(repo.resolve("core/src/test/java/com/acme/core/architecture"), "a file where configure needs"
+                + " a package directory\n");
+        FixtureRepo.commit(repo);
 
         Result result = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend",
                 "--store-path", "archunit_store");
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
-        assertThat(result.output()).contains("configure put back every store and file it changed");
+        assertThat(result.output()).contains("error: cannot write core/src/test/java/com/acme/core/architecture/"
+                + "ArchitectureTest.java", "configure put back every store and file it changed");
+        assertThat(repo.resolve("app/src/test/java/com/acme/app/architecture/ArchitectureTest.java")).doesNotExist();
         assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
         assertThat(repo.resolve(CORE_STORE).resolve(TEAM_FILE)).isRegularFile();
     }
@@ -435,7 +439,7 @@ class ExistingStoreIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
         assertThat(result.output()).contains("error: core reads the freeze store at shared-store (1 rules), which lies"
-                + " outside the module, so configure cannot move it; pass --store-path ../shared-store to keep it");
+                + " outside the module, so configure cannot move it; leave out --store-path for core to keep it");
         assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
     }
 
@@ -468,11 +472,54 @@ class ExistingStoreIT {
                     </plugins>
                   </build>
                 </project>"""));
+        FixtureRepo.edit(repo.resolve("app/pom.xml"), pom -> pom.replace("</project>", """
+                  <build>
+                    <plugins>
+                      <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <executions>
+                          <execution>
+                            <id>default-test</id>
+                            <configuration>
+                              <workingDirectory>${project.basedir}/forked</workingDirectory>
+                            </configuration>
+                          </execution>
+                        </executions>
+                      </plugin>
+                    </plugins>
+                  </build>
+                </project>"""));
         FixtureRepo.commit(repo);
 
         Result detected = program(repo, "detect");
 
         succeeds(detected);
-        assertThat(detected.lines()).contains("existing: core store-path core/sandbox/archunit_store configured");
+        assertThat(detected.lines()).contains("existing: core store-path core/sandbox/archunit_store configured",
+                "existing: app store-path app/forked/archunit_store configured");
+    }
+
+    @Test
+    void aStoreHoldingAFileConfigureWritesIsNotMoved() throws IOException {
+        Path repo = sharedFixturesWithCorral();
+        try (Stream<Path> files = Files.list(repo.resolve(CORE_STORE))) {
+            for (Path file : files.toList()) {
+                Files.delete(file);
+            }
+        }
+        FixtureRepo.write(repo.resolve("testing/src/testFixtures/resources/archunit.properties"),
+                "freeze.store.default.path=src/test/resources\nfreeze.store.default.allowStoreCreation=false\n");
+        FixtureRepo.write(repo.resolve("core/src/test/resources/stored.rules"), TEAM_LINE + "\n");
+        FixtureRepo.write(repo.resolve("core/src/test/resources/archunit.properties"),
+                "freeze.store.default.path=src/test/resources\n");
+        FixtureRepo.commit(repo);
+
+        Result result = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend",
+                "--store-path", ":core=archunit_store");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("error: :core cannot move its store from core/src/test/resources: it holds"
+                + " core/src/test/resources/archunit.properties, which configure writes; move the store by hand");
+        assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
     }
 }

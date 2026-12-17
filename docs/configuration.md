@@ -55,7 +55,7 @@ above still apply.
 ```yaml
 - name: Check the build left the freeze stores unchanged
   run: |
-    changed=$(git status --porcelain -- ':(glob)**/archunit_store/**')
+    changed=$(git status --porcelain -- ':(top,glob)**/archunit_store/**')
     if [ -n "$changed" ]; then
       echo "::error::The build changed the freeze store. Run the build locally and commit the store changes:"
       echo "$changed"
@@ -67,8 +67,8 @@ It sees a modified `stored.rules` and a new, untracked violation file. Each of t
 without checking anything:
 
 - **A simpler pathspec.** `'*/archunit_store'` matches nothing: git compares a wildcard pathspec
-  against each full file path, and no file path ends in `archunit_store`. The `:(glob)` form covers
-  single- and multi-module layouts.
+  against each full file path, and no file path ends in `archunit_store`. The `:(top,glob)` form covers
+  single- and multi-module layouts, from any working directory.
 - **Another store path.** Replace `archunit_store` with your `freeze.store.default.path`, one
   pathspec for each distinct path.
 - **A step that only prints.** `git status --porcelain` exits 0 whatever it lists. Fail on its output,

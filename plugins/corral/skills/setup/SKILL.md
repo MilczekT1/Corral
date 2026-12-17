@@ -161,9 +161,10 @@ Run `configure --select <Name,...>` with the chosen names, plus:
 build first. When one asks for `--package <module>=<package>` or `--shared-package <package>`, ask the
 person for the package and run `configure` again. When one says a module already has a freeze store, or
 reads an inherited `archunit.properties`, ask the person as in step 6 and pass `--store-path` or
-`--inherited-config`. When one says configure cannot move a store, because it lies outside the module or
-another module reads it, keep its path with the `--store-path` the error names, or tell the person to move it
-by hand. When one refuses to overwrite a file, or says a module's own `archunit.properties` exists but the
+`--inherited-config`. When one says configure cannot move a store, keep it as the error says: for a store
+outside the module, leave that module out of `--store-path`, giving only the modules to move
+`--store-path <module>=<path>`; for one another module reads, pass the `--store-path` it names. Or tell the
+person to move it by hand. When one refuses to overwrite a file, or says a module's own `archunit.properties` exists but the
 test run does not read it, show the person the file and ask.
 
 It keeps a store-write switch set to `false`, such as `freeze.store.default.allowStoreCreation=false`, and
@@ -204,7 +205,7 @@ Never put `allowStoreCreation` in a file.
 - Add the step from `docs/configuration.md#failing-on-a-changed-store-instead` to the GitHub Actions
   job that runs the build (`ci: github-actions <file> build=yes`), after the step that runs the tests.
   A step that skips them, with `-DskipTests`, `-Dmaven.test.skip=true` or `-x test`, does not count.
-- Build the pathspec from each module's store path, `':(glob)**/<path>/**'` for each distinct path, in
+- Build the pathspec from each module's store path, `':(top,glob)**/<path>/**'` for each distinct path, in
   place of the one in the step; for a store outside its module, `':(top,literal)<path from the repository
   root>'`. A failing check line 10 prints them. Change nothing else in the step: line 10
   confirms only that shape, and reports any other as unverified.

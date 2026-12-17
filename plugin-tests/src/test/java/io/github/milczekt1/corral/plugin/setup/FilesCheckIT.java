@@ -215,7 +215,8 @@ class FilesCheckIT {
         Path repo = FixtureRepo.copy("maven-shared");
         FixtureRepo.edit(repo.resolve(WORKFLOW), text -> text.replace(storeDiffStep(text), ""));
 
-        assertThat(check(repo, "10").details("[10]")).contains("git status --porcelain -- ':(glob)**/archunit_store/**'");
+        assertThat(check(repo, "10").details("[10]"))
+                .contains("git status --porcelain -- ':(top,glob)**/archunit_store/**'");
     }
 
     @Test

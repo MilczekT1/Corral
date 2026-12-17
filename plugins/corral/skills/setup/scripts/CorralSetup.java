@@ -1736,7 +1736,15 @@ final class Build {
                     for (Element plugin : Xml.children(plugins, "plugin")) {
                         if (Xml.childText(plugin, "artifactId").equals("maven-surefire-plugin")) {
                             surefire = Xml.childText(plugin, "version");
-                            for (Element configuration : Xml.children(plugin, "configuration")) {
+                            List<Element> configurations = new ArrayList<>(Xml.children(plugin, "configuration"));
+                            for (Element executions : Xml.children(plugin, "executions")) {
+                                for (Element execution : Xml.children(executions, "execution")) {
+                                    if (Xml.childText(execution, "id").equals("default-test")) {
+                                        configurations.addAll(Xml.children(execution, "configuration"));
+                                    }
+                                }
+                            }
+                            for (Element configuration : configurations) {
                                 String workingDirectory = Xml.childText(configuration, "workingDirectory");
                                 if (!workingDirectory.isEmpty()) {
                                     testWorkingDir = inRepo(repo.root(), owner.get().dir().resolve(workingDirectory));
@@ -2758,7 +2766,7 @@ final class Ci {
             if (trimmed.isEmpty() || trimmed.startsWith("#")) {
                 continue;
             }
-            if (stepsIndent >= 0 && indent <= stepsIndent) {
+            if (stepsIndent >= 0 && (indent < stepsIndent || indent == stepsIndent && !trimmed.startsWith("-"))) {
                 stepsIndent = -1;
                 inItem = false;
             }
@@ -3329,7 +3337,7 @@ final class FilesChecks {
     }
 
     static String pathspec(String storePath) {
-        return "':(glob)**/" + storePath + "/**'";
+        return "':(top,glob)**/" + storePath + "/**'";
     }
 
     private static LineResult guardedStore(Repo repo, EffectiveConfigs configs) {
@@ -4581,6 +4589,15 @@ final class Configure {
         if (prefix != null) {
             modules.forEach(module -> plan.add(corralProperties(repo, module, prefix)));
         }
+        for (PlannedMove move : moves) {
+            plan.stream().map(PlannedFile::path).filter(path -> path.startsWith(move.from())).findFirst()
+                    .ifPresent(path -> errors.add(move.module().name() + " cannot move its store from "
+                            + repo.relative(move.from()) + ": it holds " + repo.relative(path) + ", which configure"
+                            + " writes; move the store by hand"));
+        }
+        if (!errors.isEmpty()) {
+            throw new SetupException(String.join("\nerror: ", errors));
+        }
         apply(repo, plan, moves, out);
         shadows.forEach(out::println);
         moves.forEach(move -> out.println("moved: " + move.module().name() + " " + repo.relative(move.from()) + " -> "
@@ -4649,11 +4666,14 @@ final class Configure {
         Path current = config.storeDir();
         int currentRules = Store.count(current).map(Map::size).orElse(0);
         if (!targetDir.equals(current) && currentRules > 0 && (shared || !stores.contains(current))) {
+            String keep = shared ? "pass --store-path " + module.name() + "=" + config.storePath() + " to keep it"
+                    : "leave out --store-path for " + module.name() + " to keep it, giving the modules to move"
+                            + " --store-path <module>=<path>";
             throw new SetupException(module.name() + " reads the freeze store at " + repo.relative(current) + " ("
                     + currentRules + " rules), which "
                     + (shared ? "another module reads too" : "lies outside the module")
-                    + ", so configure cannot move it; pass --store-path " + config.storePath() + " to keep it, or move"
-                    + " it by hand and point " + EffectiveConfig.STORE_PATH_KEY + " at the new place");
+                    + ", so configure cannot move it; " + keep + ", or move it by hand and point "
+                    + EffectiveConfig.STORE_PATH_KEY + " at the new place");
         }
         if (stores.size() > 1) {
             throw new SetupException(module.name() + " has freeze stores at " + stores.stream()
