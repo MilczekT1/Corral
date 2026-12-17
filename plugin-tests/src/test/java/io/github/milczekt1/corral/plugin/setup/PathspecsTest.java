@@ -65,6 +65,15 @@ class PathspecsTest {
     }
 
     @Test
+    void aBracketClassMatchesOneOfItsMembers() {
+        assertThat(covers(List.of("[ab]pp/src/test/resources/archunit_store"), STORE)).isFalse();
+        assertThat(covers(List.of("[ab]pp/src/test/resources/archunit_store/*"), STORE)).isTrue();
+        assertThat(covers(List.of(":(glob)[a-c]pp/**"), STORE)).isTrue();
+        assertThat(covers(List.of(":(glob)[!a]pp/**"), STORE)).isFalse();
+        assertThat(covers(List.of(":(glob)\\[ab]pp/**"), STORE)).isFalse();
+    }
+
+    @Test
     void noPathspecCoversEverythingAnExclusionLeaves() {
         assertThat(covers(List.of(), STORE)).isTrue();
         assertThat(covers(List.of(":!docs"), STORE)).isTrue();

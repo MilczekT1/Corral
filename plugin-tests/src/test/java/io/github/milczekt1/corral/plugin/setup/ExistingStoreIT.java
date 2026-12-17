@@ -214,7 +214,7 @@ class ExistingStoreIT {
     }
 
     @Test
-    void twoModulesCannotMoveTheirStoresIntoOneDirectory() {
+    void storePathThatResolvesOutsideTheModuleIsRefused() {
         Path repo = sharedFixturesWithCorral();
         FixtureRepo.write(repo.resolve("app/src/test/resources/archunit_store/stored.rules"), "app.rule=app-uuid\n");
         FixtureRepo.write(repo.resolve("app/src/test/resources/archunit_store/app-uuid"), "a violation\n");
@@ -228,8 +228,9 @@ class ExistingStoreIT {
                 "--store-path", "merged");
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
-        assertThat(result.lines()).contains(
-                "error: :app and :core would both move their store to merged; give them different --store-path values");
+        assertThat(result.lines()).contains("error: --store-path merged resolves to merged against :app's test working"
+                + " directory ., outside the module or under a build output, nested module or checkout, where seed and"
+                + " check do not look for stores");
         assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
     }
 

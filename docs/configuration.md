@@ -71,6 +71,9 @@ without checking anything:
   single- and multi-module layouts.
 - **Another store path.** Replace `archunit_store` with your `freeze.store.default.path`, one
   pathspec for each distinct path.
+- **A step that only prints.** `git status --porcelain` exits 0 whatever it lists. Fail on its output,
+  as above.
+- **Only `stored.rules`.** A pathspec that names the index misses a new violation file.
 - **A gitignored store.** `git status` does not list ignored files.
 - **Another job.** Run it in the job that ran the build, after the build.
 

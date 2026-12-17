@@ -145,7 +145,8 @@ Run `configure --select <Name,...>` with the chosen names, plus:
 - `--shared <module>` for the shared rules module;
 - `--property-prefix <prefix>` when the prefix rule is chosen;
 - `--store-path <path>` for every module, or `--store-path <module>=<path>` for one, with the store path the
-  person chose, relative to the module, inside it and outside its build directories. A path other than an
+  person chose. It is relative to the module's test working directory, normally the module directory, and
+  configure refuses one that resolves outside the module or into a build directory. A path other than an
   existing store's moves that store there; when a move fails, configure puts the stores back and changes no
   file. A shadow copy keeps the shared file's path: to move a store whose path a shared file names, extend
   that file instead;

@@ -100,6 +100,19 @@ class FilesCheckIT {
     }
 
     @Test
+    void storeAModuleWithoutAClasspathMayReadLeavesLine12Unverified() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.write(repo.resolve("core/team-store/stored.rules"), "corral.logging.no-system-out=x\n");
+        FixtureRepo.write(repo.resolve("app/src/test/java/com/acme/app/Broken.java"), "class Broken {\n");
+
+        Result result = check(repo, "12");
+
+        assertThat(result.output()).contains("[12] UNVERIFIED");
+        assertThat(result.details("[12]")).contains("core: core/team-store holds a freeze store that core does not"
+                + " read; app may read it, but the build did not report its test classpath");
+    }
+
+    @Test
     void guardWhoseGlobCoversAnotherStorePathPassesLine10() {
         Path repo = FixtureRepo.copy("maven-shared");
         FixtureRepo.edit(repo.resolve("core").resolve(ARCHUNIT), text -> text.replace(
@@ -116,6 +129,28 @@ class FilesCheckIT {
         assertThat(FixtureRepo.read(repo.resolve(WORKFLOW))).contains("changed=$(git status --porcelain)");
 
         assertThat(check(repo, "10").output()).contains("[10] PASS");
+    }
+
+    @Test
+    void statusStepThatDoesNotFailLeavesLine10Unverified() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve(WORKFLOW), text -> text.replace(storeDiffStep(text),
+                "      - name: Show the freeze stores\n        run: git status --porcelain\n"));
+
+        Result result = check(repo, "10");
+
+        assertThat(result.output()).contains("[10] UNVERIFIED");
+        assertThat(result.details("[10]")).contains(".github/workflows/build.yml: make the step exit non-zero when git"
+                + " status --porcelain prints anything");
+    }
+
+    @Test
+    void guardOfTheIndexAloneFailsLine10() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve(WORKFLOW),
+                text -> text.replace("':(glob)**/archunit_store/**'", "':(glob)**/archunit_store/stored.rules'"));
+
+        assertThat(check(repo, "10").output()).contains("[10] FAIL");
     }
 
     @Test
