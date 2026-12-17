@@ -23,7 +23,7 @@ prop() { # file key
 }
 
 cd "$root"
-./mvnw -q -B install -DskipTests -pl corral-sdk,corral-rules -am
+./mvnw -q -B install -DskipTests -Djacoco.skip=true -pl corral-sdk,corral-rules -am
 corral_version="$(java "$program" version | sed -n 's/^version: //p')"
 
 extra_check() { # expect dir -> 1 when the case's extra-check fails

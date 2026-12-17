@@ -43,7 +43,7 @@ jobs:
 
   # On a pull request the nested builds run only when the setup program or its tests changed. The job still succeeds when
   # it skips them, so it can be a required check; a path-filtered workflow would stay pending instead.
-  setup_it:
+  test_plugin_setup:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
