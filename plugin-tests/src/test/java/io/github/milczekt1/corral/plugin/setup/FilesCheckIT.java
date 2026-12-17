@@ -160,6 +160,30 @@ class FilesCheckIT {
     }
 
     @Test
+    void guardIsReadFromItsStepsWorkingDirectory() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve(WORKFLOW), text -> text.replace(
+                "      - name: Check the build left the freeze stores unchanged\n",
+                "      - name: Check the build left the freeze stores unchanged\n        working-directory: core\n"));
+        Result fromCore = check(repo, "10");
+        FixtureRepo.edit(repo.resolve(WORKFLOW), text -> text.replace("':(glob)", "':(top,glob)"));
+        Result fromTop = check(repo, "10");
+
+        assertThat(fromCore.output()).contains("[10] FAIL");
+        assertThat(fromTop.output()).contains("[10] PASS");
+    }
+
+    @Test
+    void line10NamesATopPathspecForAStoreOutsideItsModule() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("core").resolve(ARCHUNIT), text -> text.replace(
+                "freeze.store.default.path=archunit_store", "freeze.store.default.path=../shared-store"));
+        FixtureRepo.edit(repo.resolve(WORKFLOW), text -> text.replace(storeDiffStep(text), ""));
+
+        assertThat(check(repo, "10").details("[10]")).contains("':(top,literal)shared-store'");
+    }
+
+    @Test
     void guardThatHidesUntrackedFilesFailsLine10() {
         Path repo = FixtureRepo.copy("maven-shared");
         FixtureRepo.edit(repo.resolve(WORKFLOW), text -> text.replace("git status --porcelain --",

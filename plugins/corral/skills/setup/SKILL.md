@@ -147,8 +147,8 @@ Run `configure --select <Name,...>` with the chosen names, plus:
 - `--store-path <path>` for every module, or `--store-path <module>=<path>` for one, with the store path the
   person chose. It is relative to the module's test working directory, normally the module directory, and
   configure refuses one that resolves outside the module or into a build directory. A path other than an
-  existing store's moves that store there; when a move fails, configure puts the stores back and changes no
-  file. A shadow copy keeps the shared file's path: to move a store whose path a shared file names, extend
+  existing store's moves that store there; when a move or a write fails, configure puts back every store and
+  file it changed. A shadow copy keeps the shared file's path: to move a store whose path a shared file names, extend
   that file instead;
 - `--inherited-config extend|shadow`, or `--inherited-config <module>=extend|shadow`, when a module's
   `archunit.properties` is inherited.
@@ -161,7 +161,10 @@ Run `configure --select <Name,...>` with the chosen names, plus:
 build first. When one asks for `--package <module>=<package>` or `--shared-package <package>`, ask the
 person for the package and run `configure` again. When one says a module already has a freeze store, or
 reads an inherited `archunit.properties`, ask the person as in step 6 and pass `--store-path` or
-`--inherited-config`. When one refuses to overwrite a file, show the person the file and ask.
+`--inherited-config`. When one says configure cannot move a store, because it lies outside the module or
+another module reads it, keep its path with the `--store-path` the error names, or tell the person to move it
+by hand. When one refuses to overwrite a file, or says a module's own `archunit.properties` exists but the
+test run does not read it, show the person the file and ask.
 
 It keeps a store-write switch set to `false`, such as `freeze.store.default.allowStoreCreation=false`, and
 removes one set to anything else. Keep the `wrote:`, `updated:`, `removed:`, `shadows:` and `moved:` lines
@@ -202,7 +205,8 @@ Never put `allowStoreCreation` in a file.
   job that runs the build (`ci: github-actions <file> build=yes`), after the step that runs the tests.
   A step that skips them, with `-DskipTests`, `-Dmaven.test.skip=true` or `-x test`, does not count.
 - Build the pathspec from each module's store path, `':(glob)**/<path>/**'` for each distinct path, in
-  place of the one in the step. A failing check line 10 prints it. Change nothing else in the step: line 10
+  place of the one in the step; for a store outside its module, `':(top,literal)<path from the repository
+  root>'`. A failing check line 10 prints them. Change nothing else in the step: line 10
   confirms only that shape, and reports any other as unverified.
 - For any other CI, or none, print the snippet for the person.
 

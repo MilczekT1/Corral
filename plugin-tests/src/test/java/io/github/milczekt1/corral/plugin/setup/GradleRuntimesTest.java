@@ -2,11 +2,18 @@ package io.github.milczekt1.corral.plugin.setup;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.io.IOException;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class GradleRuntimesTest {
 
@@ -69,8 +76,9 @@ class GradleRuntimesTest {
         assertThat(roots).containsExactly(
                 ":app own /repo/app/src/test/resources read from /repo/app/build/resources/test",
                 ":app own /repo/app/src/main/resources read from /repo/app/build/resources/main",
-                ":shared inherited /repo/shared/src/testFixtures/resources",
-                ":shared inherited /repo/shared/src/main/resources",
+                ":shared inherited /repo/shared/src/testFixtures/resources"
+                        + " read from /repo/shared/build/libs/shared-test-fixtures.jar",
+                ":shared inherited /repo/shared/src/main/resources read from /repo/shared/build/libs/shared.jar",
                 "com.acme:lib:1.0 inherited /cache/lib-1.0.jar");
     }
 
@@ -81,7 +89,53 @@ class GradleRuntimesTest {
                 "corral-setup|project-artifact|:app|:shared|testFixtures|/repo/build/shared/libs/shared-test-fixtures.jar"),
                 ":app");
 
-        assertThat(roots).containsExactly(":shared inherited /repo/shared/src/testFixtures/resources");
+        assertThat(roots).containsExactly(":shared inherited /repo/shared/src/testFixtures/resources"
+                + " read from /repo/build/shared/libs/shared-test-fixtures.jar");
+    }
+
+    @Test
+    void aBuiltSiblingJarDecidesWhetherItsSourceFileIsRead(@TempDir Path root) throws Exception {
+        Path source = root.resolve("shared/src/testFixtures/resources/archunit.properties");
+        Files.createDirectories(source.getParent());
+        Files.writeString(source, "freeze.store.default.path=source\n");
+        Path jar = root.resolve("shared/build/libs/shared-test-fixtures.jar");
+        Files.createDirectories(jar.getParent());
+        List<String> lines = List.of(
+                "corral-setup|project|:app|" + root.resolve("app") + "|main,test",
+                "corral-setup|project|:shared|" + root.resolve("shared") + "|main,testFixtures",
+                "corral-setup|resources|:shared|testFixtures||" + source.getParent(),
+                "corral-setup|cp|:app|" + jar,
+                "corral-setup|project-artifact|:app|:shared|testFixtures|" + jar);
+
+        writeJar(jar, Map.of());
+        assertThat(find(root, lines)).isEmpty();
+
+        writeJar(jar, Map.of("archunit.properties", "freeze.store.default.path=built\n"));
+        Object found = find(root, lines).orElseThrow();
+        assertThat(call(found, "path")).isEqualTo(source);
+        assertThat(((Map<?, ?>) call(found, "values")).get("freeze.store.default.path")).isEqualTo("built");
+    }
+
+    private static Optional<?> find(Path root, List<String> lines) throws ReflectiveOperationException {
+        Method parse = SetupProgram.type("GradleRuntimes").getDeclaredMethod("parse", Path.class, List.class);
+        parse.setAccessible(true);
+        Object runtime = ((Map<?, ?>) parse.invoke(null, root, lines)).get(":app");
+        Object sibling = ((List<?>) call(runtime, "roots")).get(0);
+        Method find = sibling.getClass().getDeclaredMethod("find", String.class);
+        find.setAccessible(true);
+        return (Optional<?>) find.invoke(sibling, "archunit.properties");
+    }
+
+    private static void writeJar(Path jar, Map<String, String> entries) throws IOException {
+        try (ZipOutputStream zip = new ZipOutputStream(Files.newOutputStream(jar))) {
+            zip.putNextEntry(new ZipEntry("META-INF/MANIFEST.MF"));
+            zip.closeEntry();
+            for (Map.Entry<String, String> entry : entries.entrySet()) {
+                zip.putNextEntry(new ZipEntry(entry.getKey()));
+                zip.write(entry.getValue().getBytes(StandardCharsets.ISO_8859_1));
+                zip.closeEntry();
+            }
+        }
     }
 
     @Test

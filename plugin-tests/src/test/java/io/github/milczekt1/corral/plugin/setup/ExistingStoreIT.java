@@ -6,6 +6,7 @@ import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -248,7 +249,7 @@ class ExistingStoreIT {
         Result outside = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend",
                 "--store-path", "../../" + reuse);
         Result reused = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend",
-                "--store-path", reuse);
+                "--store-path", "detour/../" + reuse);
 
         assertThat(asked.lines()).contains("error: :core already has a freeze store at " + reuse + " (1 rules); pass"
                 + " --store-path " + reuse + " to reuse it, or --store-path archunit_store to move it");
@@ -367,5 +368,111 @@ class ExistingStoreIT {
         assertThat(detected.lines()).contains("existing: app archunit.properties core/src/test/resources/archunit.properties"
                 + " inherited-from core keys=failureDisplayFormat,freeze.store,freeze.store.default.path");
         succeeds(checked);
+    }
+
+    @Test
+    void aFailedWritePutsBackEveryStoreAndFile() throws IOException {
+        Path repo = sharedFixturesWithCorral();
+        Files.setPosixFilePermissions(repo.resolve(SHARED), PosixFilePermissions.fromString("r--r--r--"));
+
+        Result result = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend",
+                "--store-path", "archunit_store");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("configure put back every store and file it changed");
+        assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
+        assertThat(repo.resolve(CORE_STORE).resolve(TEAM_FILE)).isRegularFile();
+    }
+
+    @Test
+    void shadowingAFileTheBuildLeavesOutIsRefused() {
+        Path repo = sharedFixturesWithCorral();
+        FixtureRepo.write(repo.resolve("core/src/test/resources/archunit.properties"), "freeze.store.default.path=x\n");
+        FixtureRepo.edit(repo.resolve("core/build.gradle.kts"),
+                text -> text + "\ntasks.processTestResources {\n    exclude(\"archunit.properties\")\n}\n");
+        FixtureRepo.commit(repo);
+
+        Result result = program(repo, "configure", "--select", SELECTION, "--inherited-config", "shadow");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("error: :core: core/src/test/resources/archunit.properties exists, but"
+                + " the test run does not read it; it reads " + SHARED);
+        assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
+    }
+
+    @Test
+    void aStoreCopyInACustomBuildDirectoryIsNotASecondStore() {
+        Path repo = sharedFixturesWithCorral();
+        FixtureRepo.edit(repo.resolve("core/build.gradle.kts"),
+                text -> text + "\nlayout.buildDirectory.set(file(\"out-custom\"))\n");
+        FixtureRepo.edit(repo.resolve(".gitignore"), text -> text + "out-custom/\n");
+        FixtureRepo.commit(repo);
+
+        Result configured = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend");
+        Result checked = program(repo, "check", "--only", "12");
+
+        succeeds(configured);
+        assertThat(repo.resolve("core/out-custom/resources/test/archunit_store/stored.rules")).isRegularFile();
+        succeeds(checked);
+    }
+
+    private static Path storesIn(String coreStorePath, String populated) {
+        Path repo = ConfigureFixture.strippedCopy();
+        FixtureRepo.write(repo.resolve("core/src/test/resources/archunit.properties"),
+                "freeze.store.default.path=" + coreStorePath + "\n");
+        FixtureRepo.write(repo.resolve("app/src/test/resources/archunit.properties"),
+                "freeze.store.default.path=archunit_store\n");
+        FixtureRepo.write(repo.resolve(populated).resolve("stored.rules"), "corral.logging.no-system-out=x\n");
+        FixtureRepo.commit(repo);
+        return repo;
+    }
+
+    @Test
+    void aStoreOutsideTheModuleKeepsItsPath() {
+        Path repo = storesIn("../shared-store", "shared-store");
+
+        Result result = ConfigureFixture.configureShared(repo, "--store-path", "core=archunit_store");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("error: core reads the freeze store at shared-store (1 rules), which lies"
+                + " outside the module, so configure cannot move it; pass --store-path ../shared-store to keep it");
+        assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
+    }
+
+    @Test
+    void aStoreAnotherModuleReadsKeepsItsPath() {
+        Path repo = storesIn("../app/archunit_store", "app/archunit_store");
+
+        Result result = ConfigureFixture.configureShared(repo, "--store-path", "app=moved");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("error: app reads the freeze store at app/archunit_store (1 rules), which"
+                + " another module reads too, so configure cannot move it");
+        assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
+        assertThat(repo.resolve("app/archunit_store/stored.rules")).isRegularFile();
+    }
+
+    @Test
+    void mavenStorePathsResolveAgainstSurefiresWorkingDirectory() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("</project>", """
+                  <build>
+                    <plugins>
+                      <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                          <workingDirectory>${project.basedir}/sandbox</workingDirectory>
+                        </configuration>
+                      </plugin>
+                    </plugins>
+                  </build>
+                </project>"""));
+        FixtureRepo.commit(repo);
+
+        Result detected = program(repo, "detect");
+
+        succeeds(detected);
+        assertThat(detected.lines()).contains("existing: core store-path core/sandbox/archunit_store configured");
     }
 }
