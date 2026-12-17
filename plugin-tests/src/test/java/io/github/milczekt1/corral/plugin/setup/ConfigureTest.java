@@ -113,16 +113,8 @@ class ConfigureTest {
         Result result = configureShared(strippedCopy(), "--store-path", "/var/store");
 
         assertThat(result.exitCode()).isEqualTo(2);
-        assertThat(result.output()).contains("--store-path takes a path inside the module, relative to it");
-    }
-
-    @Test
-    void storePathThatLeavesTheModuleIsRefused() {
-        Result result = configureShared(strippedCopy(), "--store-path", "core=src/../../shared-store");
-
-        assertThat(result.exitCode()).isEqualTo(2);
-        assertThat(result.output()).contains("--store-path takes a path inside the module, relative to it, not"
-                + " 'src/../../shared-store'");
+        assertThat(result.output()).contains("--store-path takes a path relative to the module's test working"
+                + " directory, not '/var/store'");
     }
 
     @Test

@@ -229,9 +229,59 @@ class ExistingStoreIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
         assertThat(result.lines()).contains("error: --store-path merged resolves to merged against :app's test working"
-                + " directory ., outside the module or under a build output, nested module or checkout, where seed and"
+                + " directory ., outside the module or in a build output, nested module or checkout, where seed and"
                 + " check do not look for stores");
         assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
+    }
+
+    @Test
+    void storePathThatReusesAStoreAboveTheWorkingDirectoryIsAccepted() {
+        Path repo = sharedFixturesWithCorral();
+        for (String module : List.of("core", "app")) {
+            FixtureRepo.edit(repo.resolve(module).resolve("build.gradle.kts"),
+                    text -> text + "\ntasks.test {\n    workingDir = file(\"sandbox\")\n}\n");
+        }
+        FixtureRepo.commit(repo);
+        String reuse = "../src/test/resources/archunit_store";
+
+        Result asked = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend");
+        Result outside = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend",
+                "--store-path", "../../" + reuse);
+        Result reused = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend",
+                "--store-path", reuse);
+
+        assertThat(asked.lines()).contains("error: :core already has a freeze store at " + reuse + " (1 rules); pass"
+                + " --store-path " + reuse + " to reuse it, or --store-path archunit_store to move it");
+        assertThat(outside.exitCode()).as(outside.output()).isEqualTo(2);
+        assertThat(outside.output()).contains("error: --store-path ../../" + reuse + " resolves to");
+        succeeds(reused);
+        assertThat(reused.output()).doesNotContain("moved:");
+        assertThat(FixtureRepo.read(repo.resolve(SHARED))).startsWith("freeze.store.default.path=" + reuse + "\n");
+    }
+
+    @Test
+    void storePathInTheBuildOutputOrThroughALinkOutOfTheModuleIsRefused() throws IOException {
+        Path repo = sharedFixturesWithCorral();
+        FixtureRepo.edit(repo.resolve("core/build.gradle.kts"),
+                text -> text + "\nlayout.buildDirectory.set(file(\"out-custom\"))\n");
+        FixtureRepo.edit(repo.resolve(".gitignore"), text -> text + "out-custom/\n");
+        Files.createDirectories(repo.resolve("elsewhere"));
+        Files.createSymbolicLink(repo.resolve("core/store-location"), Path.of("../elsewhere"));
+        FixtureRepo.commit(repo);
+
+        Result inOutput = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend",
+                "--store-path", ":core=out-custom/team-store");
+        Result throughLink = program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend",
+                "--store-path", ":core=store-location/team-store");
+
+        assertThat(inOutput.exitCode()).as(inOutput.output()).isEqualTo(2);
+        assertThat(inOutput.output()).contains("error: --store-path out-custom/team-store resolves to"
+                + " core/out-custom/team-store");
+        assertThat(throughLink.exitCode()).as(throughLink.output()).isEqualTo(2);
+        assertThat(throughLink.output()).contains("error: --store-path store-location/team-store resolves to"
+                + " core/store-location/team-store");
+        assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
+        assertThat(repo.resolve(CORE_STORE).resolve(TEAM_FILE)).isRegularFile();
     }
 
     @Test

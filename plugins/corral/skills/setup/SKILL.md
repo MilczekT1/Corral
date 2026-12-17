@@ -202,7 +202,8 @@ Never put `allowStoreCreation` in a file.
   job that runs the build (`ci: github-actions <file> build=yes`), after the step that runs the tests.
   A step that skips them, with `-DskipTests`, `-Dmaven.test.skip=true` or `-x test`, does not count.
 - Build the pathspec from each module's store path, `':(glob)**/<path>/**'` for each distinct path, in
-  place of the one in the step. A failing check line 10 prints it.
+  place of the one in the step. A failing check line 10 prints it. Change nothing else in the step: line 10
+  confirms only that shape, and reports any other as unverified.
 - For any other CI, or none, print the snippet for the person.
 
 ## 10. Check

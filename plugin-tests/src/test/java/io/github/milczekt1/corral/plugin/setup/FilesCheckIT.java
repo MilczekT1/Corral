@@ -109,7 +109,8 @@ class FilesCheckIT {
 
         assertThat(result.output()).contains("[12] UNVERIFIED");
         assertThat(result.details("[12]")).contains("core: core/team-store holds a freeze store that core does not"
-                + " read; app may read it, but the build did not report its test classpath");
+                + " read, and setup cannot tell whether another module does: app: the build did not report its test"
+                + " classpath");
     }
 
     @Test
@@ -140,8 +141,31 @@ class FilesCheckIT {
         Result result = check(repo, "10");
 
         assertThat(result.output()).contains("[10] UNVERIFIED");
-        assertThat(result.details("[10]")).contains(".github/workflows/build.yml: make the step exit non-zero when git"
-                + " status --porcelain prints anything");
+        assertThat(result.details("[10]")).contains(".github/workflows/build.yml: write the step as Corral documents"
+                + " it, or confirm by hand that it exits non-zero when git status --porcelain prints anything");
+    }
+
+    @Test
+    void emptinessTestThatOnlyEchoesLeavesLine10Unverified() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve(WORKFLOW), text -> text.replace(storeDiffStep(text), """
+                      - name: Check the freeze stores
+                        run: |
+                          if [ -z "$(git status --porcelain)" ]; then
+                            echo clean
+                          fi
+                """));
+
+        assertThat(check(repo, "10").output()).contains("[10] UNVERIFIED");
+    }
+
+    @Test
+    void guardThatHidesUntrackedFilesFailsLine10() {
+        Path repo = FixtureRepo.copy("maven-shared");
+        FixtureRepo.edit(repo.resolve(WORKFLOW), text -> text.replace("git status --porcelain --",
+                "git status --porcelain -uno --"));
+
+        assertThat(check(repo, "10").output()).contains("[10] FAIL");
     }
 
     @Test
