@@ -1,4 +1,4 @@
-name: Scripts test
+name: Maintainer scripts
 
 on:
   push:
@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   # Do not make this a required check: path filtering leaves it pending on PRs that skip it.
-  scripts_test:
+  test_maintainer_scripts:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
