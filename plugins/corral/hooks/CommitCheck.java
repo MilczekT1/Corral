@@ -1,11 +1,14 @@
 import java.io.IOException;
 import java.io.StringReader;
 import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.regex.Matcher;
@@ -188,5 +191,152 @@ final class SettingFindings {
             shown = shown.substring(0, MAX_SHOWN) + "…";
         }
         return new Finding(path, "adds " + shown, policy);
+    }
+}
+
+enum CommitMode { INDEX, ALL, ONLY, INCLUDE }
+
+/** One {@code git commit}: where git runs, what it records, and the paths it names, as written. */
+record CommitCommand(Path dir, CommitMode mode, List<String> paths, boolean amend) {
+}
+
+/** Finds each {@code git commit} in a shell command, reading quotes the way a shell does. */
+final class CommitCommands {
+
+    private static final Pattern ASSIGNMENT = Pattern.compile("[A-Za-z_][A-Za-z0-9_]*=.*");
+    private static final Set<String> LONG_OPTIONS_WITH_VALUE = Set.of("--message", "--file", "--reuse-message",
+            "--reedit-message", "--template", "--author", "--date", "--fixup", "--squash", "--cleanup", "--trailer");
+    private static final String SHORT_OPTIONS_WITH_VALUE = "mFCct";
+
+    private CommitCommands() {
+    }
+
+    static List<CommitCommand> find(String command, Path cwd) {
+        List<CommitCommand> commits = new ArrayList<>();
+        for (List<String> words : simpleCommands(command)) {
+            commit(words, cwd).ifPresent(commits::add);
+        }
+        return commits;
+    }
+
+    private static Optional<CommitCommand> commit(List<String> words, Path cwd) {
+        int i = 0;
+        while (i < words.size() && ASSIGNMENT.matcher(words.get(i)).matches()) {
+            i++;
+        }
+        if (i >= words.size() || !(words.get(i).equals("git") || words.get(i).endsWith("/git"))) {
+            return Optional.empty();
+        }
+        i++;
+        Path dir = cwd;
+        while (i < words.size() && words.get(i).startsWith("-")) {
+            String option = words.get(i++);
+            if (option.equals("-C") && i < words.size()) {
+                dir = dir.resolve(words.get(i++));
+            } else if (option.equals("-c") && i < words.size()) {
+                i++;
+            }
+        }
+        if (i >= words.size() || !words.get(i).equals("commit")) {
+            return Optional.empty();
+        }
+        i++;
+        boolean all = false;
+        boolean include = false;
+        boolean amend = false;
+        List<String> paths = new ArrayList<>();
+        while (i < words.size()) {
+            String word = words.get(i++);
+            if (word.equals("--")) {
+                paths.addAll(words.subList(i, words.size()));
+                break;
+            }
+            if (word.startsWith("--")) {
+                switch (word) {
+                    case "--all" -> all = true;
+                    case "--include" -> include = true;
+                    case "--amend" -> amend = true;
+                    default -> i += LONG_OPTIONS_WITH_VALUE.contains(word) ? 1 : 0;
+                }
+            } else if (word.startsWith("-") && word.length() > 1) {
+                for (int c = 1; c < word.length(); c++) {
+                    char flag = word.charAt(c);
+                    if (SHORT_OPTIONS_WITH_VALUE.indexOf(flag) >= 0) {
+                        i += c == word.length() - 1 ? 1 : 0;
+                        break;
+                    }
+                    all |= flag == 'a';
+                    include |= flag == 'i';
+                }
+            } else {
+                paths.add(word);
+            }
+        }
+        CommitMode mode;
+        if (all) {
+            mode = CommitMode.ALL;
+        } else if (paths.isEmpty()) {
+            mode = CommitMode.INDEX;
+        } else {
+            mode = include ? CommitMode.INCLUDE : CommitMode.ONLY;
+        }
+        return Optional.of(new CommitCommand(dir, mode, List.copyOf(paths), amend));
+    }
+
+    /** The words of each simple command, split at {@code ; & | ( )} and newlines outside quotes. */
+    private static List<List<String>> simpleCommands(String command) {
+        List<List<String>> commands = new ArrayList<>();
+        List<String> words = new ArrayList<>();
+        StringBuilder word = new StringBuilder();
+        boolean inWord = false;
+        char quote = 0;
+        for (int i = 0; i < command.length(); i++) {
+            char c = command.charAt(i);
+            if (quote == '\'') {
+                if (c == '\'') {
+                    quote = 0;
+                } else {
+                    word.append(c);
+                }
+            } else if (quote == '"') {
+                if (c == '"') {
+                    quote = 0;
+                } else if (c == '\\' && i + 1 < command.length()) {
+                    word.append(command.charAt(++i));
+                } else {
+                    word.append(c);
+                }
+            } else if (c == '\'' || c == '"') {
+                quote = c;
+                inWord = true;
+            } else if (c == '\\' && i + 1 < command.length()) {
+                word.append(command.charAt(++i));
+                inWord = true;
+            } else if ("\n;&|()".indexOf(c) >= 0) {
+                inWord = endWord(word, inWord, words);
+                if (!words.isEmpty()) {
+                    commands.add(words);
+                    words = new ArrayList<>();
+                }
+            } else if (Character.isWhitespace(c)) {
+                inWord = endWord(word, inWord, words);
+            } else {
+                word.append(c);
+                inWord = true;
+            }
+        }
+        endWord(word, inWord, words);
+        if (!words.isEmpty()) {
+            commands.add(words);
+        }
+        return commands;
+    }
+
+    private static boolean endWord(StringBuilder word, boolean inWord, List<String> words) {
+        if (inWord) {
+            words.add(word.toString());
+            word.setLength(0);
+        }
+        return false;
     }
 }
