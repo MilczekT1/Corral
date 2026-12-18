@@ -1,0 +1,87 @@
+package io.github.milczekt1.corral.plugin.hooks;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import javax.tools.JavaCompiler;
+import javax.tools.ToolProvider;
+
+final class HookProgram {
+
+    static final Path HOOKS = Path.of("..", "plugins", "corral", "hooks");
+    static final Path SOURCE = HOOKS.resolve("CommitCheck.java");
+
+    private static final Path CLASSES = Path.of("target", "hook-program");
+
+    private static URLClassLoader loader;
+
+    private HookProgram() {
+    }
+
+    static synchronized Class<?> type(String name) {
+        try {
+            if (loader == null) {
+                compile();
+                loader = new URLClassLoader(new URL[] {CLASSES.toUri().toURL()}, HookProgram.class.getClassLoader());
+            }
+            return loader.loadClass(name);
+        } catch (IOException | ClassNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** Calls the static method of {@code type} with this name and number of parameters. */
+    static Object call(Class<?> type, String method, Object... args) {
+        return invoke(type, null, method, args);
+    }
+
+    /** Calls the instance method of {@code target} with this name and number of parameters. */
+    static Object invoke(Object target, String method, Object... args) {
+        return invoke(target.getClass(), target, method, args);
+    }
+
+    static Object constant(Class<?> type, String field) {
+        try {
+            var declared = type.getDeclaredField(field);
+            declared.setAccessible(true);
+            return declared.get(null);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Object invoke(Class<?> type, Object target, String name, Object... args) {
+        Method method = Arrays.stream(type.getDeclaredMethods())
+                .filter(candidate -> candidate.getName().equals(name) && candidate.getParameterCount() == args.length)
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException(type.getName() + " has no " + name + "/" + args.length));
+        try {
+            method.setAccessible(true);
+            return method.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            throw new IllegalStateException(e.getCause());
+        } catch (IllegalAccessException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static void compile() throws IOException {
+        Files.createDirectories(CLASSES);
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        ByteArrayOutputStream errors = new ByteArrayOutputStream();
+        int status = compiler.run(null, null, errors,
+                "--release", "17", "-Xlint:all", "-Werror", "-proc:none", "-classpath", "",
+                "-d", CLASSES.toString(), SOURCE.toString());
+        if (status != 0) {
+            throw new IllegalStateException("CommitCheck.java does not compile:\n"
+                    + errors.toString(StandardCharsets.UTF_8));
+        }
+    }
+}
