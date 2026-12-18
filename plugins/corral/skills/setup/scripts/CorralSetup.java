@@ -6252,3 +6252,94 @@ final class Clean {
         }
     }
 }
+
+record StoreSnapshot(Path dir, Map<String, byte[]> files) {
+
+    static StoreSnapshot of(Path dir) {
+        Map<String, byte[]> files = new TreeMap<>();
+        if (Files.isDirectory(dir)) {
+            try (Stream<Path> entries = Files.list(dir)) {
+                for (Path file : (Iterable<Path>) entries.filter(Files::isRegularFile)::iterator) {
+                    files.put(file.getFileName().toString(), Files.readAllBytes(file));
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
+        return new StoreSnapshot(dir, files);
+    }
+
+    Map<String, String> index() {
+        byte[] stored = files.get("stored.rules");
+        Map<String, String> index = new TreeMap<>();
+        if (stored == null) {
+            return index;
+        }
+        Properties properties = new Properties();
+        try {
+            properties.load(new StringReader(new String(stored, StandardCharsets.ISO_8859_1)));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        properties.forEach((key, value) -> index.put((String) key, ((String) value).strip()));
+        return index;
+    }
+
+    List<String> violations(String key) {
+        String file = index().get(key);
+        byte[] content = file == null ? null : files.get(file);
+        if (content == null) {
+            return List.of();
+        }
+        return new String(content, StandardCharsets.UTF_8).lines().filter(line -> !line.isBlank()).toList();
+    }
+}
+
+enum ChangeKind { UNCHANGED, REFROZEN, SEEDED, REMOVED, UNWIRED }
+
+record RuleChange(String id, ChangeKind kind, int before, int after) { }
+
+final class StoreChanges {
+
+    private static final Pattern LINE_NUMBER = Pattern.compile(":\\d+\\)");
+    private static final Pattern INDEX = Pattern.compile("\\$\\d+");
+
+    private StoreChanges() { }
+
+    static List<RuleChange> of(StoreSnapshot before, StoreSnapshot after, Set<String> retired,
+            Set<String> wiredLive, Set<String> excluded) {
+        Set<String> inBefore = before.index().keySet();
+        Set<String> inAfter = after.index().keySet();
+        Set<String> keys = new TreeSet<>(inBefore);
+        keys.addAll(inAfter);
+        List<RuleChange> changes = new ArrayList<>();
+        for (String key : keys) {
+            List<String> was = before.violations(key);
+            List<String> now = after.violations(key);
+            ChangeKind kind;
+            if (inBefore.contains(key) && retired.contains(key)) {
+                kind = ChangeKind.REMOVED;
+            } else if (!inBefore.contains(key)) {
+                kind = ChangeKind.SEEDED;
+            } else if (!multiset(was).equals(multiset(now))) {
+                kind = ChangeKind.REFROZEN;
+            } else if (key.startsWith("corral.") && !wiredLive.contains(key) && !excluded.contains(key)) {
+                kind = ChangeKind.UNWIRED;
+            } else {
+                kind = ChangeKind.UNCHANGED;
+            }
+            changes.add(new RuleChange(key, kind, was.size(), now.size()));
+        }
+        return changes;
+    }
+
+    static String normalize(String violation) {
+        String withoutLines = LINE_NUMBER.matcher(violation).replaceAll(")");
+        return INDEX.matcher(withoutLines).replaceAll(Matcher.quoteReplacement("$"));
+    }
+
+    private static Map<String, Long> multiset(List<String> violations) {
+        return violations.stream().map(StoreChanges::normalize)
+                .collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
+    }
+}
