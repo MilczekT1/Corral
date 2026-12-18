@@ -65,6 +65,8 @@ public final class CorralSetup {
             + "  seed       run the Corral architecture tests once, creating each module's freeze store;\n"
             + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer;\n"
             + "             --rule-id <id> [--modules <module,...>] also confirms each listed module's store holds that rule id\n"
+            + "  upgrade-check  prove the clean tree green with store writes forbidden before a Corral upgrade;\n"
+            + "             --build, --timeout\n"
             + "  rule-dry-run  wire one rule or group class for one test run against a throwaway store and print its hits;\n"
             + "             --rule <class> --modules <module,...> --build maven|gradle --timeout <minutes>\n"
             + "  prove      plant must-flag and must-ignore example files, run one rule on them and say whether it flags\n"
@@ -107,6 +109,9 @@ public final class CorralSetup {
                 }
                 case "seed" -> {
                     return Seed.run(parsed, out);
+                }
+                case "upgrade-check" -> {
+                    return UpgradeCheck.run(parsed, out);
                 }
                 case "configure" -> {
                     return Configure.run(parsed, out);
@@ -5391,6 +5396,17 @@ final class Reports {
         return String.join("; ", reasons);
     }
 
+    static Optional<String> notRun(Repo repo, ArchitectureTest test) {
+        Optional<TestClassResult> report = Reports.read(repo, test.module(), test.className());
+        if (report.isEmpty() || report.get().tests() < 1) {
+            return Optional.of("no report after the build");
+        }
+        if (report.get().skipped() > 0) {
+            return Optional.of(report.get().skipped() + " of " + report.get().tests() + " tests skipped");
+        }
+        return Optional.empty();
+    }
+
     static void delete(Repo repo, Module module, String testClass) {
         for (Path report : reports(repo, module, testClass)) {
             try {
@@ -6048,7 +6064,7 @@ final class Seed {
             if (seen.add(module)) {
                 seed(repo, module, tests, configs, before.getOrDefault(module, Map.of()), out, report);
             }
-            notRun(repo, test).ifPresentOrElse(
+            Reports.notRun(repo, test).ifPresentOrElse(
                     reason -> report.problem("not-run: " + module.name() + " " + test.className()
                             + " (" + reason + ")"),
                     () -> Reports.failures(repo, module, test.className()).forEach(failure -> report.problem(
@@ -6169,17 +6185,6 @@ final class Seed {
                 }
             }
         }
-    }
-
-    private static Optional<String> notRun(Repo repo, ArchitectureTest test) {
-        Optional<TestClassResult> report = Reports.read(repo, test.module(), test.className());
-        if (report.isEmpty() || report.get().tests() < 1) {
-            return Optional.of("no report after the build");
-        }
-        if (report.get().skipped() > 0) {
-            return Optional.of(report.get().skipped() + " of " + report.get().tests() + " tests skipped");
-        }
-        return Optional.empty();
     }
 }
 
@@ -6661,6 +6666,137 @@ record UpgradeProof(String head, Set<String> fromVersions, Map<String, String> a
         } catch (IOException e) {
             throw new SetupException("cannot delete " + gitDir.resolve(FILE) + ": " + e.getMessage());
         }
+    }
+}
+
+final class UpgradeVersions {
+
+    private UpgradeVersions() {
+    }
+
+    static Optional<String> refusal(Map<String, String> corralByModule, String pluginVersion) {
+        for (Map.Entry<String, String> entry : new TreeMap<>(corralByModule).entrySet()) {
+            if (Versions.below(pluginVersion, entry.getValue())) {
+                return Optional.of("Corral " + entry.getValue() + " in " + entry.getKey()
+                        + " is newer than this plugin's " + pluginVersion
+                        + "; update the plugin: /plugin marketplace update corral");
+            }
+        }
+        if (from(corralByModule, pluginVersion).isEmpty()) {
+            return Optional.of("already on Corral " + pluginVersion + "; upgrade runs before the bump, on your own branch");
+        }
+        return Optional.empty();
+    }
+
+    static Set<String> from(Map<String, String> corralByModule, String pluginVersion) {
+        return corralByModule.values().stream().filter(version -> Versions.below(version, pluginVersion))
+                .collect(Collectors.toCollection(TreeSet::new));
+    }
+}
+
+final class ForbiddenWrites {
+
+    static final Map<String, String> PROPERTIES = Map.of(
+            "archunit.freeze.store.default.allowStoreUpdate", "false",
+            "archunit.freeze.store.default.allowStoreCreation", "false");
+
+    record Outcome(ClasspathQuery query, List<String> failures) {
+    }
+
+    private ForbiddenWrites() {
+    }
+
+    static Outcome run(Repo repo, List<ArchitectureTest> tests) {
+        for (ArchitectureTest test : tests) {
+            Reports.delete(repo, test.module(), test.className());
+        }
+        ClasspathQuery query = Build.runTestsAndQuery(repo,
+                tests.stream().map(ArchitectureTest::className).distinct().toList(), PROPERTIES);
+        List<String> failures = new ArrayList<>();
+        query.result().failure().ifPresent(failure -> failures.add("failed: " + failure));
+        Set<Module> dropping = new LinkedHashSet<>();
+        for (ArchitectureTest test : tests) {
+            Module module = test.module();
+            if (query.dropsArchTestFields(module) && dropping.add(module)) {
+                failures.add("failed: " + module.name() + " maven-surefire-plugin "
+                        + ClasspathQuery.SUREFIRE_DROPPING_FIELD_TESTS
+                        + " drops Corral's test results; use another version");
+            }
+            Reports.notRun(repo, test).ifPresentOrElse(
+                    reason -> failures.add("not-run: " + module.name() + " " + test.className() + " (" + reason + ")"),
+                    () -> Reports.failures(repo, module, test.className()).forEach(failure -> failures.add(
+                            "failed: " + module.name() + " " + failure.testName() + ": " + failure.firstLine())));
+        }
+        return new Outcome(query, failures);
+    }
+}
+
+final class UpgradeCheck {
+
+    private static final String ARCHUNIT = "com.tngtech.archunit:archunit";
+    private static final int SHOWN_PATHS = 5;
+
+    private UpgradeCheck() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        Marker.refuseLeftovers(args.repo());
+        Path top = RepoGit.topLevel(args.repo().toAbsolutePath().normalize());
+        List<String> changed = RepoGit.changedPaths(top);
+        if (!changed.isEmpty()) {
+            throw new SetupException("commit or stash your changes first: "
+                    + String.join(", ", changed.subList(0, Math.min(SHOWN_PATHS, changed.size()))));
+        }
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        List<ArchitectureTest> tests = Wiring.find(repo);
+        if (tests.isEmpty()) {
+            throw new SetupException("no Corral architecture test found; run setup first");
+        }
+        Path gitDir = RepoGit.gitDir(top);
+        UpgradeProof.delete(gitDir);
+        String head = RepoGit.head(top);
+        ForbiddenWrites.Outcome outcome = ForbiddenWrites.run(repo, tests);
+        ClasspathQuery query = outcome.query();
+        String log = "log: " + query.result().log();
+        Map<String, String> corralByModule = new TreeMap<>();
+        query.byModule().forEach((name, classpath) -> classpath.corralVersion()
+                .ifPresent(version -> corralByModule.put(name, version)));
+        Optional<String> refusal = UpgradeVersions.refusal(corralByModule, CorralSetup.VERSION);
+        if (refusal.isPresent()) {
+            out.println("error: " + refusal.get());
+            out.println(log);
+            return 2;
+        }
+        Set<String> from = UpgradeVersions.from(corralByModule, CorralSetup.VERSION);
+        out.println("from: " + from.iterator().next());
+        if (new LinkedHashSet<>(corralByModule.values()).size() > 1) {
+            corralByModule.forEach((name, version) -> out.println("module: " + name + " " + version));
+        }
+        out.println("to: " + CorralSetup.VERSION);
+        EffectiveConfigs configs = EffectiveConfigs.of(query);
+        List<Module> modules = tests.stream().map(ArchitectureTest::module).distinct().toList();
+        List<String> failures = new ArrayList<>(outcome.failures());
+        for (Module module : modules) {
+            try {
+                out.println("store: " + module.name() + " " + repo.relative(configs.of(module).storeDir()));
+            } catch (SetupException e) {
+                failures.add("failed: " + e.getMessage());
+            }
+        }
+        if (!failures.isEmpty()) {
+            failures.forEach(out::println);
+            out.println(log);
+            return 1;
+        }
+        Map<String, String> archunit = new TreeMap<>();
+        for (Module module : modules) {
+            out.println("verified: " + module.name());
+            query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY).version(ARCHUNIT)
+                    .ifPresent(version -> archunit.put(module.name(), version));
+        }
+        new UpgradeProof(head, from, archunit).write(gitDir);
+        out.println(log);
+        return 0;
     }
 }
 
