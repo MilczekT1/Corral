@@ -1,15 +1,21 @@
 import java.io.IOException;
 import java.io.StringReader;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -338,5 +344,226 @@ final class CommitCommands {
             word.setLength(0);
         }
         return false;
+    }
+}
+
+/** Runs git in one directory. A failure, a timeout or a missing git reads as an empty result. */
+final class Git {
+
+    private static final long TIMEOUT_SECONDS = 30;
+
+    private final Path dir;
+    private final String executable;
+
+    Git(Path dir) {
+        this(dir, "git");
+    }
+
+    Git(Path dir, String executable) {
+        this.dir = dir;
+        this.executable = executable;
+    }
+
+    Git at(Path other) {
+        return new Git(other, executable);
+    }
+
+    Optional<String> run(String... args) {
+        return bytes(args).map(output -> new String(output, StandardCharsets.UTF_8));
+    }
+
+    Optional<byte[]> bytes(String... args) {
+        List<String> command = new ArrayList<>(List.of(executable));
+        command.addAll(Arrays.asList(args));
+        Path output = null;
+        try {
+            output = Files.createTempFile("corral-commit-check-", ".out");
+            ProcessBuilder builder = new ProcessBuilder(command)
+                    .directory(dir.toFile())
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .redirectOutput(output.toFile());
+            // Keeps read-only commands from taking the index lock the commit that follows needs.
+            builder.environment().put("GIT_OPTIONAL_LOCKS", "0");
+            Process process = builder.start();
+            process.getOutputStream().close();
+            if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return Optional.empty();
+            }
+            return process.exitValue() == 0 ? Optional.of(Files.readAllBytes(output)) : Optional.empty();
+        } catch (IOException e) {
+            return Optional.empty();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
+        } finally {
+            deleteQuietly(output);
+        }
+    }
+
+    private static void deleteQuietly(Path file) {
+        if (file != null) {
+            try {
+                Files.deleteIfExists(file);
+            } catch (IOException e) {
+                file.toFile().deleteOnExit();
+            }
+        }
+    }
+}
+
+/**
+ * What one commit would record, against the commit it would follow. Paths are relative to the repository
+ * root, with {@code /} separators.
+ */
+final class CommitView {
+
+    private final Git git;
+    private final Path root;
+    private final String base;
+    private final Set<String> changed;
+    private final Set<String> fromWorktree;
+    private final Set<String> fromOtherParent = new TreeSet<>();
+    private final boolean unchangedKeepBase;
+    private final Map<String, Optional<String>> contents = new HashMap<>();
+
+    private CommitView(Git git, Path root, String base, Set<String> changed, Set<String> fromWorktree,
+            boolean unchangedKeepBase) {
+        this.git = git;
+        this.root = root;
+        this.base = base;
+        this.changed = changed;
+        this.fromWorktree = fromWorktree;
+        this.unchangedKeepBase = unchangedKeepBase;
+    }
+
+    /** {@code git} runs in the command's directory. Empty when that is not inside a git repository. */
+    static Optional<CommitView> of(Git git, CommitCommand command) {
+        String top = git.run("rev-parse", "--show-toplevel").map(String::strip).orElse("");
+        Optional<String> prefix = git.run("rev-parse", "--show-prefix").map(String::strip);
+        if (top.isEmpty() || prefix.isEmpty()) {
+            return Optional.empty();
+        }
+        Path root = Path.of(top);
+        Git atRoot = git.at(root);
+        Optional<String> base = atRoot.run("rev-parse", "--verify", "-q", command.amend() ? "HEAD^" : "HEAD")
+                .or(() -> atRoot.run("hash-object", "-t", "tree", "--stdin"))
+                .map(String::strip);
+        if (base.isEmpty()) {
+            return Optional.empty();
+        }
+        List<String> paths = command.paths().stream().map(path -> fromRoot(prefix.get(), path)).toList();
+        Set<String> changed = new TreeSet<>();
+        Set<String> fromWorktree = new TreeSet<>();
+        switch (command.mode()) {
+            case INDEX -> changed.addAll(names(atRoot, List.of("--cached", base.get()), List.of()));
+            case ALL -> fromWorktree.addAll(names(atRoot, List.of(base.get()), List.of()));
+            case ONLY -> fromWorktree.addAll(names(atRoot, List.of(base.get()), paths));
+            case INCLUDE -> {
+                changed.addAll(names(atRoot, List.of("--cached", base.get()), List.of()));
+                fromWorktree.addAll(names(atRoot, List.of(base.get()), paths));
+            }
+        }
+        changed.addAll(fromWorktree);
+        CommitView view = new CommitView(atRoot, root, base.get(), changed, fromWorktree,
+                command.mode() == CommitMode.ONLY);
+        view.dropOtherParentsChanges();
+        return Optional.of(view);
+    }
+
+    Path root() {
+        return root;
+    }
+
+    Set<String> changedPaths() {
+        return changed;
+    }
+
+    String before(String path) {
+        return read(base + ":" + path);
+    }
+
+    String after(String path) {
+        if (fromOtherParent.contains(path)) {
+            return before(path);
+        }
+        if (fromWorktree.contains(path)) {
+            return worktree(path);
+        }
+        return unchangedKeepBase ? before(path) : read(":" + path);
+    }
+
+    boolean isNew(String path) {
+        return before(path) == null;
+    }
+
+    /** The lines of the new content that the old content does not have, counting repeats; none for binary content. */
+    List<String> addedLines(String path) {
+        String after = after(path);
+        if (after == null || after.indexOf('\0') >= 0) {
+            return List.of();
+        }
+        Map<String, Integer> known = new HashMap<>();
+        String before = before(path);
+        if (before != null) {
+            before.lines().forEach(line -> known.merge(line, 1, Integer::sum));
+        }
+        List<String> added = new ArrayList<>();
+        for (String line : after.lines().toList()) {
+            if (known.getOrDefault(line, 0) > 0) {
+                known.merge(line, -1, Integer::sum);
+            } else {
+                added.add(line);
+            }
+        }
+        return added;
+    }
+
+    /** A merge, cherry-pick or revert in progress brings changes already recorded elsewhere; only ours count. */
+    private void dropOtherParentsChanges() {
+        Optional<String> other = git.run("rev-parse", "--verify", "-q", "MERGE_HEAD")
+                .or(() -> git.run("rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"))
+                .or(() -> git.run("rev-parse", "--verify", "-q", "REVERT_HEAD^"))
+                .map(String::strip);
+        if (other.isEmpty()) {
+            return;
+        }
+        for (String path : List.copyOf(changed)) {
+            if (Objects.equals(after(path), read(other.get() + ":" + path))) {
+                changed.remove(path);
+                fromOtherParent.add(path);
+            }
+        }
+    }
+
+    private String worktree(String path) {
+        Path file = root.resolve(path);
+        try {
+            return Files.isRegularFile(file) ? new String(Files.readAllBytes(file), StandardCharsets.UTF_8) : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private String read(String object) {
+        return contents.computeIfAbsent(object, spec -> git.run("cat-file", "blob", spec)).orElse(null);
+    }
+
+    private static Set<String> names(Git git, List<String> revisions, List<String> paths) {
+        List<String> args = new ArrayList<>(List.of("diff", "-z", "--name-only", "--no-renames", "--no-ext-diff"));
+        args.addAll(revisions);
+        if (!paths.isEmpty()) {
+            args.add("--");
+            args.addAll(paths);
+        }
+        Set<String> names = new TreeSet<>();
+        git.run(args.toArray(String[]::new))
+                .ifPresent(output -> Arrays.stream(output.split("\0")).filter(name -> !name.isEmpty()).forEach(names::add));
+        return names;
+    }
+
+    private static String fromRoot(String prefix, String path) {
+        Path relative = Path.of(prefix.isEmpty() ? "." : prefix).resolve(path).normalize();
+        return relative.toString().replace('\\', '/');
     }
 }

@@ -47,6 +47,22 @@ final class HookProgram {
         return invoke(target.getClass(), target, method, args);
     }
 
+    /** Creates a {@code type} with the constructor that takes this many parameters. */
+    static Object construct(Class<?> type, Object... args) {
+        try {
+            var constructor = Arrays.stream(type.getDeclaredConstructors())
+                    .filter(candidate -> candidate.getParameterCount() == args.length)
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalStateException(type.getName() + " has no constructor/" + args.length));
+            constructor.setAccessible(true);
+            return constructor.newInstance(args);
+        } catch (InvocationTargetException e) {
+            throw new IllegalStateException(e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     static Object constant(Class<?> type, String field) {
         try {
             var declared = type.getDeclaredField(field);
