@@ -1,4 +1,5 @@
 import java.io.IOException;
+import java.io.PrintStream;
 import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -7,6 +8,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -45,11 +47,73 @@ public final class CommitCheck {
             + " that way in the diff.";
     static final String STORE_UPDATE_NOTE = "Do not let CI write the freeze store: allowStoreUpdate=true there lets"
             + " a rule's missing entry absorb new violations (docs/configuration.md, \"CI\").";
+    private static final String STORED_RULES = "stored.rules";
+
+    static final List<String> POLICY_CLAUSES =
+            List.of(STORE_POLICY, REFREEZE_POLICY, IGNORE_PATTERNS_POLICY, IGNORE_FAIL_POLICY, EXCLUDE_POLICY);
 
     private CommitCheck() {
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws IOException {
+        run(new String(System.in.readAllBytes(), StandardCharsets.UTF_8), System.out);
+        System.out.flush();
+    }
+
+    /** Prints one permission answer, or nothing. Never fails: whatever goes wrong, the commit is not checked. */
+    static int run(String input, PrintStream out) {
+        return run(input, out, "git");
+    }
+
+    static int run(String input, PrintStream out, String gitExecutable) {
+        try {
+            Optional<HookInput> hook = HookInput.from(input);
+            if (hook.isEmpty()) {
+                return 0;
+            }
+            List<Finding> findings = new ArrayList<>();
+            for (CommitCommand command : CommitCommands.find(hook.get().command(), hook.get().cwd())) {
+                Git git = new Git(command.dir(), gitExecutable);
+                Optional<CommitView> view = CommitView.of(git, command);
+                if (view.isPresent() && UsesCorral.in(git.at(view.get().root()), view.get().root())) {
+                    findings.addAll(findingsIn(view.get()));
+                }
+            }
+            if (!findings.isEmpty()) {
+                out.println(Answer.json(findings, hook.get().permissionMode()));
+            }
+        } catch (RuntimeException | LinkageError | AssertionError e) {
+            return 0;
+        }
+        return 0;
+    }
+
+    private static List<Finding> findingsIn(CommitView view) {
+        Set<String> storeDirs = new TreeSet<>();
+        List<Finding> settings = new ArrayList<>();
+        for (String path : view.changedPaths()) {
+            String dir = path.contains("/") ? path.substring(0, path.lastIndexOf('/')) : "";
+            if (isStore(view, dir)) {
+                storeDirs.add(dir);
+            } else {
+                settings.addAll(SettingFindings.of(path, view.isNew(path), view.addedLines(path)));
+            }
+        }
+        List<Finding> findings = new ArrayList<>();
+        for (String dir : storeDirs) {
+            String prefix = dir.isEmpty() ? "" : dir + "/";
+            Store before = Store.read(view.before(prefix + STORED_RULES), name -> view.before(prefix + name));
+            Store after = Store.read(view.after(prefix + STORED_RULES), name -> view.after(prefix + name));
+            findings.addAll(StoreDiff.compare(dir.isEmpty() ? "." : dir, before, after));
+        }
+        findings.addAll(settings);
+        return findings;
+    }
+
+    private static boolean isStore(CommitView view, String dir) {
+        String index = dir.isEmpty() ? STORED_RULES : dir + "/" + STORED_RULES;
+        return view.before(index) != null || view.after(index) != null
+                || Files.isRegularFile(view.root().resolve(index));
     }
 }
 
@@ -565,5 +629,258 @@ final class CommitView {
     private static String fromRoot(String prefix, String path) {
         Path relative = Path.of(prefix.isEmpty() ? "." : prefix).resolve(path).normalize();
         return relative.toString().replace('\\', '/');
+    }
+}
+
+/** Reads the JSON Claude Code sends a hook, and quotes strings for the answer. */
+final class Json {
+
+    private final String text;
+    private int at;
+
+    private Json(String text) {
+        this.text = text;
+    }
+
+    /** Objects as {@code Map<String, Object>}, arrays as {@code List<Object>}, numbers as {@code Double}. */
+    static Object parse(String text) {
+        Json json = new Json(text);
+        Object value = json.value();
+        json.space();
+        if (json.at != text.length()) {
+            throw json.error("trailing text");
+        }
+        return value;
+    }
+
+    static String quote(String value) {
+        StringBuilder quoted = new StringBuilder("\"");
+        for (char c : value.toCharArray()) {
+            switch (c) {
+                case '"' -> quoted.append("\\\"");
+                case '\\' -> quoted.append("\\\\");
+                case '\n' -> quoted.append("\\n");
+                case '\r' -> quoted.append("\\r");
+                case '\t' -> quoted.append("\\t");
+                default -> quoted.append(c < 0x20 ? String.format("\\u%04x", (int) c) : String.valueOf(c));
+            }
+        }
+        return quoted.append('"').toString();
+    }
+
+    private Object value() {
+        space();
+        if (at >= text.length()) {
+            throw error("unexpected end");
+        }
+        char c = text.charAt(at);
+        return switch (c) {
+            case '{' -> object();
+            case '[' -> array();
+            case '"' -> string();
+            case 't' -> literal("true", Boolean.TRUE);
+            case 'f' -> literal("false", Boolean.FALSE);
+            case 'n' -> literal("null", null);
+            default -> number();
+        };
+    }
+
+    private Map<String, Object> object() {
+        Map<String, Object> object = new LinkedHashMap<>();
+        at++;
+        space();
+        if (peek('}')) {
+            at++;
+            return object;
+        }
+        while (true) {
+            space();
+            String key = string();
+            space();
+            expect(':');
+            object.put(key, value());
+            space();
+            if (peek(',')) {
+                at++;
+            } else {
+                expect('}');
+                return object;
+            }
+        }
+    }
+
+    private List<Object> array() {
+        List<Object> array = new ArrayList<>();
+        at++;
+        space();
+        if (peek(']')) {
+            at++;
+            return array;
+        }
+        while (true) {
+            array.add(value());
+            space();
+            if (peek(',')) {
+                at++;
+            } else {
+                expect(']');
+                return array;
+            }
+        }
+    }
+
+    private String string() {
+        expect('"');
+        StringBuilder value = new StringBuilder();
+        while (at < text.length()) {
+            char c = text.charAt(at++);
+            if (c == '"') {
+                return value.toString();
+            }
+            if (c != '\\') {
+                value.append(c);
+                continue;
+            }
+            if (at >= text.length()) {
+                break;
+            }
+            char escaped = text.charAt(at++);
+            switch (escaped) {
+                case 'n' -> value.append('\n');
+                case 'r' -> value.append('\r');
+                case 't' -> value.append('\t');
+                case 'b' -> value.append('\b');
+                case 'f' -> value.append('\f');
+                case 'u' -> {
+                    if (at + 4 > text.length()) {
+                        throw error("short \\u escape");
+                    }
+                    value.append((char) Integer.parseInt(text.substring(at, at + 4), 16));
+                    at += 4;
+                }
+                default -> value.append(escaped);
+            }
+        }
+        throw error("unterminated string");
+    }
+
+    private Object literal(String word, Object value) {
+        if (!text.startsWith(word, at)) {
+            throw error("expected " + word);
+        }
+        at += word.length();
+        return value;
+    }
+
+    private Double number() {
+        int start = at;
+        while (at < text.length() && "+-0123456789.eE".indexOf(text.charAt(at)) >= 0) {
+            at++;
+        }
+        if (start == at) {
+            throw error("unexpected character");
+        }
+        return Double.valueOf(text.substring(start, at));
+    }
+
+    private void space() {
+        while (at < text.length() && Character.isWhitespace(text.charAt(at))) {
+            at++;
+        }
+    }
+
+    private boolean peek(char c) {
+        return at < text.length() && text.charAt(at) == c;
+    }
+
+    private void expect(char c) {
+        if (!peek(c)) {
+            throw error("expected '" + c + "'");
+        }
+        at++;
+    }
+
+    private IllegalArgumentException error(String problem) {
+        return new IllegalArgumentException("hook input: " + problem + " at " + at);
+    }
+}
+
+/** The parts of a {@code PreToolUse} hook input the check reads. Empty unless it is a Bash call. */
+record HookInput(String command, Path cwd, String permissionMode) {
+
+    static Optional<HookInput> from(String json) {
+        if (!(Json.parse(json) instanceof Map<?, ?> input) || !"Bash".equals(input.get("tool_name"))
+                || !(input.get("tool_input") instanceof Map<?, ?> toolInput)
+                || !(toolInput.get("command") instanceof String command)
+                || !(input.get("cwd") instanceof String cwd)) {
+            return Optional.empty();
+        }
+        String mode = input.get("permission_mode") instanceof String given ? given : "default";
+        return Optional.of(new HookInput(command, Path.of(cwd), mode));
+    }
+}
+
+/** Whether a repository's build depends on Corral; ArchUnit repositories without it are left alone. */
+final class UsesCorral {
+
+    private static final String[] BUILD_FILES = {":(glob)**/pom.xml", ":(glob)**/*.gradle", ":(glob)**/*.gradle.kts",
+        ":(glob)**/*.versions.toml"};
+
+    private UsesCorral() {
+    }
+
+    static boolean in(Git git, Path root) {
+        List<String> args = new ArrayList<>(List.of("ls-files", "-z", "--"));
+        args.addAll(Arrays.asList(BUILD_FILES));
+        String files = git.run(args.toArray(String[]::new)).orElse("");
+        for (String file : files.split("\0")) {
+            if (!file.isEmpty() && mentionsCorral(root.resolve(file))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean mentionsCorral(Path file) {
+        try {
+            String text = Files.readString(file, StandardCharsets.UTF_8);
+            return text.contains("io.github.milczekt1") && text.contains("corral");
+        } catch (IOException | UncheckedIOException e) {
+            return false;
+        }
+    }
+}
+
+/** The permission answer: ask the person, or, where no prompt can appear, deny with the reason. */
+final class Answer {
+
+    private static final int MAX_LINES = 10;
+    private static final int MAX_FINDINGS = 6;
+    private static final String HEADER = "Corral: this commit changes what the build accepts.";
+    private static final String LEAVE_IT = "Leave this commit to the person and tell them what it contains. Do not"
+            + " commit it another way, or split it to move these changes elsewhere.";
+
+    private Answer() {
+    }
+
+    static String json(List<Finding> findings, String permissionMode) {
+        boolean deny = "bypassPermissions".equals(permissionMode);
+        List<String> policies = findings.stream().map(Finding::policy).distinct().toList();
+        int room = MAX_LINES - 1 - policies.size() - (deny ? 1 : 0);
+        List<String> lines = new ArrayList<>(List.of(HEADER));
+        if (findings.size() <= Math.min(MAX_FINDINGS, room)) {
+            findings.forEach(finding -> lines.add("- " + finding.line()));
+        } else {
+            int listed = Math.min(MAX_FINDINGS, room - 1);
+            findings.subList(0, listed).forEach(finding -> lines.add("- " + finding.line()));
+            lines.add("- … and " + (findings.size() - listed) + " more");
+        }
+        policies.forEach(policy -> lines.add("Policy: " + policy));
+        if (deny) {
+            lines.add(LEAVE_IT);
+        }
+        return "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\""
+                + (deny ? "deny" : "ask") + "\",\"permissionDecisionReason\":" + Json.quote(String.join("\n", lines))
+                + "}}";
     }
 }

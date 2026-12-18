@@ -32,6 +32,12 @@
 
   <dependencies>
     <dependency>
+      <groupId>io.github.milczekt1</groupId>
+      <artifactId>corral-sdk</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
       <scope>test</scope>
