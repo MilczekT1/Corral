@@ -1,0 +1,2 @@
+# Bash fails on CRLF line endings, and a Windows checkout would convert them.
+plugins/corral/hooks/*.sh text eol=lf

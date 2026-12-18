@@ -73,27 +73,38 @@ class CommitViewTest {
     }
 
     @Test
-    void onlyReadsGivenPathsFromWorktree() {
+    void pathsReadTrackedWorktreeChanges() {
         repo.write("a.txt", "a1\n").write("b.txt", "b1\n").add("a.txt", "b.txt").commit("c1");
         repo.write("a.txt", "a2\n").write("b.txt", "b2\n").add("b.txt");
 
         Object view = view("git commit -m x a.txt");
 
-        assertThat(changed(view)).containsExactly("a.txt");
-        assertThat(invoke(view, "after", "a.txt")).isEqualTo("a2\n");
-        assertThat(invoke(view, "after", "b.txt")).isEqualTo("b1\n");
-    }
-
-    @Test
-    void includeAddsPathsToIndex() {
-        repo.write("a.txt", "a1\n").write("b.txt", "b1\n").add("a.txt", "b.txt").commit("c1");
-        repo.write("b.txt", "b2\n").add("b.txt").write("a.txt", "a2\n");
-
-        Object view = view("git commit -i -m x a.txt");
-
         assertThat(changed(view)).containsExactlyInAnyOrder("a.txt", "b.txt");
         assertThat(invoke(view, "after", "a.txt")).isEqualTo("a2\n");
         assertThat(invoke(view, "after", "b.txt")).isEqualTo("b2\n");
+    }
+
+    @Test
+    void commandBeforeTheCommitAddsUntrackedFiles() {
+        repo.write("a.txt", "a1\n").add("a.txt").commit("c1");
+        repo.write("new.txt", "n\n").write(".gitignore", "ignored.txt\n").write("ignored.txt", "i\n");
+
+        Object view = view("git add -A && git commit -m x");
+
+        assertThat(changed(view)).containsExactlyInAnyOrder("new.txt", ".gitignore");
+        assertThat(invoke(view, "isNew", "new.txt")).isEqualTo(true);
+        assertThat(invoke(view, "after", "new.txt")).isEqualTo("n\n");
+    }
+
+    @Test
+    void removedFromTheIndexStaysRemovedUnderAll() {
+        repo.write("a.txt", "a1\n").add("a.txt").commit("c1");
+        repo.git("rm", "-q", "--cached", "a.txt");
+
+        Object view = view("git commit -am x");
+
+        assertThat(changed(view)).contains("a.txt");
+        assertThat(invoke(view, "after", "a.txt")).isNull();
     }
 
     @Test

@@ -76,6 +76,51 @@ class CommitCheckScriptTest {
     }
 
     @Test
+    void descriptionMentioningCommitsDoesNotStartJava() throws IOException {
+        Path marker = dir.resolve("java-started");
+        Path tools = toolsWithRecordingJava(marker);
+        String input = input(repo.root(), "git log --oneline -5", "default").replace("\"Commit\"", "\"Show recent commits\"");
+
+        HookProgram.runScript(repo.root(), Map.of("PATH", tools.toString()), input);
+
+        assertThat(marker).doesNotExist();
+    }
+
+    @Test
+    void cwdNamedGitDoesNotStartJava() throws IOException {
+        Path marker = dir.resolve("java-started");
+        Path tools = toolsWithRecordingJava(marker);
+
+        HookProgram.runScript(repo.root(), Map.of("PATH", tools.toString()),
+                input(dir.resolve("git-commit-tools"), "echo commit", "default"));
+
+        assertThat(marker).doesNotExist();
+    }
+
+    @Test
+    void scriptIsCheckedOutWithLfEverywhere() {
+        String attributes = new TempRepo(Path.of("..").toAbsolutePath().normalize())
+                .git("check-attr", "eol", "--", "plugins/corral/hooks/commit-check.sh");
+
+        assertThat(attributes).contains("eol: lf");
+    }
+
+    @Test
+    void hookCommandFailsOpenWhenTheScriptCannotRun() throws IOException {
+        Path root = Files.createDirectories(dir.resolve("plugin/hooks")).getParent();
+        String crlf = Files.readString(HookProgram.HOOKS.resolve("commit-check.sh")).replace("\n", "\r\n");
+        Files.writeString(root.resolve("hooks/commit-check.sh"), crlf);
+        Map<?, ?> config = (Map<?, ?>) call(type("Json"), "parse", Files.readString(HookProgram.HOOKS.resolve("hooks.json")));
+        Map<?, ?> preToolUse = (Map<?, ?>) ((List<?>) ((Map<?, ?>) config.get("hooks")).get("PreToolUse")).get(0);
+        String command = (String) ((Map<?, ?>) ((List<?>) preToolUse.get("hooks")).get(0)).get("command");
+
+        HookProgram.Result result = HookProgram.runShell(repo.root(), Map.of("CLAUDE_PLUGIN_ROOT", root.toString()), command,
+                input(repo.root(), "ls -la", "default"));
+
+        assertThat(result.exitCode()).isZero();
+    }
+
+    @Test
     void missingJavaFailsOpen() throws IOException {
         Path tools = Files.createDirectories(dir.resolve("no-java"));
         for (String tool : List.of("bash", "cat", "dirname")) {
@@ -108,7 +153,7 @@ class CommitCheckScriptTest {
 
         assertThat(preToolUse.get("matcher")).isEqualTo("Bash");
         assertThat(hook.get("type")).isEqualTo("command");
-        assertThat((String) hook.get("command")).isEqualTo("bash \"${CLAUDE_PLUGIN_ROOT}/hooks/commit-check.sh\"");
+        assertThat((String) hook.get("command")).isEqualTo("bash \"${CLAUDE_PLUGIN_ROOT}/hooks/commit-check.sh\" || true");
         assertThat(hook.get("timeout")).isEqualTo(60.0);
     }
 }

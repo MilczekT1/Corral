@@ -13,7 +13,7 @@ final class TempRepo {
 
     private final Path root;
 
-    private TempRepo(Path root) {
+    TempRepo(Path root) {
         this.root = root;
     }
 

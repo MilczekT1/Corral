@@ -54,10 +54,19 @@ final class HookProgram {
 
     /** Runs {@code commit-check.sh} with bash, as the hook does, with {@code input} on stdin. */
     static Result runScript(Path cwd, Map<String, String> env, String input) {
+        return run(cwd, env, input, bash(), HOOKS.resolve("commit-check.sh").toAbsolutePath().toString());
+    }
+
+    /** Runs a shell command line, as Claude Code runs a hook's command, with {@code input} on stdin. */
+    static Result runShell(Path cwd, Map<String, String> env, String commandLine, String input) {
+        return run(cwd, env, input, bash(), "-c", commandLine);
+    }
+
+    private static Result run(Path cwd, Map<String, String> env, String input, String... command) {
         try {
             Path output = Files.createTempFile("commit-check-", ".out");
             try {
-                ProcessBuilder builder = new ProcessBuilder(bash(), HOOKS.resolve("commit-check.sh").toAbsolutePath().toString())
+                ProcessBuilder builder = new ProcessBuilder(command)
                         .directory(cwd.toFile())
                         .redirectError(ProcessBuilder.Redirect.DISCARD)
                         .redirectOutput(output.toFile());

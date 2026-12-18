@@ -78,6 +78,13 @@ class StoreDiffTest {
     }
 
     @Test
+    void movedKotlinLineNumberIsNotAFinding() {
+        String kotlin = "Method <a.K.run()> calls method <java.io.PrintStream.println()> in (K.kt:7)";
+        assertThat(compare(corralStore(rules("a", List.of(kotlin))),
+                corralStore(rules("a", List.of(kotlin.replace("K.kt:7", "K.kt:9")))))).isEmpty();
+    }
+
+    @Test
     void lambdaIndexIsNotAFinding() {
         String lambda = "Method <a.B.lambda$run$0()> calls method <java.io.PrintStream.println()> in (B.java:7)";
         assertThat(compare(corralStore(rules("a", List.of(lambda))),

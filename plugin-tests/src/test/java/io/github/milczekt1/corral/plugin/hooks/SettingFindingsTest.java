@@ -105,6 +105,38 @@ class SettingFindingsTest {
     }
 
     @Test
+    void whitespaceSeparatorInProperties() {
+        assertThat(findings("archunit.properties", false, "freeze.refreeze true")).hasSize(1);
+    }
+
+    @Test
+    void exclusionWithWhitespaceSeparator() {
+        assertThat(findings("corral.properties", false, "corral.exclude.r1 not here")).hasSize(1);
+    }
+
+    @Test
+    void gradleSystemPropertiesIndexer() {
+        assertThat(findings("build.gradle.kts", false, "systemProperties[\"archunit.freeze.refreeze\"] = \"true\""))
+                .hasSize(1);
+    }
+
+    @Test
+    void documentationIsNotChecked() {
+        assertThat(findings("docs/configuration.md", false, "Never commit freeze.refreeze=true.")).isEmpty();
+    }
+
+    @Test
+    void commentedOutPropertyIsFine() {
+        assertThat(findings("archunit.properties", false, "# freeze.refreeze=true", "! corral.exclude.r1=x")).isEmpty();
+    }
+
+    @Test
+    void commentedOutArgumentIsFine() {
+        assertThat(findings(".github/workflows/build.yml", false, "# run: ./mvnw -Darchunit.freeze.refreeze=true",
+                "// systemProperty(\"archunit.freeze.refreeze\", \"true\")")).isEmpty();
+    }
+
+    @Test
     void findingNamesTheFileAndTheSetting() {
         List<?> found = findings("archunit.properties", false, "  freeze.refreeze=true  ");
 

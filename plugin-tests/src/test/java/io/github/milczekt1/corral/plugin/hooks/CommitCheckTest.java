@@ -5,13 +5,19 @@ import static io.github.milczekt1.corral.plugin.hooks.HookProgram.type;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class CommitCheckTest {
 
@@ -165,6 +171,109 @@ class CommitCheckTest {
         addViolation();
 
         assertAsks(check("./mvnw -q test && git commit -m x"), "1 violation added to " + RULE);
+    }
+
+    @Test
+    void stagingInTheSameCallAsks() {
+        repo.write(STORE + "/" + RULE, V1 + "\n" + V2 + "\n");
+
+        assertAsks(check("git add -A && git commit -m x"), "1 violation added to " + RULE);
+    }
+
+    @Test
+    void stagingAPathInTheSameCallAsks() {
+        repo.write(STORE + "/" + RULE, V1 + "\n" + V2 + "\n");
+
+        assertAsks(check("git add " + STORE + " && git commit -m x"), "1 violation added to " + RULE);
+    }
+
+    @Test
+    void stagingOnAnEarlierLineAsks() {
+        repo.write(STORE + "/" + RULE, V1 + "\n" + V2 + "\n");
+
+        assertAsks(check("git add -A\ngit commit -m x"), "1 violation added to " + RULE);
+    }
+
+    @Test
+    void untrackedFileStagedInTheSameCallAsks() {
+        repo.write("core/src/test/resources/archunit_ignore_patterns.txt", ".*Foo.*\n");
+
+        assertAsks(check("git add . && git commit -m x"), "adds ignore patterns");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"git commit -m x 2>&1 | tail -3", "git commit -m x > /dev/null",
+        "git commit -F - <<'EOF'\nmsg\nEOF", "git commit -m x .", "git commit -m x --pathspec-from-file list",
+        "if true; then git commit -m x; fi", "{ git commit -m x; }", "time git commit -m x", "env X=y git commit -m x"})
+    void commonCommitShapesAsk(String command) {
+        addViolation();
+
+        assertAsks(check(command), "1 violation added to " + RULE);
+    }
+
+    @Test
+    void claudeHeredocCommitAsks() {
+        repo.write(STORE + "/" + RULE, V1 + "\n" + V2 + "\n");
+        String command = "git add -A && git commit -m \"$(cat <<'EOF'\nFix the \"two words\" case (don't stop)\n\n"
+                + "Co-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\"";
+
+        assertAsks(check(command), "1 violation added to " + RULE);
+    }
+
+    @Test
+    void parentDirectoryPathFromAModuleAsks() {
+        addViolation();
+
+        assertAsks(run(input(repo.root().resolve("core"), "git commit -m x ..", "default")),
+                "1 violation added to " + RULE);
+    }
+
+    @Test
+    void cdIntoTheRepositoryAsks(@TempDir Path elsewhere) {
+        addViolation();
+
+        assertAsks(run(input(elsewhere, "cd " + repo.root() + " && git commit -m x", "default")),
+                "1 violation added to " + RULE);
+    }
+
+    @Test
+    void settingsFileInsideAStoreDirectoryAsks() {
+        repo.write(STORE + "/archunit_ignore_patterns.txt", ".*Foo.*\n").add(STORE);
+
+        assertAsks(check("git commit -m x"), "adds ignore patterns");
+    }
+
+    @Test
+    void storedRulesRemovedFromTheIndexAsksUnderAll() {
+        repo.git("rm", "-q", "--cached", STORE + "/stored.rules");
+
+        assertAsks(check("git commit -am x"), "stored.rules entry removed for " + RULE);
+    }
+
+    @Test
+    void largeCommitStartsFewGitProcesses() throws IOException {
+        for (int i = 0; i < 300; i++) {
+            repo.write("src/main/java/com/acme/C" + i + ".java", "class C" + i + " {}\n");
+        }
+        addViolation();
+        repo.add(".");
+        Path log = dir.resolve("git-calls.log");
+        Path git = dir.resolve("logging-git");
+        Files.writeString(git, "#!/bin/sh\necho x >> '" + log + "'\nexec '" + which("git") + "' \"$@\"\n");
+        assertThat(git.toFile().setExecutable(true)).isTrue();
+
+        String output = run(input(repo.root(), "git commit -m x", "default"), git.toString());
+
+        assertAsks(output, "1 violation added to " + RULE);
+        assertThat(Files.readAllLines(log)).hasSizeLessThan(30);
+    }
+
+    static Path which(String tool) {
+        return Arrays.stream(System.getenv("PATH").split(File.pathSeparator))
+                .map(entry -> Path.of(entry, tool))
+                .filter(Files::isExecutable)
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException(tool + " not on the PATH"));
     }
 
     @Test
