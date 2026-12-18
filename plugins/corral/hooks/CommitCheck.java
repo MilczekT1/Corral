@@ -24,6 +24,18 @@ public final class CommitCheck {
     static final String REFREEZE_POLICY = "Do NOT re-run with archunit.freeze.refreeze=true, and do NOT commit"
             + " freeze.store.default.allowStoreCreation=true. Either one converts every current violation in"
             + " every rule into accepted debt at once.";
+    static final String IGNORE_PATTERNS_POLICY = "Do NOT add to or create archunit_ignore_patterns.txt. ArchUnit"
+            + " discards anything matching that file before this rule, the freeze store, or this message ever sees"
+            + " it, leaving no record anywhere. Nothing in this catalog is exempted that way.";
+    static final String IGNORE_FAIL_POLICY = "Do NOT set corral.ignore-patterns.fail=false to make that check go"
+            + " away. It exists to report the file above, so disarming it restores the silence rather than resolving"
+            + " it. That property is for a file you put there deliberately, for your own rules.";
+    static final String EXCLUDE_POLICY = "A corral.exclude.<rule-id> entry in corral.properties removes a rule from"
+            + " your build permanently, because it does not apply to this codebase. It is not a way to pass a failing"
+            + " build. Adding one in the same change that made that rule fail is silencing, not excluding, and reads"
+            + " that way in the diff.";
+    static final String STORE_UPDATE_NOTE = "Do not let CI write the freeze store: allowStoreUpdate=true there lets"
+            + " a rule's missing entry absorb new violations (docs/configuration.md, \"CI\").";
 
     private CommitCheck() {
     }
@@ -114,5 +126,67 @@ final class StoreDiff {
             }
         }
         return added;
+    }
+}
+
+/** Settings that silence Corral, found on the lines a commit adds to one file. */
+final class SettingFindings {
+
+    private static final String IGNORE_PATTERNS_FILE = "archunit_ignore_patterns.txt";
+    private static final Pattern REFREEZE = setting("freeze.refreeze", "true");
+    private static final Pattern STORE_CREATION = setting("allowStoreCreation", "true");
+    private static final Pattern STORE_UPDATE = setting("allowStoreUpdate", "true");
+    private static final Pattern IGNORE_FAIL = setting("corral.ignore-patterns.fail", "false");
+    private static final Pattern EXCLUSION = Pattern.compile("^\\s*corral\\.exclude\\.[^=:\\s]+\\s*[=:]");
+    private static final int MAX_SHOWN = 120;
+
+    private SettingFindings() {
+    }
+
+    /** {@code path} is relative to the repository root, with {@code /} separators. */
+    static List<Finding> of(String path, boolean newFile, List<String> addedLines) {
+        List<Finding> findings = new ArrayList<>();
+        if (path.equals(IGNORE_PATTERNS_FILE) || path.endsWith("/" + IGNORE_PATTERNS_FILE)) {
+            boolean patternAdded = addedLines.stream()
+                    .map(String::trim)
+                    .anyMatch(line -> !line.isEmpty() && !line.startsWith("#"));
+            if (newFile || patternAdded) {
+                findings.add(new Finding(path, "adds ignore patterns", CommitCheck.IGNORE_PATTERNS_POLICY));
+            }
+            return findings;
+        }
+        boolean propertiesFile = path.endsWith(".properties");
+        for (String line : addedLines) {
+            if (REFREEZE.matcher(line).find() || STORE_CREATION.matcher(line).find()) {
+                findings.add(finding(path, line, CommitCheck.REFREEZE_POLICY));
+            }
+            if (STORE_UPDATE.matcher(line).find()) {
+                findings.add(finding(path, line, CommitCheck.STORE_UPDATE_NOTE));
+            }
+            if (IGNORE_FAIL.matcher(line).find()) {
+                findings.add(finding(path, line, CommitCheck.IGNORE_FAIL_POLICY));
+            }
+            if (propertiesFile && EXCLUSION.matcher(line).find()) {
+                findings.add(finding(path, line, CommitCheck.EXCLUDE_POLICY));
+            }
+        }
+        return findings;
+    }
+
+    /**
+     * The key, then a separator as a properties file, a {@code -D} argument, Gradle's {@code systemProperty},
+     * Kotlin's {@code to} or a Maven XML element writes it, then the value.
+     */
+    private static Pattern setting(String key, String value) {
+        return Pattern.compile(Pattern.quote(key) + "[\"']?\\s*(?:[=:,>]|\\bto\\b)\\s*[\"']?" + value + "\\b",
+                Pattern.CASE_INSENSITIVE);
+    }
+
+    private static Finding finding(String path, String line, String policy) {
+        String shown = line.trim();
+        if (shown.length() > MAX_SHOWN) {
+            shown = shown.substring(0, MAX_SHOWN) + "…";
+        }
+        return new Finding(path, "adds " + shown, policy);
     }
 }
