@@ -12,7 +12,11 @@ import org.junit.jupiter.api.Test;
 class SettingFindingsTest {
 
     private static List<?> findings(String path, boolean newFile, String... addedLines) {
-        return (List<?>) call(type("SettingFindings"), "of", path, newFile, List.of(addedLines));
+        return change(path, newFile ? null : "", String.join("\n", addedLines) + "\n");
+    }
+
+    private static List<?> change(String path, String before, String after) {
+        return (List<?>) call(type("SettingFindings"), "of", path, before, after);
     }
 
     private static Object policy(String name) {
@@ -134,6 +138,45 @@ class SettingFindingsTest {
     void commentedOutArgumentIsFine() {
         assertThat(findings(".github/workflows/build.yml", false, "# run: ./mvnw -Darchunit.freeze.refreeze=true",
                 "// systemProperty(\"archunit.freeze.refreeze\", \"true\")")).isEmpty();
+    }
+
+    @Test
+    void continuedPropertyLine() {
+        assertThat(change("corral.properties", "", "corral.ignore-patterns.fail=\\\n    false\n")).hasSize(1);
+    }
+
+    @Test
+    void unchangedPropertyIsSilent() {
+        assertThat(change("archunit.properties", "freeze.refreeze=true\n", "# note\nfreeze.refreeze=true\n")).isEmpty();
+    }
+
+    @Test
+    void xmlCommentIsSilent() {
+        assertThat(change("pom.xml", "<project>\n</project>\n",
+                "<project>\n<!-- <argLine>-Darchunit.freeze.refreeze=true</argLine> -->\n</project>\n")).isEmpty();
+    }
+
+    @Test
+    void multilineXmlCommentIsSilent() {
+        assertThat(change("pom.xml", "<project>\n</project>\n",
+                "<project>\n<!--\n<argLine>-Darchunit.freeze.refreeze=true</argLine>\n-->\n</project>\n")).isEmpty();
+    }
+
+    @Test
+    void activeXmlSettingAsks() {
+        assertThat(change("pom.xml", "<project>\n</project>\n",
+                "<project>\n<argLine>-Darchunit.freeze.refreeze=true</argLine>\n</project>\n")).hasSize(1);
+    }
+
+    @Test
+    void binaryContentIsNotChecked() {
+        assertThat(change("lib.properties", null, "corral.exclude.x=y\0\n")).isEmpty();
+    }
+
+    @Test
+    void lineThatOnlyMovedIsSilent() {
+        assertThat(change("build.yml", "a\n-Darchunit.freeze.refreeze=true\n", "-Darchunit.freeze.refreeze=true\na\n"))
+                .isEmpty();
     }
 
     @Test

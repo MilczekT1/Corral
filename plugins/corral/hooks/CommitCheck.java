@@ -5,8 +5,10 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -115,7 +117,7 @@ public final class CommitCheck {
                 if (storeFiles.contains(path.substring(prefix.length()))) {
                     storeChanged = true;
                 } else {
-                    settings.addAll(SettingFindings.of(path, view.isNew(path), view.addedLines(path)));
+                    settings.addAll(SettingFindings.of(path, view.before(path), view.after(path)));
                 }
             }
             if (storeChanged) {
@@ -221,6 +223,8 @@ final class SettingFindings {
 
     private static final String IGNORE_PATTERNS_FILE = "archunit_ignore_patterns.txt";
     private static final List<String> DOCUMENTATION = List.of(".md", ".markdown", ".adoc", ".rst");
+    private static final List<String> XML = List.of(".xml", ".pom");
+    private static final Pattern XML_COMMENT = Pattern.compile("<!--.*?-->", Pattern.DOTALL);
     private static final Pattern REFREEZE = setting("freeze.refreeze", "true");
     private static final Pattern STORE_CREATION = setting("allowStoreCreation", "true");
     private static final Pattern STORE_UPDATE = setting("allowStoreUpdate", "true");
@@ -230,66 +234,102 @@ final class SettingFindings {
     private SettingFindings() {
     }
 
-    /** {@code path} is relative to the repository root, with {@code /} separators. */
-    static List<Finding> of(String path, boolean newFile, List<String> addedLines) {
+    /**
+     * {@code path} is relative to the repository root, with {@code /} separators; {@code before} and
+     * {@code after} are the file's text, null when the file is absent.
+     */
+    static List<Finding> of(String path, String before, String after) {
         List<Finding> findings = new ArrayList<>();
+        if (after == null || after.indexOf('\0') >= 0 || DOCUMENTATION.stream().anyMatch(path::endsWith)) {
+            return findings;
+        }
         if (path.equals(IGNORE_PATTERNS_FILE) || path.endsWith("/" + IGNORE_PATTERNS_FILE)) {
-            boolean patternAdded = addedLines.stream()
+            boolean patternAdded = addedLines(before, after).stream()
                     .map(String::trim)
                     .anyMatch(line -> !line.isEmpty() && !line.startsWith("#"));
-            if (newFile || patternAdded) {
+            if (before == null || patternAdded) {
                 findings.add(new Finding(path, "adds ignore patterns", CommitCheck.IGNORE_PATTERNS_POLICY));
             }
             return findings;
         }
-        if (DOCUMENTATION.stream().anyMatch(path::endsWith)) {
+        if (path.endsWith(".properties")) {
+            properties(path, before, after, findings);
             return findings;
         }
-        boolean propertiesFile = path.endsWith(".properties");
-        for (String line : addedLines) {
+        boolean xml = XML.stream().anyMatch(path::endsWith);
+        String oldText = xml && before != null ? XML_COMMENT.matcher(before).replaceAll("") : before;
+        String newText = xml ? XML_COMMENT.matcher(after).replaceAll("") : after;
+        for (String line : addedLines(oldText, newText)) {
             String trimmed = line.trim();
-            if (propertiesFile) {
-                properties(path, trimmed, findings);
-            } else if (!trimmed.startsWith("#") && !trimmed.startsWith("//")) {
+            if (!trimmed.startsWith("#") && !trimmed.startsWith("//")) {
                 text(path, trimmed, trimmed, findings);
             }
         }
         return findings;
     }
 
-    /** Read as {@code java.util.Properties} reads it: comments, any separator, then the value as text. */
-    private static void properties(String path, String line, List<Finding> findings) {
-        Properties properties = new Properties();
-        try {
-            properties.load(new StringReader(line));
-        } catch (IOException | IllegalArgumentException e) {
-            return;
+    /** The lines of {@code after} that {@code before} does not have, counting repeats. */
+    static List<String> addedLines(String before, String after) {
+        Map<String, Integer> known = new HashMap<>();
+        if (before != null) {
+            before.lines().forEach(line -> known.merge(line, 1, Integer::sum));
         }
-        for (String key : properties.stringPropertyNames()) {
-            String value = properties.getProperty(key).trim();
-            if ((key.endsWith("freeze.refreeze") || key.endsWith("allowStoreCreation")) && value.equalsIgnoreCase("true")) {
-                findings.add(finding(path, line, CommitCheck.REFREEZE_POLICY));
-            } else if (key.endsWith("allowStoreUpdate") && value.equalsIgnoreCase("true")) {
-                findings.add(finding(path, line, CommitCheck.STORE_UPDATE_NOTE));
-            } else if (key.equals("corral.ignore-patterns.fail") && value.equalsIgnoreCase("false")) {
-                findings.add(finding(path, line, CommitCheck.IGNORE_FAIL_POLICY));
-            } else if (key.startsWith("corral.exclude.")) {
-                findings.add(finding(path, line, CommitCheck.EXCLUDE_POLICY));
+        List<String> added = new ArrayList<>();
+        for (String line : after.lines().toList()) {
+            if (known.getOrDefault(line, 0) > 0) {
+                known.merge(line, -1, Integer::sum);
             } else {
-                text(path, line, value, findings);
+                added.add(line);
+            }
+        }
+        return added;
+    }
+
+    /** Compares the settings each version defines, so comments, layout and continued lines do not matter. */
+    private static void properties(String path, String before, String after, List<Finding> findings) {
+        Properties old = load(before);
+        Properties current = load(after);
+        for (String key : new TreeSet<>(current.stringPropertyNames())) {
+            String value = current.getProperty(key).trim();
+            if (value.equals(old.getProperty(key, "").trim()) && old.containsKey(key)) {
+                continue;
+            }
+            String shown = key + "=" + value;
+            if ((key.endsWith("freeze.refreeze") || key.endsWith("allowStoreCreation")) && value.equalsIgnoreCase("true")) {
+                findings.add(finding(path, shown, CommitCheck.REFREEZE_POLICY));
+            } else if (key.endsWith("allowStoreUpdate") && value.equalsIgnoreCase("true")) {
+                findings.add(finding(path, shown, CommitCheck.STORE_UPDATE_NOTE));
+            } else if (key.equals("corral.ignore-patterns.fail") && value.equalsIgnoreCase("false")) {
+                findings.add(finding(path, shown, CommitCheck.IGNORE_FAIL_POLICY));
+            } else if (key.startsWith("corral.exclude.")) {
+                findings.add(finding(path, shown, CommitCheck.EXCLUDE_POLICY));
+            } else {
+                text(path, shown, value, findings);
             }
         }
     }
 
-    private static void text(String path, String line, String text, List<Finding> findings) {
+    private static Properties load(String text) {
+        Properties properties = new Properties();
+        if (text != null) {
+            try {
+                properties.load(new StringReader(text));
+            } catch (IOException | IllegalArgumentException e) {
+                return new Properties();
+            }
+        }
+        return properties;
+    }
+
+    private static void text(String path, String shown, String text, List<Finding> findings) {
         if (REFREEZE.matcher(text).find() || STORE_CREATION.matcher(text).find()) {
-            findings.add(finding(path, line, CommitCheck.REFREEZE_POLICY));
+            findings.add(finding(path, shown, CommitCheck.REFREEZE_POLICY));
         }
         if (STORE_UPDATE.matcher(text).find()) {
-            findings.add(finding(path, line, CommitCheck.STORE_UPDATE_NOTE));
+            findings.add(finding(path, shown, CommitCheck.STORE_UPDATE_NOTE));
         }
         if (IGNORE_FAIL.matcher(text).find()) {
-            findings.add(finding(path, line, CommitCheck.IGNORE_FAIL_POLICY));
+            findings.add(finding(path, shown, CommitCheck.IGNORE_FAIL_POLICY));
         }
     }
 
@@ -302,22 +342,28 @@ final class SettingFindings {
                 Pattern.CASE_INSENSITIVE);
     }
 
-    private static Finding finding(String path, String line, String policy) {
-        String shown = line.length() > MAX_SHOWN ? line.substring(0, MAX_SHOWN) + "…" : line;
-        return new Finding(path, "adds " + shown, policy);
+    private static Finding finding(String path, String shown, String policy) {
+        String trimmed = shown.length() > MAX_SHOWN ? shown.substring(0, MAX_SHOWN) + "…" : shown;
+        return new Finding(path, "adds " + trimmed, policy);
     }
 }
 
 enum CommitMode {
-    /** The index as it is. */
+    /** The index. */
     INDEX,
-    /** The index plus tracked working-tree changes. */
-    TRACKED,
-    /** The index, tracked working-tree changes and untracked files: something before the commit may stage them. */
-    ANY
+    /** {@code -a}: the index plus tracked working-tree changes. */
+    ALL,
+    /** Paths without {@code -i}: the working tree for those paths, nothing else. */
+    ONLY,
+    /** {@code -i} with paths: the index plus the working tree for those paths. */
+    INCLUDE
 }
 
-record CommitCommand(Path dir, CommitMode mode, boolean amend) {
+/**
+ * {@code paths} are pathspecs as written, relative to {@code dir}. {@code afterOtherCommand}: an earlier command
+ * in the same call may have staged files, so untracked files count too.
+ */
+record CommitCommand(Path dir, CommitMode mode, List<String> paths, boolean amend, boolean afterOtherCommand) {
 }
 
 final class CommitCommands {
@@ -327,19 +373,25 @@ final class CommitCommands {
             "nohup", "env");
     private static final Set<String> LONG_OPTIONS_WITH_VALUE = Set.of("--message", "--file", "--reuse-message",
             "--reedit-message", "--template", "--author", "--date", "--fixup", "--squash", "--cleanup", "--trailer");
-    private static final Set<String> LONG_OPTIONS_READING_WORKTREE = Set.of("--all", "--include", "--only",
-            "--interactive", "--patch");
     private static final String SHORT_OPTIONS_WITH_VALUE = "mFCct";
-    private static final String SHORT_OPTIONS_READING_WORKTREE = "aiop";
 
     private CommitCommands() {
     }
 
     static List<CommitCommand> find(String command, Path cwd) {
         List<CommitCommand> commits = new ArrayList<>();
+        Deque<Path> subshells = new ArrayDeque<>();
         Path dir = cwd;
         boolean earlierCommand = false;
         for (List<String> words : ShellWords.split(command)) {
+            if (words == ShellWords.SUBSHELL_START) {
+                subshells.push(dir);
+                continue;
+            }
+            if (words == ShellWords.SUBSHELL_END) {
+                dir = subshells.isEmpty() ? dir : subshells.pop();
+                continue;
+            }
             int start = skipWrappers(words);
             if (start >= words.size()) {
                 continue;
@@ -397,17 +449,23 @@ final class CommitCommands {
             return Optional.empty();
         }
         i++;
-        boolean readsWorktree = false;
+        boolean all = false;
+        boolean include = false;
         boolean amend = false;
+        List<String> paths = new ArrayList<>();
         while (i < words.size()) {
             String word = words.get(i++);
             if (word.equals("--")) {
-                readsWorktree |= i < words.size();
+                paths.addAll(words.subList(i, words.size()));
                 break;
+            }
+            if (word.equals("--dry-run")) {
+                return Optional.empty();
             }
             if (word.startsWith("--")) {
                 amend |= word.equals("--amend");
-                readsWorktree |= LONG_OPTIONS_READING_WORKTREE.contains(word) || word.startsWith("--pathspec-from-file");
+                include |= word.equals("--include");
+                all |= word.equals("--all") || word.startsWith("--pathspec-from-file");
                 i += LONG_OPTIONS_WITH_VALUE.contains(word) || word.equals("--pathspec-from-file") ? 1 : 0;
             } else if (word.startsWith("-") && word.length() > 1) {
                 for (int c = 1; c < word.length(); c++) {
@@ -416,23 +474,33 @@ final class CommitCommands {
                         i += c == word.length() - 1 ? 1 : 0;
                         break;
                     }
-                    readsWorktree |= SHORT_OPTIONS_READING_WORKTREE.indexOf(flag) >= 0;
+                    all |= flag == 'a';
+                    include |= flag == 'i';
                 }
             } else {
-                readsWorktree = true;
+                paths.add(word);
             }
         }
-        CommitMode mode = earlierCommand ? CommitMode.ANY : readsWorktree ? CommitMode.TRACKED : CommitMode.INDEX;
-        return Optional.of(new CommitCommand(dir, mode, amend));
+        CommitMode mode;
+        if (paths.isEmpty()) {
+            mode = all ? CommitMode.ALL : CommitMode.INDEX;
+        } else {
+            mode = include ? CommitMode.INCLUDE : CommitMode.ONLY;
+        }
+        return Optional.of(new CommitCommand(dir, mode, List.copyOf(paths), amend, earlierCommand));
     }
 }
 
 /**
  * Splits a command line into simple commands and their words: quotes, {@code $(...)} and backticks stay
  * inside a word, redirections and their targets are dropped, and heredoc bodies and comments are skipped.
- * Control words such as {@code if} or {@code then} stay words.
+ * Control words such as {@code if} or {@code then} stay words. Each {@code (} and {@code )} outside a word is
+ * returned as {@link #SUBSHELL_START} or {@link #SUBSHELL_END}.
  */
 final class ShellWords {
+
+    static final List<String> SUBSHELL_START = List.of("(");
+    static final List<String> SUBSHELL_END = List.of(")");
 
     private record Heredoc(String delimiter, boolean stripTabs) {
     }
@@ -469,7 +537,11 @@ final class ShellWords {
                 }
             } else if (redirectionStarts()) {
                 redirection(heredocs);
-            } else if (";&|()".indexOf(c) >= 0) {
+            } else if (c == '(' || c == ')') {
+                endCommand();
+                commands.add(c == '(' ? SUBSHELL_START : SUBSHELL_END);
+                at++;
+            } else if (";&|".indexOf(c) >= 0) {
                 endCommand();
                 at++;
             } else {
@@ -620,7 +692,7 @@ final class ShellWords {
                 String line = text.substring(position, end);
                 position = Math.min(end + 1, text.length());
                 String compared = heredoc.stripTabs() ? line.replaceFirst("^\t+", "") : line;
-                if (compared.strip().equals(heredoc.delimiter())) {
+                if (compared.equals(heredoc.delimiter()) || compared.equals(heredoc.delimiter() + "\r")) {
                     break;
                 }
             }
@@ -672,11 +744,17 @@ final class Git {
             // Keeps read-only commands from taking the index lock the commit that follows needs.
             builder.environment().put("GIT_OPTIONAL_LOCKS", "0");
             Process process = builder.start();
-            try (var stdin = process.getOutputStream()) {
-                if (input != null) {
-                    stdin.write(input);
+            Thread writer = new Thread(() -> {
+                try (var stdin = process.getOutputStream()) {
+                    if (input != null) {
+                        stdin.write(input);
+                    }
+                } catch (IOException e) {
+                    process.destroy();
                 }
-            }
+            });
+            writer.setDaemon(true);
+            writer.start();
             if (!process.waitFor(TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 return Optional.empty();
@@ -714,6 +792,7 @@ final class CommitView {
     private final Set<String> untracked = new TreeSet<>();
     private final Set<String> fromOtherParent = new TreeSet<>();
     private final Map<String, Optional<String>> contents = new HashMap<>();
+    private boolean unchangedKeepBase;
 
     private CommitView(Git git, Path root, String base) {
         this.git = git;
@@ -736,15 +815,33 @@ final class CommitView {
             return Optional.empty();
         }
         CommitView view = new CommitView(atRoot, root, base.get());
-        view.changed.addAll(view.names("diff", "-z", "--name-only", "--no-renames", "--no-ext-diff", "--cached", base.get()));
-        if (command.mode() != CommitMode.INDEX) {
-            view.fromWorktree.addAll(view.names("diff", "-z", "--name-only", "--no-renames", "--no-ext-diff", base.get()));
+        List<String> pathspecs = new ArrayList<>(List.of("--"));
+        pathspecs.addAll(command.paths());
+        String[] diff = {"diff", "-z", "--name-only", "--no-renames", "--no-ext-diff"};
+        if (command.mode() != CommitMode.ONLY) {
+            view.changed.addAll(view.names(atRoot, concat(diff, "--cached", base.get())));
         }
-        if (command.mode() == CommitMode.ANY) {
-            view.untracked.addAll(view.names("ls-files", "-z", "--others", "--exclude-standard"));
-            view.fromWorktree.addAll(view.untracked);
+        switch (command.mode()) {
+            case INDEX -> {
+                if (command.afterOtherCommand()) {
+                    view.fromWorktree.addAll(view.names(atRoot, diff));
+                }
+            }
+            case ALL -> view.fromWorktree.addAll(view.names(atRoot, diff));
+            case ONLY -> {
+                view.fromWorktree.addAll(view.names(git, concat(diff, base.get(), pathspecs)));
+                view.unchangedKeepBase = true;
+            }
+            case INCLUDE -> view.fromWorktree.addAll(view.names(git, concat(diff, pathspecs)));
+        }
+        if (command.afterOtherCommand()) {
+            String[] others = {"ls-files", "-z", "--full-name", "--others", "--exclude-standard"};
+            view.untracked.addAll(command.paths().isEmpty()
+                    ? view.names(atRoot, others)
+                    : view.names(git, concat(others, pathspecs)));
         }
         view.changed.addAll(view.fromWorktree);
+        view.changed.addAll(view.untracked);
         Optional<String> other = atRoot.run("rev-parse", "--verify", "-q", "MERGE_HEAD")
                 .or(() -> atRoot.run("rev-parse", "--verify", "-q", "CHERRY_PICK_HEAD"))
                 .or(() -> atRoot.run("rev-parse", "--verify", "-q", "REVERT_HEAD^"))
@@ -752,6 +849,18 @@ final class CommitView {
         view.prefetch(other);
         other.ifPresent(view::dropChangesAlreadyIn);
         return Optional.of(view);
+    }
+
+    private static String[] concat(String[] first, Object... rest) {
+        List<String> all = new ArrayList<>(Arrays.asList(first));
+        for (Object item : rest) {
+            if (item instanceof List<?> list) {
+                list.forEach(element -> all.add((String) element));
+            } else {
+                all.add((String) item);
+            }
+        }
+        return all.toArray(String[]::new);
     }
 
     Path root() {
@@ -770,36 +879,14 @@ final class CommitView {
         if (fromOtherParent.contains(path)) {
             return before(path);
         }
-        if (untracked.contains(path) || fromWorktree.contains(path) && read(":" + path) != null) {
+        if (untracked.contains(path) || fromWorktree.contains(path) && (unchangedKeepBase || read(":" + path) != null)) {
             return worktree(path);
         }
-        return read(":" + path);
+        return unchangedKeepBase ? before(path) : read(":" + path);
     }
 
     boolean isNew(String path) {
         return before(path) == null;
-    }
-
-    /** The lines of the new content that the old content does not have, counting repeats; none for binary content. */
-    List<String> addedLines(String path) {
-        String after = after(path);
-        if (after == null || after.indexOf('\0') >= 0) {
-            return List.of();
-        }
-        Map<String, Integer> known = new HashMap<>();
-        String before = before(path);
-        if (before != null) {
-            before.lines().forEach(line -> known.merge(line, 1, Integer::sum));
-        }
-        List<String> added = new ArrayList<>();
-        for (String line : after.lines().toList()) {
-            if (known.getOrDefault(line, 0) > 0) {
-                known.merge(line, -1, Integer::sum);
-            } else {
-                added.add(line);
-            }
-        }
-        return added;
     }
 
     private void dropChangesAlreadyIn(String other) {
@@ -879,9 +966,9 @@ final class CommitView {
         return contents.computeIfAbsent(object, spec -> git.run("cat-file", "blob", spec)).orElse(null);
     }
 
-    private Set<String> names(String... args) {
+    private Set<String> names(Git in, String... args) {
         Set<String> names = new TreeSet<>();
-        git.run(args).ifPresent(output -> Arrays.stream(output.split("\0")).filter(name -> !name.isEmpty())
+        in.run(args).ifPresent(output -> Arrays.stream(output.split("\0")).filter(name -> !name.isEmpty())
                 .forEach(names::add));
         return names;
     }

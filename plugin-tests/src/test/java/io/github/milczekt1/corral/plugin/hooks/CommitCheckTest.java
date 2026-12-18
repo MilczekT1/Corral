@@ -277,6 +277,38 @@ class CommitCheckTest {
     }
 
     @Test
+    void pathCommitIgnoresAnUnrelatedStagedSetting() {
+        repo.write("README.md", "r\n").add("README.md").commit("readme");
+        repo.write("core/src/test/resources/corral.properties", "corral.exclude.corral.logging.no-system-err=x\n")
+                .add(".").write("README.md", "r2\n");
+
+        assertThat(check("git commit -m x README.md")).isEmpty();
+    }
+
+    @Test
+    void allWithAStagedSettingRevertedInTheWorktreeIsSilent() {
+        repo.write("core/src/test/resources/corral.properties", "a.b=c\n").write("README.md", "r\n").add(".").commit("c1");
+        repo.write("core/src/test/resources/corral.properties", "a.b=c\ncorral.exclude.r1=x\n").add(".")
+                .write("core/src/test/resources/corral.properties", "a.b=c\n").write("README.md", "r2\n");
+
+        assertThat(check("git commit -am x")).isEmpty();
+    }
+
+    @Test
+    void cdInsideASubshellDoesNotMoveTheCommit(@TempDir Path elsewhere) {
+        addViolation();
+
+        assertAsks(check("(cd " + elsewhere + " && true) && git commit -m x"), "1 violation added to " + RULE);
+    }
+
+    @Test
+    void dryRunIsSilent() {
+        addViolation();
+
+        assertThat(check("git commit --dry-run -m x")).isEmpty();
+    }
+
+    @Test
     void newlyFrozenRuleIsSilent() {
         repo.write(STORE + "/stored.rules", RULE + "=" + RULE + "\n" + CLEAN_RULE + "=" + CLEAN_RULE
                         + "\ncorral.new.rule=corral.new.rule\n")

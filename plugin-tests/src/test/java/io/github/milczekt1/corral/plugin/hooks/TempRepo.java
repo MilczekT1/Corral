@@ -29,11 +29,20 @@ final class TempRepo {
         repo.git("config", "user.email", "t@t");
         repo.git("config", "commit.gpgsign", "false");
         repo.git("config", "core.autocrlf", "false");
+        repo.git("config", "core.hooksPath", repo.writeHooksDir().toString());
         return repo;
     }
 
     Path root() {
         return root;
+    }
+
+    private Path writeHooksDir() {
+        try {
+            return Files.createDirectories(root.resolve(".git").resolve("no-hooks"));
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     TempRepo write(String path, String text) {

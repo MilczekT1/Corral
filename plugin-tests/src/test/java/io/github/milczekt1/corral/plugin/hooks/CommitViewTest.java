@@ -6,7 +6,6 @@ import static io.github.milczekt1.corral.plugin.hooks.HookProgram.invoke;
 import static io.github.milczekt1.corral.plugin.hooks.HookProgram.type;
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.List;
@@ -73,15 +72,37 @@ class CommitViewTest {
     }
 
     @Test
-    void pathsReadTrackedWorktreeChanges() {
+    void pathsCommitOnlyThosePaths() {
         repo.write("a.txt", "a1\n").write("b.txt", "b1\n").add("a.txt", "b.txt").commit("c1");
         repo.write("a.txt", "a2\n").write("b.txt", "b2\n").add("b.txt");
 
         Object view = view("git commit -m x a.txt");
 
+        assertThat(changed(view)).containsExactly("a.txt");
+        assertThat(invoke(view, "after", "a.txt")).isEqualTo("a2\n");
+        assertThat(invoke(view, "after", "b.txt")).isEqualTo("b1\n");
+    }
+
+    @Test
+    void includeAddsPathsToStagedChanges() {
+        repo.write("a.txt", "a1\n").write("b.txt", "b1\n").add("a.txt", "b.txt").commit("c1");
+        repo.write("b.txt", "b2\n").add("b.txt").write("a.txt", "a2\n");
+
+        Object view = view("git commit -i -m x a.txt");
+
         assertThat(changed(view)).containsExactlyInAnyOrder("a.txt", "b.txt");
         assertThat(invoke(view, "after", "a.txt")).isEqualTo("a2\n");
         assertThat(invoke(view, "after", "b.txt")).isEqualTo("b2\n");
+    }
+
+    @Test
+    void allRecordsTheWorktreeEvenWhenItMatchesTheBase() {
+        repo.write("s.txt", "v1\n").write("o.txt", "o1\n").add("s.txt", "o.txt").commit("c1");
+        repo.write("s.txt", "v2\n").add("s.txt").write("s.txt", "v1\n").write("o.txt", "o2\n");
+
+        Object view = view("git commit -am x");
+
+        assertThat(invoke(view, "after", "s.txt")).isEqualTo("v1\n");
     }
 
     @Test
@@ -162,21 +183,6 @@ class CommitViewTest {
         Object view = view(repo.root().resolve("core"), "git commit -m x src/A.java").orElseThrow();
 
         assertThat(changed(view)).containsExactly("core/src/A.java");
-    }
-
-    @Test
-    void binaryHasNoAddedLines() {
-        repo.writeBytes("lib.properties", "corral.exclude.x=y\0\n".getBytes(StandardCharsets.UTF_8)).add("lib.properties");
-
-        assertThat((List<?>) invoke(view("git commit -m x"), "addedLines", "lib.properties")).isEmpty();
-    }
-
-    @Test
-    void addedLinesAreOnlyAdditions() {
-        repo.write("a.txt", "a\nb\nc\n").add("a.txt").commit("c1");
-        repo.write("a.txt", "a\nB\nc\n").add("a.txt");
-
-        assertThat(invoke(view("git commit -m x"), "addedLines", "a.txt")).isEqualTo(List.of("B"));
     }
 
     @Test
