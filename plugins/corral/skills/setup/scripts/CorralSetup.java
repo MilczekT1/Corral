@@ -216,7 +216,18 @@ record Canary(String ruleId, SourceSet sourceSet, List<String> requires, List<Ca
 }
 
 record CatalogEntry(Kind kind, String className, String nestedIn, Preselection preselection,
-        List<String> preselectCoordinates, List<String> ruleIds, List<String> requiredSettings, Canary canary) {
+        List<String> preselectCoordinates, List<String> ruleIds, List<String> requiredSettings, Canary canary,
+        List<String> retiredIds) {
+
+    CatalogEntry(Kind kind, String className, String nestedIn, Preselection preselection,
+            List<String> preselectCoordinates, List<String> ruleIds, List<String> requiredSettings, Canary canary) {
+        this(kind, className, nestedIn, preselection, preselectCoordinates, ruleIds, requiredSettings, canary,
+                List.of());
+    }
+
+    List<String> liveRuleIds() {
+        return ruleIds.stream().filter(id -> !retiredIds.contains(id)).toList();
+    }
 
     String simpleName() {
         return className.substring(className.lastIndexOf('.') + 1);
@@ -237,7 +248,8 @@ record CatalogEntry(Kind kind, String className, String nestedIn, Preselection p
                 requiredSettings.isEmpty() ? "-" : String.join(",", requiredSettings),
                 canary == null ? "-" : canary.ruleId(),
                 canary == null ? "-" : canary.sourceSet().name().toLowerCase(Locale.ROOT),
-                canary == null || canary.requires().isEmpty() ? "-" : String.join(",", canary.requires()));
+                canary == null || canary.requires().isEmpty() ? "-" : String.join(",", canary.requires()),
+                retiredIds.isEmpty() ? "-" : String.join(",", retiredIds));
     }
 
     private String preselectionField() {
@@ -259,6 +271,11 @@ final class Catalog {
 
     static List<CatalogEntry> entries() {
         return ENTRIES;
+    }
+
+    static Set<String> retiredIds() {
+        return ENTRIES.stream().flatMap(entry -> entry.retiredIds().stream())
+                .collect(Collectors.toCollection(TreeSet::new));
     }
 
     static CatalogEntry named(String simpleName) {
@@ -2216,6 +2233,19 @@ final class Wiring {
                 }
             }
         }
+    }
+
+    static Set<String> liveIds(List<ArchitectureTest> tests, Module module, List<CatalogEntry> catalog) {
+        Set<String> live = new TreeSet<>();
+        for (ArchitectureTest test : tests) {
+            if (test.module().equals(module)) {
+                for (String className : test.wiredCatalogClasses()) {
+                    catalog.stream().filter(entry -> entry.className().equals(className))
+                            .forEach(entry -> live.addAll(entry.liveRuleIds()));
+                }
+            }
+        }
+        return live;
     }
 
     static List<ArchitectureTest> find(Repo repo) {
@@ -6091,15 +6121,7 @@ final class Seed {
         }
         out.println("store: " + module.name() + " " + repo.relative(config.storeDir()) + " (" + store.get().size()
                 + " rules)");
-        Set<String> wired = new TreeSet<>();
-        for (ArchitectureTest test : tests) {
-            if (test.module().equals(module)) {
-                for (String className : test.wiredCatalogClasses()) {
-                    Catalog.entries().stream().filter(entry -> entry.className().equals(className))
-                            .forEach(entry -> wired.addAll(entry.ruleIds()));
-                }
-            }
-        }
+        Set<String> wired = Wiring.liveIds(tests, module, Catalog.entries());
         Map<String, String> corralSettings = CorralSettings.read(module);
         for (String id : wired) {
             if (!store.get().containsKey(id) && !corralSettings.containsKey("corral.exclude." + id)) {
