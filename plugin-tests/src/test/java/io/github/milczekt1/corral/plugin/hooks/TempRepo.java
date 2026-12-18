@@ -18,6 +18,11 @@ final class TempRepo {
     }
 
     static TempRepo create(Path dir) {
+        try {
+            Files.createDirectories(dir);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
         TempRepo repo = new TempRepo(dir);
         repo.git("init", "-q", "-b", "main");
         repo.git("config", "user.name", "t");
