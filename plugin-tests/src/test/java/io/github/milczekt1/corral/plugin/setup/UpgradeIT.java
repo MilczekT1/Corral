@@ -23,7 +23,9 @@ class UpgradeIT {
     private static final String PRICE_CALCULATOR = "core/src/main/java/com/acme/core/PriceCalculator.java";
     private static final String RULES_POM = "architecture-rules/pom.xml";
     private static final String CORE_SETTINGS = "core/src/test/resources/corral.properties";
+    private static final String APP_SETTINGS = "app/src/test/resources/corral.properties";
     private static final String CORE_STORE = "core/archunit_store";
+    private static final String REWORDED_RULE = "corral.test.junit.no-disabled-without-reason";
     private static final String VERSION_CATALOG = "gradle/libs.versions.toml";
     private static final String GRADLE_CORRAL_071 = "\"io.github.milczekt1:corral-rules:0.7.1\"";
 
@@ -59,6 +61,7 @@ class UpgradeIT {
                 }
                 """);
         FixtureRepo.write(repo.resolve(CORE_SETTINGS), "# core's Corral settings\n");
+        FixtureRepo.write(repo.resolve(APP_SETTINGS), "# app's Corral settings\n");
         succeeds(repo, "seed");
         FixtureRepo.commit(repo);
         FixtureRepo.edit(repo.resolve(PRICE_CALCULATOR),
@@ -102,7 +105,7 @@ class UpgradeIT {
                 "from: 0.5.0",
                 "to: " + VERSION,
                 "changed: " + RULES_POM,
-                "refrozen: core corral.test.junit.no-disabled-without-reason 1 -> 1",
+                "refrozen: core " + REWORDED_RULE + " 1 -> 1",
                 "verified: core",
                 "verified: app");
         assertThat(result.lines().get(result.lines().size() - 1)).startsWith("log: ");
@@ -200,19 +203,21 @@ class UpgradeIT {
     }
 
     @Test
-    void aFailingRefreezeRestoresTheStoreAndKeepsTheProof() {
+    void aFailingRefreezeRestoresTheStoreAndKeepsTheProof() throws IOException {
         Path repo = bumpedMavenRepo();
-        String settings = FixtureRepo.read(repo.resolve(CORE_SETTINGS));
-        FixtureRepo.write(repo.resolve(CORE_SETTINGS), settings + "corral.no-such-key=x\n");
+        String reworded = CORE_STORE + "/" + storeFile(repo, CORE_STORE, REWORDED_RULE);
+        String settings = FixtureRepo.read(repo.resolve(APP_SETTINGS));
+        FixtureRepo.write(repo.resolve(APP_SETTINGS), settings + "corral.no-such-key=x\n");
 
         Result failed = run(repo, "upgrade");
 
         assertThat(failed.exitCode()).as(failed.output()).isEqualTo(1);
-        assertThat(failed.lines()).anyMatch(line -> line.startsWith("failed:"));
-        assertThat(status(repo)).containsExactlyInAnyOrder(" M " + RULES_POM, " M " + CORE_SETTINGS);
+        assertThat(failed.lines()).anyMatch(line -> line.startsWith("failed: app "));
+        assertThat(Files.readAllBytes(repo.resolve(reworded))).isEqualTo(git(repo, "show", "HEAD:" + reworded));
+        assertThat(status(repo)).containsExactlyInAnyOrder(" M " + RULES_POM, " M " + APP_SETTINGS);
         assertThat(proof(repo)).exists();
 
-        FixtureRepo.write(repo.resolve(CORE_SETTINGS), settings);
+        FixtureRepo.write(repo.resolve(APP_SETTINGS), settings);
         Result retried = run(repo, "upgrade");
 
         assertThat(retried.exitCode()).as(retried.output()).isZero();
