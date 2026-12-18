@@ -73,6 +73,7 @@ class UpgradeCheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
         assertThat(result.output()).contains("already on Corral");
+        assertThat(result.lines().get(result.lines().size() - 1)).startsWith("log: ");
         assertThat(proof(repo)).doesNotExist();
     }
 
@@ -129,6 +130,35 @@ class UpgradeCheckIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.lines()).anyMatch(line -> line.startsWith("failed:"));
+        assertThat(proof(repo)).doesNotExist();
+    }
+
+    @Test
+    void aBuildThatCannotCompileIsAFailureNotAnAlreadyUpgradedTeam() {
+        Path repo = seededOldRepo();
+        FixtureRepo.edit(repo.resolve(PRICE_CALCULATOR), source -> source + "\nthis does not compile\n");
+        FixtureRepo.commit(repo);
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("failed:"));
+        assertThat(result.output()).doesNotContain("already on");
+        assertThat(result.lines().get(result.lines().size() - 1)).startsWith("log: ");
+        assertThat(proof(repo)).doesNotExist();
+    }
+
+    @Test
+    void aFailedRunRemovesAStaleProofOfTheSameHead() {
+        Path repo = seededOldRepo();
+        FixtureRepo.edit(repo.resolve(PRICE_CALCULATOR), source -> source.replace(
+                "        return net.add(", "        System.out.println(\"again \" + net);\n        return net.add("));
+        FixtureRepo.commit(repo);
+        FixtureRepo.write(proof(repo), "head=" + head(repo) + "\nfrom=0.5.0\n");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(proof(repo)).doesNotExist();
     }
 

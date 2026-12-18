@@ -6761,21 +6761,29 @@ final class UpgradeCheck {
         Map<String, String> corralByModule = new TreeMap<>();
         query.byModule().forEach((name, classpath) -> classpath.corralVersion()
                 .ifPresent(version -> corralByModule.put(name, version)));
-        Optional<String> refusal = UpgradeVersions.refusal(corralByModule, CorralSetup.VERSION);
+        List<Module> modules = tests.stream().map(ArchitectureTest::module).distinct().toList();
+        List<String> failures = new ArrayList<>(outcome.failures());
+        for (Module module : modules) {
+            if (!corralByModule.containsKey(module.name())) {
+                failures.add("failed: " + module.name() + " the build did not report its Corral version");
+            }
+        }
+        Optional<String> refusal = failures.isEmpty()
+                ? UpgradeVersions.refusal(corralByModule, CorralSetup.VERSION) : Optional.empty();
         if (refusal.isPresent()) {
             out.println("error: " + refusal.get());
             out.println(log);
             return 2;
         }
         Set<String> from = UpgradeVersions.from(corralByModule, CorralSetup.VERSION);
-        out.println("from: " + from.iterator().next());
+        if (!from.isEmpty()) {
+            out.println("from: " + from.iterator().next());
+        }
         if (new LinkedHashSet<>(corralByModule.values()).size() > 1) {
             corralByModule.forEach((name, version) -> out.println("module: " + name + " " + version));
         }
         out.println("to: " + CorralSetup.VERSION);
         EffectiveConfigs configs = EffectiveConfigs.of(query);
-        List<Module> modules = tests.stream().map(ArchitectureTest::module).distinct().toList();
-        List<String> failures = new ArrayList<>(outcome.failures());
         for (Module module : modules) {
             try {
                 out.println("store: " + module.name() + " " + repo.relative(configs.of(module).storeDir()));
