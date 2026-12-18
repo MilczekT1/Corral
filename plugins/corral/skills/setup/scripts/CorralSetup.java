@@ -6193,6 +6193,7 @@ final class Clean {
 
     static void run(Path repo, PrintStream out) {
         Path root = repo.toAbsolutePath().normalize();
+        deleteUpgradeProof(root);
         for (Path file : Marker.find(root)) {
             String relative = root.relativize(file).toString().replace('\\', '/');
             try {
@@ -6212,6 +6213,16 @@ final class Clean {
             }
             out.println("deleted: " + relative);
         }
+    }
+
+    private static void deleteUpgradeProof(Path root) {
+        Path gitDir;
+        try {
+            gitDir = RepoGit.gitDir(RepoGit.topLevel(root));
+        } catch (SetupException notInGit) {
+            return;
+        }
+        UpgradeProof.delete(gitDir);
     }
 
     private static List<Path> throwawayStores(Path root) {
@@ -6482,6 +6493,176 @@ final class StoreRewrite {
 }
 
 record ChangedFile(String path, String before, String after) { }
+
+final class RepoGit {
+
+    private static final int GIT_TIMEOUT_SECONDS = 30;
+    private static final String STORE_INDEX = "stored.rules";
+
+    private RepoGit() {
+    }
+
+    private record Output(int exitCode, byte[] bytes) {
+
+        String text() {
+            return new String(bytes, StandardCharsets.UTF_8);
+        }
+    }
+
+    static Path topLevel(Path dir) {
+        Output output = Files.isDirectory(dir) ? git(dir, "rev-parse", "--show-toplevel") : null;
+        if (output == null || output.exitCode() != 0) {
+            throw new SetupException(dir + " is not in a git repository; upgrade needs one");
+        }
+        return Path.of(output.text().strip());
+    }
+
+    static String head(Path top) {
+        return required(top, "rev-parse", "HEAD").strip();
+    }
+
+    static Path gitDir(Path top) {
+        return Path.of(required(top, "rev-parse", "--absolute-git-dir").strip());
+    }
+
+    static List<String> changedPaths(Path top) {
+        Set<String> paths = new LinkedHashSet<>();
+        String[] fields = required(top, "status", "--porcelain=v1", "-z", "--untracked-files=all").split("\0");
+        for (int i = 0; i < fields.length; i++) {
+            String entry = fields[i];
+            if (entry.length() < 4) {
+                continue;
+            }
+            paths.add(entry.substring(3));
+            if ((entry.charAt(0) == 'R' || entry.charAt(0) == 'C' || entry.charAt(1) == 'R' || entry.charAt(1) == 'C')
+                    && i + 1 < fields.length) {
+                paths.add(fields[++i]);
+            }
+        }
+        return List.copyOf(paths);
+    }
+
+    static List<ChangedFile> changedFiles(Path top) {
+        List<ChangedFile> files = new ArrayList<>();
+        for (String path : changedPaths(top)) {
+            Output before = git(top, "show", "HEAD:" + path);
+            Path file = top.resolve(path);
+            files.add(new ChangedFile(path, before.exitCode() == 0 ? before.text() : null,
+                    Files.isRegularFile(file) ? read(file) : null));
+        }
+        return files;
+    }
+
+    static boolean isStoreFile(Path top, String path) {
+        int slash = path.lastIndexOf('/');
+        String index = (slash < 0 ? "" : path.substring(0, slash + 1)) + STORE_INDEX;
+        return Files.isRegularFile(top.resolve(index)) || git(top, "cat-file", "-e", "HEAD:" + index).exitCode() == 0;
+    }
+
+    private static String read(Path file) {
+        try {
+            return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new SetupException("cannot read " + file + ": " + e.getMessage());
+        }
+    }
+
+    private static String required(Path dir, String... arguments) {
+        Output output = git(dir, arguments);
+        if (output.exitCode() != 0) {
+            throw new SetupException("git " + String.join(" ", arguments) + " failed in " + dir);
+        }
+        return output.text();
+    }
+
+    /** Runs git without the person's system configuration; fails cleanly when git is missing or times out. */
+    private static Output git(Path dir, String... arguments) {
+        List<String> command = new ArrayList<>(List.of("git", "-c", "core.quotePath=false"));
+        command.addAll(List.of(arguments));
+        Path output = null;
+        try {
+            output = Files.createTempFile("corral-upgrade-git-", ".out");
+            ProcessBuilder builder = new ProcessBuilder(command).directory(dir.toFile())
+                    .redirectOutput(output.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
+            builder.environment().put("GIT_CONFIG_NOSYSTEM", "1");
+            Process process = builder.start();
+            if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                throw new SetupException("git " + String.join(" ", arguments) + " timed out in " + dir);
+            }
+            return new Output(process.exitValue(), Files.readAllBytes(output));
+        } catch (IOException e) {
+            throw new SetupException("cannot run git in " + dir + ": " + e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new SetupException("interrupted while running git in " + dir);
+        } finally {
+            if (output != null) {
+                try {
+                    Files.deleteIfExists(output);
+                } catch (IOException ignored) {
+                    // the file is in the temporary directory
+                }
+            }
+        }
+    }
+}
+
+record UpgradeProof(String head, Set<String> fromVersions, Map<String, String> archunitByModule) {
+
+    private static final String FILE = "corral-upgrade";
+    private static final String ARCHUNIT = "archunit.";
+
+    static Optional<UpgradeProof> read(Path gitDir) {
+        Path file = gitDir.resolve(FILE);
+        if (!Files.isRegularFile(file)) {
+            return Optional.empty();
+        }
+        String head = null;
+        Set<String> from = new TreeSet<>();
+        Map<String, String> archunit = new TreeMap<>();
+        try {
+            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                int equals = line.indexOf('=');
+                if (equals < 0) {
+                    continue;
+                }
+                String key = line.substring(0, equals);
+                String value = line.substring(equals + 1);
+                if (key.equals("head")) {
+                    head = value;
+                } else if (key.equals("from")) {
+                    Arrays.stream(value.split(",")).filter(version -> !version.isBlank()).forEach(from::add);
+                } else if (key.startsWith(ARCHUNIT)) {
+                    archunit.put(key.substring(ARCHUNIT.length()), value);
+                }
+            }
+        } catch (IOException e) {
+            throw new SetupException("cannot read " + file + ": " + e.getMessage());
+        }
+        return head == null ? Optional.empty() : Optional.of(new UpgradeProof(head, from, archunit));
+    }
+
+    void write(Path gitDir) {
+        List<String> lines = new ArrayList<>();
+        lines.add("head=" + head);
+        lines.add("from=" + String.join(",", new TreeSet<>(fromVersions)));
+        new TreeMap<>(archunitByModule).forEach((module, version) -> lines.add(ARCHUNIT + module + "=" + version));
+        try {
+            Files.write(gitDir.resolve(FILE), lines, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new SetupException("cannot write " + gitDir.resolve(FILE) + ": " + e.getMessage());
+        }
+    }
+
+    static void delete(Path gitDir) {
+        try {
+            Files.deleteIfExists(gitDir.resolve(FILE));
+        } catch (IOException e) {
+            throw new SetupException("cannot delete " + gitDir.resolve(FILE) + ": " + e.getMessage());
+        }
+    }
+}
 
 record LineDiff(List<String> removed, List<String> added) {
 
