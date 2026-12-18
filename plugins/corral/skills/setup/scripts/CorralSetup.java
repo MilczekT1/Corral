@@ -6354,6 +6354,17 @@ final class StoreRewrite {
         Map<String, String> was = before.index();
         Set<String> seeded = new TreeSet<>();
         Set<String> removed = new TreeSet<>();
+        for (RuleChange change : changes) {
+            if (change.kind() == ChangeKind.REMOVED) {
+                removed.add(change.id());
+            }
+        }
+        Set<String> keptFiles = new TreeSet<>();
+        was.forEach((key, file) -> {
+            if (!removed.contains(key)) {
+                keptFiles.add(file);
+            }
+        });
         try {
             for (RuleChange change : changes) {
                 String file = was.get(change.id());
@@ -6367,8 +6378,7 @@ final class StoreRewrite {
                         }
                     }
                     case REMOVED -> {
-                        removed.add(change.id());
-                        if (file != null) {
+                        if (file != null && !keptFiles.contains(file)) {
                             Files.deleteIfExists(dir.resolve(file));
                         }
                     }

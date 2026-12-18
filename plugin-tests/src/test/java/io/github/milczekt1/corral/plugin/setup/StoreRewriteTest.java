@@ -174,4 +174,16 @@ class StoreRewriteTest {
         apply(before, dir, List.of(change("r", "UNCHANGED")));
         assertThat(Files.readString(dir.resolve("fr"))).isEqualTo("A.m(A.java:10)\r\nB.m(B.java:3)\r\n");
     }
+
+    @Test
+    void aRemovedKeyDoesNotDeleteAFileAKeptKeyStillNames() throws IOException {
+        Path dir = Files.createDirectories(root.resolve("store"));
+        Files.writeString(dir.resolve("stored.rules"), "kept=shared\nold=shared\n");
+        Files.writeString(dir.resolve("shared"), "A.m(A.java:10)\n");
+        Object before = snapshot(dir);
+        Files.writeString(dir.resolve("shared"), "A.m(A.java:12)\n");
+        apply(before, dir, List.of(change("kept", "UNCHANGED"), change("old", "REMOVED")));
+        assertThat(Files.readString(dir.resolve("shared"))).isEqualTo("A.m(A.java:10)\n");
+        assertThat(Files.readString(dir.resolve("stored.rules"))).isEqualTo("kept=shared\n");
+    }
 }
