@@ -11,3 +11,27 @@ How to install the plugin and run the skills is described in the plugin section 
 
 The plugin's version is the Corral version: `plugin.json`, `CorralSetup.VERSION` and the Maven
 version always carry the same number.
+
+## Hooks
+
+The plugin's commit check runs before every Bash command Claude runs. When the command holds a
+`git commit` in a repository whose build depends on Corral, it reads what that commit would record and
+asks you before it goes ahead if the commit:
+
+- adds violations to a rule the freeze store already holds;
+- removes a rule's line from `stored.rules`;
+- adds or extends `archunit_ignore_patterns.txt`;
+- sets `freeze.refreeze`, `allowStoreCreation` or `allowStoreUpdate` to `true`, or
+  `corral.ignore-patterns.fail` to `false`;
+- adds a `corral.exclude.<rule-id>` line.
+
+A newly frozen rule, paid-off debt and violations whose line numbers only moved pass without a prompt.
+In bypassPermissions mode, where no prompt can appear, the commit is refused and Claude is told to leave
+it to you.
+
+Only Claude's own `git commit` is checked. Your own commits are not, and neither is work Claude throws
+away before committing, such as a violation planted to prove a rule fires.
+
+The check is skipped, and the commit goes ahead, when Windows has no Git Bash, `java` is not on the
+`PATH`, the check takes longer than 60 seconds, or the commit is made some other way. The CI step that
+fails when the build changes the freeze store still applies.

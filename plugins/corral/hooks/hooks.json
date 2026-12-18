@@ -1,0 +1,17 @@
+{
+  "description": "Asks before Claude commits hidden Corral debt or a setting that silences Corral.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/commit-check.sh\" || true",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
