@@ -67,6 +67,8 @@ public final class CorralSetup {
             + "             --rule-id <id> [--modules <module,...>] also confirms each listed module's store holds that rule id\n"
             + "  upgrade-check  prove the clean tree green with store writes forbidden before a Corral upgrade;\n"
             + "             --build, --timeout\n"
+            + "  upgrade    after the version bump, re-freeze only what the release changed and prove the store;\n"
+            + "             --build, --timeout\n"
             + "  rule-dry-run  wire one rule or group class for one test run against a throwaway store and print its hits;\n"
             + "             --rule <class> --modules <module,...> --build maven|gradle --timeout <minutes>\n"
             + "  prove      plant must-flag and must-ignore example files, run one rule on them and say whether it flags\n"
@@ -112,6 +114,9 @@ public final class CorralSetup {
                 }
                 case "upgrade-check" -> {
                     return UpgradeCheck.run(parsed, out);
+                }
+                case "upgrade" -> {
+                    return Upgrade.run(parsed, out);
                 }
                 case "configure" -> {
                     return Configure.run(parsed, out);
@@ -6692,6 +6697,17 @@ final class UpgradeVersions {
         return corralByModule.values().stream().filter(version -> Versions.below(version, pluginVersion))
                 .collect(Collectors.toCollection(TreeSet::new));
     }
+
+    static Map<String, String> corralByModule(ClasspathQuery query) {
+        Map<String, String> corralByModule = new TreeMap<>();
+        query.byModule().forEach((name, classpath) -> classpath.corralVersion()
+                .ifPresent(version -> corralByModule.put(name, version)));
+        return corralByModule;
+    }
+
+    static Optional<String> oldest(Set<String> versions) {
+        return versions.stream().reduce((a, b) -> Versions.below(b, a) ? b : a);
+    }
 }
 
 final class ForbiddenWrites {
@@ -6700,18 +6716,28 @@ final class ForbiddenWrites {
             "archunit.freeze.store.default.allowStoreUpdate", "false",
             "archunit.freeze.store.default.allowStoreCreation", "false");
 
-    record Outcome(ClasspathQuery query, List<String> failures) {
-    }
-
     private ForbiddenWrites() {
     }
 
-    static Outcome run(Repo repo, List<ArchitectureTest> tests) {
+    static ArchitectureTestRun.Outcome run(Repo repo, List<ArchitectureTest> tests) {
+        return ArchitectureTestRun.run(repo, tests, PROPERTIES);
+    }
+}
+
+final class ArchitectureTestRun {
+
+    record Outcome(ClasspathQuery query, List<String> failures) {
+    }
+
+    private ArchitectureTestRun() {
+    }
+
+    static Outcome run(Repo repo, List<ArchitectureTest> tests, Map<String, String> systemProperties) {
         for (ArchitectureTest test : tests) {
             Reports.delete(repo, test.module(), test.className());
         }
         ClasspathQuery query = Build.runTestsAndQuery(repo,
-                tests.stream().map(ArchitectureTest::className).distinct().toList(), PROPERTIES);
+                tests.stream().map(ArchitectureTest::className).distinct().toList(), systemProperties);
         List<String> failures = new ArrayList<>();
         query.result().failure().ifPresent(failure -> failures.add("failed: " + failure));
         Set<Module> dropping = new LinkedHashSet<>();
@@ -6733,7 +6759,7 @@ final class ForbiddenWrites {
 
 final class UpgradeCheck {
 
-    private static final String ARCHUNIT = "com.tngtech.archunit:archunit";
+    static final String ARCHUNIT = "com.tngtech.archunit:archunit";
     private static final int SHOWN_PATHS = 5;
 
     private UpgradeCheck() {
@@ -6755,12 +6781,10 @@ final class UpgradeCheck {
         Path gitDir = RepoGit.gitDir(top);
         UpgradeProof.delete(gitDir);
         String head = RepoGit.head(top);
-        ForbiddenWrites.Outcome outcome = ForbiddenWrites.run(repo, tests);
+        ArchitectureTestRun.Outcome outcome = ForbiddenWrites.run(repo, tests);
         ClasspathQuery query = outcome.query();
         String log = "log: " + query.result().log();
-        Map<String, String> corralByModule = new TreeMap<>();
-        query.byModule().forEach((name, classpath) -> classpath.corralVersion()
-                .ifPresent(version -> corralByModule.put(name, version)));
+        Map<String, String> corralByModule = UpgradeVersions.corralByModule(query);
         List<Module> modules = tests.stream().map(ArchitectureTest::module).distinct().toList();
         List<String> failures = new ArrayList<>(outcome.failures());
         for (Module module : modules) {
@@ -6776,9 +6800,7 @@ final class UpgradeCheck {
             return 2;
         }
         Set<String> from = UpgradeVersions.from(corralByModule, CorralSetup.VERSION);
-        if (!from.isEmpty()) {
-            out.println("from: " + from.iterator().next());
-        }
+        UpgradeVersions.oldest(from).ifPresent(version -> out.println("from: " + version));
         if (new LinkedHashSet<>(corralByModule.values()).size() > 1) {
             corralByModule.forEach((name, version) -> out.println("module: " + name + " " + version));
         }
@@ -6805,6 +6827,150 @@ final class UpgradeCheck {
         new UpgradeProof(head, from, archunit).write(gitDir);
         out.println(log);
         return 0;
+    }
+}
+
+final class Upgrade {
+
+    private static final Map<String, String> REFREEZE = Map.of(
+            "archunit.freeze.refreeze", "true",
+            "archunit.freeze.store.default.allowStoreUpdate", "true");
+    private static final String EXCLUDE_PREFIX = "corral.exclude.";
+
+    private Upgrade() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        Marker.refuseLeftovers(args.repo());
+        Path top = RepoGit.topLevel(args.repo().toAbsolutePath().normalize());
+        Path gitDir = RepoGit.gitDir(top);
+        String head = RepoGit.head(top);
+        UpgradeProof proof = UpgradeProof.read(gitDir).filter(read -> read.head().equals(head)).orElseThrow(
+                () -> new SetupException("run upgrade-check first; upgrade runs only on the commit it proved"));
+        List<ChangedFile> changed = RepoGit.changedFiles(top);
+        List<String> refused = UpgradeGate.problems(changed, proof.fromVersions(), CorralSetup.VERSION,
+                path -> RepoGit.isStoreFile(top, path));
+        if (!refused.isEmpty()) {
+            refused.forEach(problem -> out.println("error: " + problem));
+            return 2;
+        }
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        List<ArchitectureTest> tests = Wiring.find(repo);
+        if (tests.isEmpty()) {
+            throw new SetupException("no Corral architecture test found; run setup first");
+        }
+        Map<Path, StoreSnapshot> snapshots = new LinkedHashMap<>();
+        for (Module module : repo.modules()) {
+            for (Path dir : FreezeStores.find(repo, module)) {
+                snapshots.put(dir, StoreSnapshot.of(dir));
+            }
+        }
+        boolean upgraded = false;
+        try {
+            int exit = refreezeAndVerify(repo, tests, snapshots, proof, changed, gitDir, out);
+            upgraded = exit == 0;
+            return exit;
+        } finally {
+            if (!upgraded) {
+                snapshots.values().forEach(StoreRewrite::restore);
+            }
+        }
+    }
+
+    /** Any exit but 0, thrown ones included, may leave the stores re-frozen: the caller must restore every snapshot. */
+    private static int refreezeAndVerify(Repo repo, List<ArchitectureTest> tests, Map<Path, StoreSnapshot> snapshots,
+            UpgradeProof proof, List<ChangedFile> changed, Path gitDir, PrintStream out) {
+        ArchitectureTestRun.Outcome refreeze = ArchitectureTestRun.run(repo, tests, REFREEZE);
+        List<String> logs = new ArrayList<>(List.of("log: " + refreeze.query().result().log()));
+        List<String> behind = new ArrayList<>();
+        UpgradeVersions.corralByModule(refreeze.query()).forEach((module, version) -> {
+            if (!version.equals(CorralSetup.VERSION)) {
+                behind.add("error: " + module + " resolves Corral " + version + ", not " + CorralSetup.VERSION
+                        + "; bump it too");
+            }
+        });
+        if (!behind.isEmpty()) {
+            return finish(behind, logs, 2, out);
+        }
+        if (!refreeze.failures().isEmpty()) {
+            return finish(refreeze.failures(), logs, 1, out);
+        }
+        EffectiveConfigs configs = EffectiveConfigs.of(refreeze.query());
+        Map<Module, StoreSnapshot> stores = new LinkedHashMap<>();
+        for (Module module : tests.stream().map(ArchitectureTest::module).distinct().toList()) {
+            Path dir = configs.of(module).storeDir();
+            if (!snapshots.containsKey(dir)) {
+                return finish(List.of("error: " + module.name() + "'s store " + repo.relative(dir)
+                        + " was not found before the run"), logs, 2, out);
+            }
+            stores.put(module, snapshots.get(dir));
+        }
+        Map<Module, List<RuleChange>> changes = new LinkedHashMap<>();
+        stores.forEach((module, before) -> {
+            List<RuleChange> moduleChanges = StoreChanges.of(before, StoreSnapshot.of(before.dir()),
+                    Catalog.retiredIds(), Wiring.liveIds(tests, module, Catalog.entries()), excludedIds(module));
+            StoreRewrite.apply(before, before.dir(), moduleChanges);
+            changes.put(module, moduleChanges);
+        });
+        ArchitectureTestRun.Outcome verify = ForbiddenWrites.run(repo, tests);
+        logs.add("log: " + verify.query().result().log());
+        if (!verify.failures().isEmpty()) {
+            return finish(verify.failures(), logs, 1, out);
+        }
+        List<String> report = new ArrayList<>();
+        UpgradeVersions.oldest(proof.fromVersions()).ifPresent(version -> report.add("from: " + version));
+        report.add("to: " + CorralSetup.VERSION);
+        changed.forEach(file -> report.add("changed: " + file.path()));
+        List<String> notes = new ArrayList<>();
+        changes.forEach((module, moduleChanges) -> {
+            report.add("store: " + module.name() + " " + repo.relative(stores.get(module).dir()) + " ("
+                    + moduleChanges.size() + " rules)");
+            report.addAll(changeLines(module.name(), moduleChanges));
+            report.add("verified: " + module.name());
+            String was = proof.archunitByModule().get(module.name());
+            verify.query().byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY).version(UpgradeCheck.ARCHUNIT)
+                    .filter(now -> was != null && !now.equals(was))
+                    .ifPresent(now -> notes.add("note: " + module.name() + " ArchUnit " + was + " -> " + now
+                            + "; frozen rules outside the Corral architecture tests were not re-frozen"));
+        });
+        report.addAll(notes);
+        UpgradeProof.delete(gitDir);
+        return finish(report, logs, 0, out);
+    }
+
+    static List<String> changeLines(String module, List<RuleChange> changes) {
+        List<String> lines = new ArrayList<>();
+        changes.stream().filter(kind(ChangeKind.REFROZEN)).forEach(change -> lines.add(
+                "refrozen: " + module + " " + change.id() + " " + change.before() + " -> " + change.after()));
+        changes.stream().filter(kind(ChangeKind.SEEDED)).forEach(change -> lines.add(
+                "seeded: " + module + " " + change.id() + "=" + change.after()));
+        changes.stream().filter(kind(ChangeKind.REMOVED)).forEach(change -> lines.add(
+                "removed: " + module + " " + change.id() + " (retired)"));
+        changes.stream().filter(kind(ChangeKind.UNWIRED)).forEach(change -> lines.add(
+                "unwired: " + module + " " + change.id() + " (now in " + liveIn(change.id()) + ")"));
+        lines.add("unchanged: " + module + " " + changes.stream().filter(kind(ChangeKind.UNCHANGED)).count()
+                + " rules");
+        return lines;
+    }
+
+    private static Predicate<RuleChange> kind(ChangeKind kind) {
+        return change -> change.kind() == kind;
+    }
+
+    private static String liveIn(String id) {
+        return Catalog.entries().stream().filter(entry -> entry.liveRuleIds().contains(id))
+                .map(CatalogEntry::simpleName).findFirst().orElse("no catalog entry");
+    }
+
+    private static Set<String> excludedIds(Module module) {
+        return CorralSettings.read(module).keySet().stream().filter(key -> key.startsWith(EXCLUDE_PREFIX))
+                .map(key -> key.substring(EXCLUDE_PREFIX.length())).collect(Collectors.toSet());
+    }
+
+    private static int finish(List<String> lines, List<String> logs, int exit, PrintStream out) {
+        lines.forEach(out::println);
+        logs.forEach(out::println);
+        return exit;
     }
 }
 

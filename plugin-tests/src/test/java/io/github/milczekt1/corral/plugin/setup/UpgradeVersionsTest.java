@@ -6,6 +6,7 @@ import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import org.junit.jupiter.api.Test;
 
 class UpgradeVersionsTest {
@@ -27,6 +28,16 @@ class UpgradeVersionsTest {
             Method from = SetupProgram.type("UpgradeVersions").getDeclaredMethod("from", Map.class, String.class);
             from.setAccessible(true);
             return (Set<String>) from.invoke(null, corralByModule, pluginVersion);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static Optional<String> oldest(Set<String> versions) {
+        try {
+            Method oldest = SetupProgram.type("UpgradeVersions").getDeclaredMethod("oldest", Set.class);
+            oldest.setAccessible(true);
+            return ((Optional<?>) oldest.invoke(null, versions)).map(Object::toString);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
@@ -54,5 +65,10 @@ class UpgradeVersionsTest {
     void mixedOldVersionsAreAllFromVersions() {
         assertThat(from(Map.of("core", "0.5.0", "app", "0.6.1", "web", "0.7.2-SNAPSHOT"), "0.7.2-SNAPSHOT"))
                 .containsExactlyInAnyOrder("0.5.0", "0.6.1");
+    }
+
+    @Test
+    void theOldestFromVersionComparesNumbersNotText() {
+        assertThat(oldest(new TreeSet<>(Set.of("0.10.0", "0.9.1")))).hasValue("0.9.1");
     }
 }
