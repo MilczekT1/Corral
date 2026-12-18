@@ -32,6 +32,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -6477,5 +6478,188 @@ final class StoreRewrite {
             throw new UncheckedIOException(e);
         }
         return properties.stringPropertyNames().stream().findFirst().orElse(null);
+    }
+}
+
+record ChangedFile(String path, String before, String after) { }
+
+record LineDiff(List<String> removed, List<String> added) {
+
+    static LineDiff of(String before, String after) {
+        List<String> a = before.lines().toList();
+        List<String> b = after.lines().toList();
+        int[][] common = new int[a.size() + 1][b.size() + 1];
+        for (int i = a.size() - 1; i >= 0; i--) {
+            for (int j = b.size() - 1; j >= 0; j--) {
+                common[i][j] = a.get(i).equals(b.get(j)) ? common[i + 1][j + 1] + 1
+                        : Math.max(common[i + 1][j], common[i][j + 1]);
+            }
+        }
+        List<String> removed = new ArrayList<>();
+        List<String> added = new ArrayList<>();
+        int i = 0;
+        int j = 0;
+        while (i < a.size() && j < b.size()) {
+            if (a.get(i).equals(b.get(j))) {
+                i++;
+                j++;
+            } else if (common[i + 1][j] >= common[i][j + 1]) {
+                removed.add(a.get(i++));
+            } else {
+                added.add(b.get(j++));
+            }
+        }
+        while (i < a.size()) {
+            removed.add(a.get(i++));
+        }
+        while (j < b.size()) {
+            added.add(b.get(j++));
+        }
+        return new LineDiff(removed, added);
+    }
+}
+
+final class UpgradeGate {
+
+    private static final Pattern IMPORT_LINE =
+            Pattern.compile("^\\s*import\\s+(static\\s+)?[\\w.]+(\\.\\*)?(\\s+as\\s+\\w+)?\\s*;?\\s*$");
+    private static final Pattern KEY_VALUE = Pattern.compile("^\\s*([^\\s=:#!][^\\s=:]*)\\s*[=:]?\\s*(.*)$");
+    private static final String CORRAL_CLASS_PREFIX = "io.github.milczekt1.corral.";
+    private static final Set<String> KEPT_CORRAL_KEYS =
+            Set.of("corral.ignore-patterns.fail", "corral.generated-sources");
+
+    private UpgradeGate() { }
+
+    static List<String> problems(List<ChangedFile> files, Set<String> fromVersions, String toVersion,
+            Predicate<String> isStoreFile) {
+        List<String> problems = new ArrayList<>();
+        for (ChangedFile file : files) {
+            String reason = reason(file, fromVersions, toVersion, isStoreFile);
+            if (reason != null) {
+                problems.add(file.path() + ": " + reason);
+            }
+        }
+        return problems;
+    }
+
+    private static String reason(ChangedFile file, Set<String> fromVersions, String toVersion,
+            Predicate<String> isStoreFile) {
+        String path = file.path();
+        if (isStoreFile.test(path)) {
+            String dir = path.contains("/") ? path.substring(0, path.lastIndexOf('/')) : ".";
+            return "the freeze store changed since HEAD; if an upgrade was interrupted, run: git restore --staged"
+                    + " --worktree -- " + dir + " && git clean -fdq -- " + dir;
+        }
+        if (file.before() == null) {
+            return "the file was added; an upgrade changes only existing files";
+        }
+        if (file.after() == null) {
+            return "the file was deleted; an upgrade changes only existing files";
+        }
+        LineDiff diff = LineDiff.of(file.before(), file.after());
+        String name = path.substring(path.lastIndexOf('/') + 1);
+        if (isBuildFile(path, name)) {
+            return versionSwapOnly(diff, fromVersions, toVersion) ? null
+                    : "a build file may only change the Corral version from " + fromVersions + " to " + toVersion;
+        }
+        if (name.endsWith(".java") || name.endsWith(".kt")) {
+            return diff.removed().stream().allMatch(UpgradeGate::importOrBlank)
+                    && diff.added().stream().allMatch(UpgradeGate::importOrBlank) ? null
+                    : "a source file may only add or remove imports";
+        }
+        if (name.equals("archunit.properties")) {
+            return corralClassSwapOnly(diff) ? null
+                    : "archunit.properties may only swap one " + CORRAL_CLASS_PREFIX + " class name for another";
+        }
+        if (name.equals("corral.properties")) {
+            return corralKeysOnly(diff) ? null
+                    : "corral.properties may only add or remove corral.* keys other than corral.exclude.*,"
+                            + " corral.ignore-patterns.fail and corral.generated-sources";
+        }
+        return "this file is not one an upgrade may change";
+    }
+
+    private static boolean isBuildFile(String path, String name) {
+        if (name.equals("pom.xml") || name.endsWith(".gradle") || name.endsWith(".gradle.kts")
+                || name.equals("gradle.properties")) {
+            return true;
+        }
+        if (!name.endsWith(".toml")) {
+            return false;
+        }
+        String[] parts = path.split("/");
+        return parts.length >= 2 && parts[parts.length - 2].equals("gradle");
+    }
+
+    private static boolean versionSwapOnly(LineDiff diff, Set<String> fromVersions, String toVersion) {
+        if (diff.removed().size() != diff.added().size()) {
+            return false;
+        }
+        for (int i = 0; i < diff.removed().size(); i++) {
+            String removed = diff.removed().get(i);
+            String added = diff.added().get(i);
+            boolean swapped = false;
+            for (String from : fromVersions) {
+                swapped |= removed.contains(from) && removed.replace(from, toVersion).equals(added);
+            }
+            if (!swapped) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean importOrBlank(String line) {
+        return line.isBlank() || IMPORT_LINE.matcher(line).matches();
+    }
+
+    private static boolean corralClassSwapOnly(LineDiff diff) {
+        if (diff.removed().size() != diff.added().size()) {
+            return false;
+        }
+        for (int i = 0; i < diff.removed().size(); i++) {
+            String[] was = keyAndValue(diff.removed().get(i));
+            String[] now = keyAndValue(diff.added().get(i));
+            if (was == null || now == null || !was[0].equals(now[0]) || !was[1].startsWith(CORRAL_CLASS_PREFIX)
+                    || !now[1].startsWith(CORRAL_CLASS_PREFIX)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean corralKeysOnly(LineDiff diff) {
+        Set<String> removedKeys = new TreeSet<>();
+        Set<String> addedKeys = new TreeSet<>();
+        for (String line : diff.removed()) {
+            if (!collectCorralKey(line, removedKeys)) {
+                return false;
+            }
+        }
+        for (String line : diff.added()) {
+            if (!collectCorralKey(line, addedKeys)) {
+                return false;
+            }
+        }
+        return Collections.disjoint(removedKeys, addedKeys);
+    }
+
+    private static boolean collectCorralKey(String line, Set<String> keys) {
+        String trimmed = line.strip();
+        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")) {
+            return true;
+        }
+        String[] pair = keyAndValue(line);
+        String key = pair == null ? "" : pair[0];
+        if (!key.startsWith("corral.") || key.startsWith("corral.exclude.") || KEPT_CORRAL_KEYS.contains(key)) {
+            return false;
+        }
+        keys.add(key);
+        return true;
+    }
+
+    private static String[] keyAndValue(String line) {
+        Matcher separator = KEY_VALUE.matcher(line);
+        return separator.matches() ? new String[] {separator.group(1), separator.group(2).strip()} : null;
     }
 }
