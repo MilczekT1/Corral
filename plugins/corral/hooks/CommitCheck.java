@@ -23,6 +23,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -93,6 +94,12 @@ public final class CommitCheck {
     }
 
     private static List<Finding> findingsIn(CommitView view) {
+        Set<Finding> findings = new LinkedHashSet<>();
+        view.versions().forEach(after -> findings.addAll(findingsIn(view, after)));
+        return List.copyOf(findings);
+    }
+
+    private static List<Finding> findingsIn(CommitView view, UnaryOperator<String> after) {
         Map<String, List<String>> pathsByDir = new TreeMap<>();
         for (String path : view.changedPaths()) {
             String dir = path.contains("/") ? path.substring(0, path.lastIndexOf('/')) : "";
@@ -103,13 +110,13 @@ public final class CommitCheck {
         pathsByDir.forEach((dir, paths) -> {
             String prefix = dir.isEmpty() ? "" : dir + "/";
             Set<String> storeFiles = Set.of();
-            Store before = null;
-            Store after = null;
+            Store oldStore = null;
+            Store newStore = null;
             if (isStore(view, prefix)) {
-                before = Store.read(view.before(prefix + STORED_RULES), name -> view.before(prefix + name));
-                after = Store.read(view.after(prefix + STORED_RULES), name -> view.after(prefix + name));
-                storeFiles = new HashSet<>(before.index().values());
-                storeFiles.addAll(after.index().values());
+                oldStore = Store.read(view.before(prefix + STORED_RULES), name -> view.before(prefix + name));
+                newStore = Store.read(after.apply(prefix + STORED_RULES), name -> after.apply(prefix + name));
+                storeFiles = new HashSet<>(oldStore.index().values());
+                storeFiles.addAll(newStore.index().values());
                 storeFiles.add(STORED_RULES);
             }
             boolean storeChanged = false;
@@ -117,11 +124,11 @@ public final class CommitCheck {
                 if (storeFiles.contains(path.substring(prefix.length()))) {
                     storeChanged = true;
                 } else {
-                    settings.addAll(SettingFindings.of(path, view.before(path), view.after(path)));
+                    settings.addAll(SettingFindings.of(path, view.before(path), after.apply(path)));
                 }
             }
             if (storeChanged) {
-                stores.addAll(StoreDiff.compare(dir.isEmpty() ? "." : dir, before, after));
+                stores.addAll(StoreDiff.compare(dir.isEmpty() ? "." : dir, oldStore, newStore));
             }
         });
         stores.addAll(settings);
@@ -793,6 +800,7 @@ final class CommitView {
     private final Set<String> fromOtherParent = new TreeSet<>();
     private final Map<String, Optional<String>> contents = new HashMap<>();
     private boolean unchangedKeepBase;
+    private boolean mayStageWorktree;
 
     private CommitView(Git git, Path root, String base) {
         this.git = git;
@@ -825,6 +833,7 @@ final class CommitView {
             case INDEX -> {
                 if (command.afterOtherCommand()) {
                     view.fromWorktree.addAll(view.names(atRoot, diff));
+                    view.mayStageWorktree = true;
                 }
             }
             case ALL -> view.fromWorktree.addAll(view.names(atRoot, diff));
@@ -887,6 +896,18 @@ final class CommitView {
 
     boolean isNew(String path) {
         return before(path) == null;
+    }
+
+    /**
+     * The contents the commit may record. A plain commit after another command in the same call records the
+     * index, or the working tree if that command staged it; both are checked.
+     */
+    List<UnaryOperator<String>> versions() {
+        return mayStageWorktree ? List.of(this::after, this::afterInIndex) : List.of(this::after);
+    }
+
+    private String afterInIndex(String path) {
+        return fromOtherParent.contains(path) ? before(path) : read(":" + path);
     }
 
     private void dropChangesAlreadyIn(String other) {

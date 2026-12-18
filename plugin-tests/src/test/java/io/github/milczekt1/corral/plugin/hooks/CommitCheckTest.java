@@ -309,6 +309,14 @@ class CommitCheckTest {
     }
 
     @Test
+    void stagedViolationGoneFromTheWorktreeAsksAfterAnotherCommand() {
+        addViolation();
+        repo.write(STORE + "/" + RULE, V1 + "\n");
+
+        assertAsks(check("git status && git commit -m x"), "1 violation added to " + RULE);
+    }
+
+    @Test
     void newlyFrozenRuleIsSilent() {
         repo.write(STORE + "/stored.rules", RULE + "=" + RULE + "\n" + CLEAN_RULE + "=" + CLEAN_RULE
                         + "\ncorral.new.rule=corral.new.rule\n")
