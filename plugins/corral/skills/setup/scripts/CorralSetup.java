@@ -6343,3 +6343,129 @@ final class StoreChanges {
                 .collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
     }
 }
+
+final class StoreRewrite {
+
+    private static final String INDEX = "stored.rules";
+
+    private StoreRewrite() { }
+
+    static void apply(StoreSnapshot before, Path dir, List<RuleChange> changes) {
+        Map<String, String> was = before.index();
+        Set<String> seeded = new TreeSet<>();
+        Set<String> removed = new TreeSet<>();
+        try {
+            for (RuleChange change : changes) {
+                String file = was.get(change.id());
+                switch (change.kind()) {
+                    case UNCHANGED, UNWIRED -> {
+                        byte[] old = file == null ? null : before.files().get(file);
+                        if (old != null) {
+                            Files.write(dir.resolve(file), old);
+                        } else if (file != null) {
+                            Files.deleteIfExists(dir.resolve(file));
+                        }
+                    }
+                    case REMOVED -> {
+                        removed.add(change.id());
+                        if (file != null) {
+                            Files.deleteIfExists(dir.resolve(file));
+                        }
+                    }
+                    case SEEDED -> seeded.add(change.id());
+                    case REFROZEN -> { }
+                }
+            }
+            Path indexFile = dir.resolve(INDEX);
+            byte[] after = Files.isRegularFile(indexFile) ? Files.readAllBytes(indexFile) : new byte[0];
+            byte[] result = index(before.files().getOrDefault(INDEX, new byte[0]), after, seeded, removed);
+            if (result.length > 0 || before.files().containsKey(INDEX)) {
+                Files.write(indexFile, result);
+            } else {
+                Files.deleteIfExists(indexFile);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    static byte[] index(byte[] before, byte[] after, Set<String> seeded, Set<String> removed) {
+        if (seeded.isEmpty() && removed.isEmpty()) {
+            return before;
+        }
+        String old = new String(before, StandardCharsets.ISO_8859_1);
+        String separator = old.contains("\r\n") ? "\r\n" : "\n";
+        List<String> lines = new ArrayList<>(old.lines().toList());
+        List<String> kept = new ArrayList<>();
+        List<String> keys = new ArrayList<>();
+        for (String line : lines) {
+            String key = keyOf(line);
+            if (key == null || !removed.contains(key)) {
+                kept.add(line);
+                keys.add(key);
+            }
+        }
+        boolean sorted = true;
+        String previous = null;
+        for (String key : keys) {
+            if (key != null) {
+                sorted &= previous == null || previous.compareTo(key) <= 0;
+                previous = key;
+            }
+        }
+        Map<String, String> added = new TreeMap<>();
+        for (String line : new String(after, StandardCharsets.ISO_8859_1).lines().toList()) {
+            String key = keyOf(line);
+            if (key != null && seeded.contains(key)) {
+                added.put(key, line);
+            }
+        }
+        for (Map.Entry<String, String> entry : added.entrySet()) {
+            int at = kept.size();
+            if (sorted) {
+                for (int i = 0; i < kept.size(); i++) {
+                    if (keys.get(i) != null && keys.get(i).compareTo(entry.getKey()) > 0) {
+                        at = i;
+                        break;
+                    }
+                }
+            }
+            kept.add(at, entry.getValue());
+            keys.add(at, entry.getKey());
+        }
+        return kept.isEmpty() ? new byte[0]
+                : (String.join(separator, kept) + separator).getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    static void restore(StoreSnapshot snapshot) {
+        try {
+            Files.createDirectories(snapshot.dir());
+            try (Stream<Path> entries = Files.list(snapshot.dir())) {
+                for (Path file : (Iterable<Path>) entries.filter(Files::isRegularFile)::iterator) {
+                    if (!snapshot.files().containsKey(file.getFileName().toString())) {
+                        Files.delete(file);
+                    }
+                }
+            }
+            for (Map.Entry<String, byte[]> entry : snapshot.files().entrySet()) {
+                Files.write(snapshot.dir().resolve(entry.getKey()), entry.getValue());
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    private static String keyOf(String line) {
+        String trimmed = line.strip();
+        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")) {
+            return null;
+        }
+        Properties properties = new Properties();
+        try {
+            properties.load(new StringReader(line));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return properties.stringPropertyNames().stream().findFirst().orElse(null);
+    }
+}
