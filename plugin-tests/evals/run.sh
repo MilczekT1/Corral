@@ -40,10 +40,11 @@ commit() { # dir message
 }
 
 prepare() { # case -> prints the working directory
-  local name="$1" dir after
+  local name="$1" dir after repo
   dir="$(mktemp -d)/corral eval $name"
   mkdir -p "$dir" || return 1
-  cp -R "$here/cases/$name/repo/." "$dir/" || return 1
+  repo="$(prop "$here/cases/$name/expect.properties" repo)"
+  cp -R "$here/cases/${repo:-$name}/repo/." "$dir/" || return 1
   if [ -f "$dir/pom.xml" ]; then
     cp "$root/mvnw" "$root/mvnw.cmd" "$dir/" || return 1
     chmod +x "$dir/mvnw" || return 1
