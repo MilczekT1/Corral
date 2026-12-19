@@ -1,0 +1,5 @@
+[versions]
+corral = "0.7.1"
+
+[libraries]
+corral-rules = { module = "io.github.milczekt1:corral-rules", version.ref = "corral" }
