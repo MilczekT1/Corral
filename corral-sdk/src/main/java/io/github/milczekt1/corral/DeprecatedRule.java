@@ -9,6 +9,7 @@ import io.github.milczekt1.corral.doc.RuleRegistry;
 import io.github.milczekt1.corral.exclude.RuleExclusions;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -48,6 +49,7 @@ public class DeprecatedRule {
      * counts as matched. {@code retiredId} must satisfy {@link RuleDoc}'s id shape and caps.
      */
     public static ArchRule supersededBy(String retiredId, String replacementId, String why) {
+        Objects.requireNonNull(replacementId, "replacementId");
         RuleRegistry.register(RuleDoc.builder()
                 .id(retiredId)
                 .why(why)

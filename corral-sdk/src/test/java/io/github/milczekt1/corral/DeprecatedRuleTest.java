@@ -3,6 +3,7 @@ package io.github.milczekt1.corral;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.tngtech.archunit.core.domain.JavaClasses;
@@ -52,6 +53,15 @@ class DeprecatedRuleTest {
         assertEquals("test.no-replacement-lookup-new",
                 DeprecatedRule.replacementOf("test.no-replacement-lookup-old").orElseThrow());
         assertTrue(DeprecatedRule.replacementOf("test.no-replacement-lookup-never-retired").isEmpty());
+    }
+
+    @Test
+    void aNullReplacementIsRejectedBeforeTheRetiredIdIsRegistered() {
+        assertThrows(NullPointerException.class,
+                () -> DeprecatedRule.supersededBy("test.no-null-replacement-old", null, "moved"));
+
+        assertTrue(RuleRegistry.find("test.no-null-replacement-old").isEmpty());
+        assertFalse(DeprecatedRule.retiredIds().contains("test.no-null-replacement-old"));
     }
 
     @Test
