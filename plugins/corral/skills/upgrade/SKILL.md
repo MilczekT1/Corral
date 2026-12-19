@@ -123,7 +123,7 @@ against the commit it proved:
 | File | A changed line may only |
 |---|---|
 | build file (`pom.xml`, `*.gradle`, `*.gradle.kts`, `gradle.properties`, a version catalog under `gradle/`) | swap the old Corral version for the new one |
-| `*.java`, `*.kt` | add or remove an `import` |
+| `*.java`, `*.kt` | add or remove an `import`, static or not, from `io.github.milczekt1.corral.` or `com.tngtech.archunit.` |
 | `archunit.properties` | swap one `io.github.milczekt1.corral.` class name for another in a value |
 | `corral.properties` | add or remove a `corral.*` key, except `corral.exclude.*`, `corral.ignore-patterns.fail` and `corral.generated-sources` |
 
@@ -179,9 +179,9 @@ On exit 2, fix what each `error:` line names and run `upgrade` again:
   read the release notes for the new range (step 4); when the current branch is now the default branch,
   do step 3. Then run `upgrade` again, which checks the edits against the new proof.
 - `<path>: <reason>`: a change the table in step 5 does not accept: a file added or deleted, a build
-  file changing more than the Corral version, a source file changing more than imports,
-  `archunit.properties` or `corral.properties` changing more than their rows allow, or any other file
-  changed. Undo it. When the release needs it, it must be applied by hand, as step 5 says.
+  file changing more than the Corral version, a source file changing more than Corral and ArchUnit
+  imports, `archunit.properties` or `corral.properties` changing more than their rows allow, or any
+  other file changed. Undo it. When the release needs it, it must be applied by hand, as step 5 says.
 - `<path>: the freeze store changed since HEAD; if an upgrade was interrupted, run: <command>`: an
   interrupted `upgrade` left the store half re-frozen. Run that command, then `upgrade` again. Never
   keep or commit that store.

@@ -6977,8 +6977,22 @@ final class Upgrade {
 record LineDiff(List<String> removed, List<String> added) {
 
     static LineDiff of(String before, String after) {
-        List<String> a = before.lines().toList();
-        List<String> b = after.lines().toList();
+        List<String> wholeBefore = before.lines().toList();
+        List<String> wholeAfter = after.lines().toList();
+        int start = 0;
+        while (start < wholeBefore.size() && start < wholeAfter.size()
+                && wholeBefore.get(start).equals(wholeAfter.get(start))) {
+            start++;
+        }
+        int endBefore = wholeBefore.size();
+        int endAfter = wholeAfter.size();
+        while (endBefore > start && endAfter > start
+                && wholeBefore.get(endBefore - 1).equals(wholeAfter.get(endAfter - 1))) {
+            endBefore--;
+            endAfter--;
+        }
+        List<String> a = wholeBefore.subList(start, endBefore);
+        List<String> b = wholeAfter.subList(start, endAfter);
         int[][] common = new int[a.size() + 1][b.size() + 1];
         for (int i = a.size() - 1; i >= 0; i--) {
             for (int j = b.size() - 1; j >= 0; j--) {
@@ -7013,9 +7027,10 @@ record LineDiff(List<String> removed, List<String> added) {
 final class UpgradeGate {
 
     private static final Pattern IMPORT_LINE =
-            Pattern.compile("^\\s*import\\s+(static\\s+)?[\\w.]+(\\.\\*)?(\\s+as\\s+\\w+)?\\s*;?\\s*$");
+            Pattern.compile("^\\s*import\\s+(?:static\\s+)?([\\w.]+?)(?:\\.\\*)?(?:\\s+as\\s+\\w+)?\\s*;?\\s*$");
     private static final Pattern KEY_VALUE = Pattern.compile("^\\s*([^\\s=:#!][^\\s=:]*)\\s*[=:]?\\s*(.*)$");
     private static final String CORRAL_CLASS_PREFIX = "io.github.milczekt1.corral.";
+    private static final String ARCHUNIT_CLASS_PREFIX = "com.tngtech.archunit.";
     private static final Set<String> KEPT_CORRAL_KEYS =
             Set.of("corral.ignore-patterns.fail", "corral.generated-sources");
 
@@ -7047,27 +7062,30 @@ final class UpgradeGate {
         if (file.after() == null) {
             return "the file was deleted; an upgrade changes only existing files";
         }
-        LineDiff diff = LineDiff.of(file.before(), file.after());
         String name = path.substring(path.lastIndexOf('/') + 1);
-        if (isBuildFile(path, name)) {
+        boolean buildFile = isBuildFile(path, name);
+        boolean sourceFile = name.endsWith(".java") || name.endsWith(".kt");
+        if (!buildFile && !sourceFile && !name.equals("archunit.properties") && !name.equals("corral.properties")) {
+            return "this file is not one an upgrade may change";
+        }
+        LineDiff diff = LineDiff.of(file.before(), file.after());
+        if (buildFile) {
             return versionSwapOnly(diff, fromVersions, toVersion) ? null
                     : "a build file may only change the Corral version from " + fromVersions + " to " + toVersion;
         }
-        if (name.endsWith(".java") || name.endsWith(".kt")) {
-            return diff.removed().stream().allMatch(UpgradeGate::importOrBlank)
-                    && diff.added().stream().allMatch(UpgradeGate::importOrBlank) ? null
-                    : "a source file may only add or remove imports";
+        if (sourceFile) {
+            return diff.removed().stream().allMatch(UpgradeGate::corralImportOrBlank)
+                    && diff.added().stream().allMatch(UpgradeGate::corralImportOrBlank) ? null
+                    : "a source file may only add or remove imports from " + CORRAL_CLASS_PREFIX + " or "
+                            + ARCHUNIT_CLASS_PREFIX;
         }
         if (name.equals("archunit.properties")) {
             return corralClassSwapOnly(diff) ? null
                     : "archunit.properties may only swap one " + CORRAL_CLASS_PREFIX + " class name for another";
         }
-        if (name.equals("corral.properties")) {
-            return corralKeysOnly(diff) ? null
-                    : "corral.properties may only add or remove corral.* keys other than corral.exclude.*,"
-                            + " corral.ignore-patterns.fail and corral.generated-sources";
-        }
-        return "this file is not one an upgrade may change";
+        return corralKeysOnly(diff) ? null
+                : "corral.properties may only add or remove corral.* keys other than corral.exclude.*,"
+                        + " corral.ignore-patterns.fail and corral.generated-sources";
     }
 
     private static boolean isBuildFile(String path, String name) {
@@ -7091,7 +7109,9 @@ final class UpgradeGate {
             String added = diff.added().get(i);
             boolean swapped = false;
             for (String from : fromVersions) {
-                swapped |= removed.contains(from) && removed.replace(from, toVersion).equals(added);
+                Matcher version = Pattern.compile("(?<![\\w.-])" + Pattern.quote(from) + "(?![\\w.-])")
+                        .matcher(removed);
+                swapped |= version.find() && version.replaceAll(Matcher.quoteReplacement(toVersion)).equals(added);
             }
             if (!swapped) {
                 return false;
@@ -7100,8 +7120,16 @@ final class UpgradeGate {
         return true;
     }
 
-    private static boolean importOrBlank(String line) {
-        return line.isBlank() || IMPORT_LINE.matcher(line).matches();
+    private static boolean corralImportOrBlank(String line) {
+        if (line.isBlank()) {
+            return true;
+        }
+        Matcher imported = IMPORT_LINE.matcher(line);
+        if (!imported.matches()) {
+            return false;
+        }
+        String name = imported.group(1) + ".";
+        return name.startsWith(CORRAL_CLASS_PREFIX) || name.startsWith(ARCHUNIT_CLASS_PREFIX);
     }
 
     private static boolean corralClassSwapOnly(LineDiff diff) {

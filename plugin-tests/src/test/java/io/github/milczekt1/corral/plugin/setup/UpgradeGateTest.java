@@ -79,6 +79,62 @@ class UpgradeGateTest {
     }
 
     @Test
+    void anArchUnitImportAndAStaticCorralImportPass() {
+        assertThat(problems(changed("src/test/java/A.java",
+                "package a;\n\nimport com.tngtech.archunit.junit.ArchTest;\n\nclass A { }\n",
+                "package a;\n\nimport com.tngtech.archunit.junit.ArchTests;\n"
+                        + "import static io.github.milczekt1.corral.scope.Locations.current;\n\nclass A { }\n")))
+                .isEmpty();
+    }
+
+    @Test
+    void anImportSwapOutsideCorralAndArchUnitIsRefused() {
+        assertThat(problems(changed("src/main/java/com/acme/web/Prices.java",
+                "package com.acme.web;\n\nimport com.acme.web.Money;\n\nclass Prices { }\n",
+                "package com.acme.web;\n\nimport com.acme.domain.Money;\n\nclass Prices { }\n"))).hasSize(1);
+    }
+
+    @Test
+    void anAddedStaticImportOutsideCorralAndArchUnitIsRefused() {
+        assertThat(problems(changed("src/main/kotlin/Prices.kt", "class Prices\n",
+                "import static com.acme.Money.of;\nclass Prices\n"))).hasSize(1);
+    }
+
+    @Test
+    void aVersionThatOnlyContainsTheOldOneIsRefused() {
+        assertThat(problems(changed("pom.xml", "<version>10.5.0</version>\n", "<version>10.6.0</version>\n")))
+                .hasSize(1);
+        assertThat(problems(changed("gradle.properties", "otherVersion=0.5.0.1\n", "otherVersion=0.6.0.1\n")))
+                .hasSize(1);
+    }
+
+    @Test
+    void aLongBuildFileWithOneVersionLineChangedPasses() {
+        String unchanged = "<!-- line -->\n".repeat(100_000);
+        assertThat(problems(changed("pom.xml", unchanged + "<version>0.5.0</version>\n" + unchanged,
+                unchanged + "<version>0.6.0</version>\n" + unchanged))).isEmpty();
+    }
+
+    @Test
+    void versionsOnTheFirstAndLastLinesBothSwap() {
+        assertThat(problems(changed("gradle.properties", "corral=0.5.0\nother=1\ncorralSdk=0.5.0\n",
+                "corral=0.6.0\nother=1\ncorralSdk=0.6.0\n"))).isEmpty();
+        assertThat(problems(changed("gradle.properties", "corral=0.5.0\nother=1\ncorralSdk=0.5.0\n",
+                "corral=0.6.0\nother=2\ncorralSdk=0.6.0\n"))).hasSize(1);
+    }
+
+    @Test
+    void aLongChangedFileOfAnotherKindIsRefusedWithoutComparingItsLines() {
+        StringBuilder before = new StringBuilder();
+        StringBuilder after = new StringBuilder();
+        for (int i = 0; i < 100_000; i++) {
+            before.append("\"a").append(i).append("\": 1\n");
+            after.append("\"b").append(i).append("\": 2\n");
+        }
+        assertThat(problems(changed("package-lock.json", before.toString(), after.toString()))).hasSize(1);
+    }
+
+    @Test
     void aFreezeStoreClassSwapPasses() {
         assertThat(problems(changed("src/test/resources/archunit.properties",
                 "freeze.store=io.github.milczekt1.corral.OldStore\n",
