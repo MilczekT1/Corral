@@ -58,8 +58,9 @@ without failing the build. Its `STOP:` line names the engine that keeps them run
 - Keep every `UNCHECKED:` line for the report. It does not stop setup.
 - On `mode: audit`, Corral is already wired: do not run steps 3 to 9. Run `check` (step 10), report
   each line, offer fixes one at a time, then go to step 11.
-- When a `NOTE:` line says a module's Corral is older than this plugin's, say an upgrade comes first.
-  When it says newer, say the plugin needs updating first, with the command the line names.
+- When a `NOTE:` line says a module's Corral is older than this plugin's, say an upgrade comes first,
+  with the `upgrade` skill. When it says newer, say the plugin needs updating first, with the command
+  the line names.
 
 ## 3. Choose the wiring
 

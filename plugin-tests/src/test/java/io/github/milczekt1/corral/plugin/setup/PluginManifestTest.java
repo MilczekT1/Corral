@@ -21,6 +21,7 @@ class PluginManifestTest {
     private static final Path MARKETPLACE = Path.of("..", ".claude-plugin", "marketplace.json");
     private static final Path SETUP_SKILL = Path.of("..", "plugins", "corral", "skills", "setup", "SKILL.md");
     private static final Path ENFORCE_SKILL = Path.of("..", "plugins", "corral", "skills", "enforce", "SKILL.md");
+    private static final Path UPGRADE_SKILL = Path.of("..", "plugins", "corral", "skills", "upgrade", "SKILL.md");
     private static final Path AGENT = Path.of("..", "plugins", "corral", "agents", "review-rule.md");
 
     private static final String VERSION = System.getProperty("corral.version");
@@ -110,6 +111,31 @@ class PluginManifestTest {
     }
 
     @Test
+    void upgradeSkillFrontmatterNamesTheSkill() throws IOException {
+        assertThat(Files.readString(UPGRADE_SKILL)).startsWith("---\nname: upgrade\ndescription: Use when ");
+    }
+
+    @Test
+    void upgradeSkillRunsSetupsProgram() throws IOException {
+        String program = "../setup/scripts/CorralSetup.java";
+
+        assertThat(Files.readString(UPGRADE_SKILL)).contains(program);
+        assertThat(UPGRADE_SKILL.getParent().resolve(program).normalize()).isEqualTo(SetupProgram.SOURCE.normalize())
+                .isRegularFile();
+    }
+
+    @Test
+    void upgradeSkillUsesOnlyCommandsTheProgramHas() throws IOException {
+        String skill = Files.readString(UPGRADE_SKILL);
+        String usage = SetupProgram.run("frobnicate").output();
+
+        for (String command : new String[] {"upgrade-check", "upgrade "}) {
+            assertThat(skill).as("the skill names " + command).contains(command);
+            assertThat(usage).as("the program's usage names " + command).contains(command);
+        }
+    }
+
+    @Test
     void agentFrontmatterNamesTheReviewRuleAgent() throws IOException {
         assertThat(Files.readString(AGENT)).startsWith("---\nname: review-rule\ndescription: ");
     }
@@ -120,7 +146,7 @@ class PluginManifestTest {
     }
 
     static Stream<Path> instructionFiles() {
-        return Stream.of(SETUP_SKILL, ENFORCE_SKILL, AGENT);
+        return Stream.of(SETUP_SKILL, ENFORCE_SKILL, UPGRADE_SKILL, AGENT);
     }
 
     @ParameterizedTest
