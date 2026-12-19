@@ -171,10 +171,13 @@ On exit 2, fix what each `error:` line names and run `upgrade` again:
 - `run upgrade-check first; upgrade runs only on the commit it proved`: the commit changed, or `clean`
   deleted the proof. Set the bump and edits aside with `git stash push -m corral-upgrade` and run
   `upgrade-check` (step 2). Whatever it returns, bring them back first: `git stash pop stash@{<n>}`, with
-  `<n>` from the `corral-upgrade` line of `git stash list`, never a bare `git stash pop`. On exit 1 or 2,
-  then report and end as step 2 says. On exit 0, read `from:` and `to:` again: when they changed, read
-  the release notes for the new range (step 4); when the current branch is now the default branch, do
-  step 3. Then run `upgrade` again, which checks the edits against the new proof.
+  `<n>` from the first `corral-upgrade` line of `git stash list`, the newest, never a bare
+  `git stash pop`. When the pop conflicts, stop: do not drop or retry the stash, and resolve nothing.
+  Tell the person the pop conflicted, in which files (`git diff --name-only --diff-filter=U`), and that
+  the bump and edits are still in the stash entry `corral-upgrade`, and end. Once they are back, on any
+  exit but 0, report and end as step 2 says. On exit 0, read `from:` and `to:` again: when they changed,
+  read the release notes for the new range (step 4); when the current branch is now the default branch,
+  do step 3. Then run `upgrade` again, which checks the edits against the new proof.
 - `<path>: <reason>`: a change the table in step 5 does not accept: a file added or deleted, a build
   file changing more than the Corral version, a source file changing more than imports,
   `archunit.properties` or `corral.properties` changing more than their rows allow, or any other file
@@ -229,7 +232,7 @@ Tell the person:
 
 - Re-freeze any other way than `upgrade`, or hand-edit a store.
 - Continue from a red tree, or fix the code or the store as part of the upgrade.
-- Leave the bump or the edits in a stash.
+- End with the bump or the edits in a stash the person was not told about, or drop that stash.
 - Change anything but the Corral version and the lines step 5's table accepts.
 - Write to `CLAUDE.md`, `AGENTS.md` or any instructions file.
 - Weaken the team's build, test or lint configuration to make a check pass.
