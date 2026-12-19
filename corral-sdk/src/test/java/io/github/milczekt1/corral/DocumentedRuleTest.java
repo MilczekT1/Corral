@@ -151,7 +151,7 @@ class DocumentedRuleTest {
                         .anyMatch(reference -> reference.getTargetOwner().isEquivalentTo(RuleExclusions.class)
                                 && reference.getName().equals("unmatchedWarning")),
                 "guard() must warn on an unmatched exclusion");
-        assertTrue(guard.getMethodReferencesFromSelf().stream()
+        assertTrue(guard.getOwner().getMethodCallsFromSelf().stream()
                         .anyMatch(reference -> reference.getTargetOwner().isEquivalentTo(UnclaimedStoreEntries.class)
                                 && reference.getName().equals("warning")),
                 "guard() must warn on a store entry no rule claims");

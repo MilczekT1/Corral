@@ -8,6 +8,7 @@ import io.github.milczekt1.corral.doc.RuleDoc;
 import io.github.milczekt1.corral.doc.RuleRegistry;
 import io.github.milczekt1.corral.exclude.RuleExclusions;
 import java.util.Collections;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -37,6 +38,8 @@ public class DeprecatedRule {
      */
     private static final Set<String> RETIRED_IDS = ConcurrentHashMap.newKeySet();
 
+    private static final Map<String, String> REPLACEMENTS = new ConcurrentHashMap<>();
+
     /**
      * Registers {@code retiredId} pointing at {@code replacementId} and returns a rule that always
      * passes. Never frozen, so no index entry claims the retired id is enforced.
@@ -54,7 +57,7 @@ public class DeprecatedRule {
                         + " it keeps resolving.")
                 .build());
         RETIRED_IDS.add(retiredId);
-        RuleRegistry.registerRetirement(retiredId, replacementId);
+        REPLACEMENTS.put(retiredId, replacementId);
         return RuleExclusions.applyTo(new Retired(retiredId), retiredId);
     }
 
@@ -65,7 +68,7 @@ public class DeprecatedRule {
 
     /** The replacement {@code retiredId} was retired in favour of, or empty if it was never retired. */
     public static Optional<String> replacementOf(String retiredId) {
-        return RuleRegistry.replacementOf(retiredId);
+        return Optional.ofNullable(REPLACEMENTS.get(retiredId));
     }
 
     private record Retired(String description) implements ArchRule {

@@ -35,14 +35,10 @@ public class UnclaimedStoreEntries {
      * The unclaimed entries, or {@code null} when there are none or there is no {@code stored.rules}.
      * Live at call time: rules register while their classes initialise.
      */
-    public static String warning() {
+    public static String warning(Function<String, Optional<String>> replacementOf) {
         String storePath = ArchConfiguration.get()
                 .getPropertyOrDefault(STORE_PATH_PROPERTY, EmptyOmittingViolationStore.DEFAULT_STORE_PATH);
-        return warning(Path.of(storePath), id -> RuleRegistry.find(id).isPresent());
-    }
-
-    static String warning(Path storePath, Predicate<String> isRegistered) {
-        return warning(storePath, isRegistered, RuleRegistry::replacementOf);
+        return warning(Path.of(storePath), id -> RuleRegistry.find(id).isPresent(), replacementOf);
     }
 
     static String warning(Path storePath, Predicate<String> isRegistered,
@@ -70,11 +66,11 @@ public class UnclaimedStoreEntries {
             return null;
         }
         return """
-                %s: %s no rule registered in this run:
+                %s: %s no rule that is registered and live in this run:
                 %s
                 If you ran a single rule this is expected. In a full run each was left behind by a rule \
-                you deleted or stopped wiring. ArchUnit never prunes the store: delete the entry's line \
-                and the file that line names.\
+                you deleted, stopped wiring or retired. ArchUnit never prunes the store: delete the \
+                entry's line and the file that line names.\
                 """.formatted(index, unclaimed.size() == 1 ? "1 entry names" : unclaimed.size() + " entries name",
                         listed(unclaimed));
     }

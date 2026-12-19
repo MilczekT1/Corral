@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.tngtech.archunit.ArchConfiguration;
+import io.github.milczekt1.corral.DeprecatedRule;
 import io.github.milczekt1.corral.doc.RuleDoc;
 import io.github.milczekt1.corral.doc.RuleRegistry;
 import java.io.IOException;
@@ -35,7 +36,7 @@ class UnclaimedStoreEntriesTest {
     }
 
     private String warningClaiming(String... registeredIds) {
-        return UnclaimedStoreEntries.warning(storeDir, Set.of(registeredIds)::contains);
+        return UnclaimedStoreEntries.warning(storeDir, Set.of(registeredIds)::contains, id -> Optional.empty());
     }
 
     @Test
@@ -110,17 +111,22 @@ class UnclaimedStoreEntriesTest {
     void theProductionWarningReadsTheConfiguredStoreAndTheRegistry() throws IOException {
         RuleRegistry.register(RuleDoc.builder()
                 .id("test.no-unclaimed-production-registered").why("because").howToFix("fix it").build());
-        writeIndex("test.no-unclaimed-production-registered", "test.no-unclaimed-production-orphan");
+        DeprecatedRule.supersededBy("test.no-unclaimed-production-retired", "test.no-unclaimed-production-new", "moved");
+        writeIndex("test.no-unclaimed-production-registered", "test.no-unclaimed-production-orphan",
+                "test.no-unclaimed-production-retired");
 
         String message;
         try {
             ArchConfiguration.get().setProperty(UnclaimedStoreEntries.STORE_PATH_PROPERTY, storeDir.toString());
-            message = UnclaimedStoreEntries.warning();
+            message = UnclaimedStoreEntries.warning(DeprecatedRule::replacementOf);
         } finally {
             ArchConfiguration.get().reset();
         }
 
         assertTrue(message.contains("test.no-unclaimed-production-orphan"), message);
         assertFalse(message.contains("test.no-unclaimed-production-registered"), message);
+        assertTrue(message.contains(
+                "test.no-unclaimed-production-retired (retired, replaced by test.no-unclaimed-production-new)"),
+                message);
     }
 }

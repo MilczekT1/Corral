@@ -33,7 +33,8 @@ Two consequences follow, and they are the questions people actually ask:
 
 **ArchUnit never prunes the store.** An entry outlives the rule that wrote it — a rule you deleted
 or stopped wiring. On the first rule evaluated,
-Corral warns on stderr about every id-shaped `stored.rules` key that no rule registered in that run;
+Corral warns on stderr about every id-shaped `stored.rules` key that no rule registered in that run,
+and about the key of a retired id, listed as `<id> (retired, replaced by <replacement>)`;
 delete the line and the file it names. A run of a single rule or test class registers only part of
 the catalog, so there the warning is expected and lists entries that are still in use.
 

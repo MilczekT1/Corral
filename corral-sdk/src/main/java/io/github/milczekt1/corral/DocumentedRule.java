@@ -64,7 +64,7 @@ public interface DocumentedRule {
                 SourceScope.maintainedOnly(definition().as(doc().id()).allowEmptyShould(true)), doc());
         ArchRule warnedOnce = FirstEvaluationWarning.wrap(
                 covered,
-                List.of(RuleExclusions::unmatchedWarning, UnclaimedStoreEntries::warning,
+                List.of(RuleExclusions::unmatchedWarning, () -> UnclaimedStoreEntries.warning(DeprecatedRule::replacementOf),
                         CorralSettings::classPathWarning, RequiredSettings::undeclaredKeysWarning));
         ArchRule frozen = FreezingArchRule.freeze(warnedOnce);
         ArchRule configured = RequiredSettings.applyTo(frozen, doc());
