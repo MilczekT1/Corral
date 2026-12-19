@@ -13,6 +13,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -80,6 +81,19 @@ class UnclaimedStoreEntriesTest {
         assertEquals(List.of("  test.no-a", "  test.no-b", "  test.no-c", "  test.no-d", "  test.no-e"), listed,
                 "the first " + UnclaimedStoreEntries.LISTED_AT_MOST + " in sorted order");
         assertTrue(message.contains("  ... and 2 more"), message);
+    }
+
+    @Test
+    void namesARetiredIdsLeftoverEntryWithItsReplacement() throws IOException {
+        writeIndex("acme.old", "acme.live");
+
+        String message = UnclaimedStoreEntries.warning(storeDir, Set.of("acme.old", "acme.live")::contains,
+                id -> id.equals("acme.old") ? Optional.of("acme.new") : Optional.empty());
+
+        assertTrue(message.contains("  acme.old (retired, replaced by acme.new)"), message);
+        assertFalse(message.contains("acme.live"), message);
+        assertTrue(message.contains("1 entry names"), message);
+        assertTrue(message.contains("delete the entry's line and the file that line names"), message);
     }
 
     @Test

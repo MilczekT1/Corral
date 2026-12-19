@@ -46,6 +46,15 @@ class DeprecatedRuleTest {
     }
 
     @Test
+    void theReplacementOfARetiredIdIsLookedUpAndAnUnretiredIdHasNone() {
+        DeprecatedRule.supersededBy("test.no-replacement-lookup-old", "test.no-replacement-lookup-new", "moved");
+
+        assertEquals("test.no-replacement-lookup-new",
+                DeprecatedRule.replacementOf("test.no-replacement-lookup-old").orElseThrow());
+        assertTrue(DeprecatedRule.replacementOf("test.no-replacement-lookup-never-retired").isEmpty());
+    }
+
+    @Test
     void aDeprecatedRuleEvaluatesWithoutViolations() {
         ArchRule retired = DeprecatedRule.supersededBy(
                 "test.class-naming-convention", "corral.test.class-names-must-end-with-test-or-it",

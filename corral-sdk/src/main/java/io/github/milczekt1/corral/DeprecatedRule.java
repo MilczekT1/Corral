@@ -8,6 +8,7 @@ import io.github.milczekt1.corral.doc.RuleDoc;
 import io.github.milczekt1.corral.doc.RuleRegistry;
 import io.github.milczekt1.corral.exclude.RuleExclusions;
 import java.util.Collections;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import lombok.experimental.UtilityClass;
@@ -53,12 +54,18 @@ public class DeprecatedRule {
                         + " it keeps resolving.")
                 .build());
         RETIRED_IDS.add(retiredId);
+        RuleRegistry.registerRetirement(retiredId, replacementId);
         return RuleExclusions.applyTo(new Retired(retiredId), retiredId);
     }
 
     /** Every id retired so far, for a grammar check to exempt. */
     public static Set<String> retiredIds() {
         return Collections.unmodifiableSet(RETIRED_IDS);
+    }
+
+    /** The replacement {@code retiredId} was retired in favour of, or empty if it was never retired. */
+    public static Optional<String> replacementOf(String retiredId) {
+        return RuleRegistry.replacementOf(retiredId);
     }
 
     private record Retired(String description) implements ArchRule {

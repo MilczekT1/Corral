@@ -36,6 +36,10 @@ The retired id stays registered as an always-passing signpost naming its replace
 who excluded it keeps building and reads where the rule went. It is deliberately **never frozen** —
 freezing would claim it is enforced, and it is not.
 
+Consumers' `stored.rules` entries for the retired id stay behind, along with the files they name.
+The run-wide warning about store entries no rule claims lists each one as
+`<id> (retired, replaced by <replacement>)`, so they know to delete the line and the file.
+
 ## What else to update
 
 Whatever pins your published id set. If you have a golden file or a test asserting exact ids, the
