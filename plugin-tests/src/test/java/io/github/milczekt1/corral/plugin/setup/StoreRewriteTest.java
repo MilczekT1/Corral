@@ -4,9 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -30,69 +27,26 @@ class StoreRewriteTest {
     }
 
     private static byte[] index(String before, String after, Set<String> seeded, Set<String> removed) {
-        try {
-            Method index = SetupProgram.type("StoreRewrite").getDeclaredMethod("index", byte[].class, byte[].class,
-                    Set.class, Set.class);
-            index.setAccessible(true);
-            return (byte[]) index.invoke(null, bytes(before), bytes(after), seeded, removed);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return (byte[]) SetupProgram.call("StoreRewrite", "index",
+                new Class<?>[] {byte[].class, byte[].class, Set.class, Set.class}, bytes(before), bytes(after), seeded,
+                removed);
     }
 
     private static Object snapshot(Path dir) {
-        try {
-            Method of = SetupProgram.type("StoreSnapshot").getDeclaredMethod("of", Path.class);
-            of.setAccessible(true);
-            return of.invoke(null, dir);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return SetupProgram.call("StoreSnapshot", "of", new Class<?>[] {Path.class}, dir);
     }
 
     private static Object change(String id, String kind) {
-        try {
-            Class<?> type = SetupProgram.type("RuleChange");
-            Constructor<?> constructor = type.getDeclaredConstructors()[0];
-            constructor.setAccessible(true);
-            Object chosen = null;
-            for (Object constant : SetupProgram.type("ChangeKind").getEnumConstants()) {
-                if (constant.toString().equals(kind)) {
-                    chosen = constant;
-                }
-            }
-            return constructor.newInstance(id, chosen, 0, 0);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return SetupProgram.newRecord("RuleChange", id, SetupProgram.constant("ChangeKind", kind), 0, 0);
     }
 
-    private static void apply(Object before, Path dir, List<Object> changes) {
-        try {
-            Method apply = SetupProgram.type("StoreRewrite").getDeclaredMethod("apply",
-                    SetupProgram.type("StoreSnapshot"), Path.class, List.class);
-            apply.setAccessible(true);
-            apply.invoke(null, before, dir, changes);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+    private static void apply(Object before, List<Object> changes) {
+        SetupProgram.call("StoreRewrite", "apply", new Class<?>[] {SetupProgram.type("StoreSnapshot"), List.class},
+                before, changes);
     }
 
     private static void restore(Object snapshot) {
-        try {
-            Method restore = SetupProgram.type("StoreRewrite").getDeclaredMethod("restore",
-                    SetupProgram.type("StoreSnapshot"));
-            restore.setAccessible(true);
-            restore.invoke(null, snapshot);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    private Path write(String name, String content) throws IOException {
-        Path file = root.resolve(name);
-        Files.writeString(file, content, StandardCharsets.UTF_8);
-        return file;
+        SetupProgram.call("StoreRewrite", "restore", new Class<?>[] {SetupProgram.type("StoreSnapshot")}, snapshot);
     }
 
     @Test
@@ -121,7 +75,7 @@ class StoreRewriteTest {
         Files.writeString(dir.resolve("fo"), "y\n");
         Object before = snapshot(dir);
         Files.writeString(dir.resolve("fa"), "x2\n");
-        apply(before, dir, List.of(change("a", "UNCHANGED"), change("old rule", "REMOVED")));
+        apply(before, List.of(change("a", "UNCHANGED"), change("old rule", "REMOVED")));
         assertThat(Files.readString(dir.resolve("stored.rules"))).isEqualTo("a=fa\n");
         assertThat(dir.resolve("fo")).doesNotExist();
         assertThat(Files.readString(dir.resolve("fa"))).isEqualTo("x\n");
@@ -134,7 +88,7 @@ class StoreRewriteTest {
         Files.writeString(dir.resolve("fr"), "A.m(A.java:10)\n");
         Object before = snapshot(dir);
         Files.writeString(dir.resolve("fr"), "A.m(A.java:14)\n");
-        apply(before, dir, List.of(change("r", "UNCHANGED")));
+        apply(before, List.of(change("r", "UNCHANGED")));
         assertThat(Files.readString(dir.resolve("fr"))).isEqualTo("A.m(A.java:10)\n");
     }
 
@@ -143,7 +97,7 @@ class StoreRewriteTest {
         Path dir = Files.createDirectories(root.resolve("store"));
         Files.writeString(dir.resolve("stored.rules"), "r=fr\n");
         Object before = snapshot(dir);
-        apply(before, dir, List.of(change("r", "UNCHANGED")));
+        apply(before, List.of(change("r", "UNCHANGED")));
         assertThat(dir.resolve("fr")).doesNotExist();
         assertThat(Files.readString(dir.resolve("stored.rules"))).isEqualTo("r=fr\n");
     }
@@ -183,15 +137,7 @@ class StoreRewriteTest {
     }
 
     private static void restoreAll(List<Object> snapshots) {
-        try {
-            Method restoreAll = SetupProgram.type("StoreRewrite").getDeclaredMethod("restoreAll", Collection.class);
-            restoreAll.setAccessible(true);
-            restoreAll.invoke(null, snapshots);
-        } catch (InvocationTargetException e) {
-            throw (RuntimeException) e.getCause();
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        SetupProgram.call("StoreRewrite", "restoreAll", new Class<?>[] {Collection.class}, snapshots);
     }
 
     @Test
@@ -212,14 +158,8 @@ class StoreRewriteTest {
 
     @SuppressWarnings("unchecked")
     private static List<Path> changedOutside(List<Object> snapshots, Set<Path> reconciled) {
-        try {
-            Method changedOutside = SetupProgram.type("Upgrade").getDeclaredMethod("changedOutside",
-                    Collection.class, Set.class);
-            changedOutside.setAccessible(true);
-            return (List<Path>) changedOutside.invoke(null, snapshots, reconciled);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return (List<Path>) SetupProgram.call("Upgrade", "changedOutside", new Class<?>[] {Collection.class, Set.class},
+                snapshots, reconciled);
     }
 
     @Test
@@ -231,7 +171,7 @@ class StoreRewriteTest {
         Files.writeString(dir.resolve("fr"), "A.m(A.java:10)\r\nB.m(B.java:3)\r\n");
         Object before = snapshot(dir);
         Files.writeString(dir.resolve("fr"), "A.m(A.java:11)\nB.m(B.java:4)\n");
-        apply(before, dir, List.of(change("r", "UNCHANGED")));
+        apply(before, List.of(change("r", "UNCHANGED")));
         assertThat(Files.readString(dir.resolve("fr"))).isEqualTo("A.m(A.java:10)\r\nB.m(B.java:3)\r\n");
     }
 
@@ -242,7 +182,7 @@ class StoreRewriteTest {
         Files.writeString(dir.resolve("shared"), "A.m(A.java:10)\n");
         Object before = snapshot(dir);
         Files.writeString(dir.resolve("shared"), "A.m(A.java:12)\n");
-        apply(before, dir, List.of(change("kept", "UNCHANGED"), change("old", "REMOVED")));
+        apply(before, List.of(change("kept", "UNCHANGED"), change("old", "REMOVED")));
         assertThat(Files.readString(dir.resolve("shared"))).isEqualTo("A.m(A.java:10)\n");
         assertThat(Files.readString(dir.resolve("stored.rules"))).isEqualTo("kept=shared\n");
     }

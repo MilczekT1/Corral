@@ -2,8 +2,6 @@ package io.github.milczekt1.corral.plugin.setup;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -14,26 +12,13 @@ class UpgradeGateTest {
     private static final String TO = "0.6.0";
 
     private static Object changed(String path, String before, String after) {
-        try {
-            Class<?> type = SetupProgram.type("ChangedFile");
-            Constructor<?> constructor = type.getDeclaredConstructor(String.class, String.class, String.class);
-            constructor.setAccessible(true);
-            return constructor.newInstance(path, before, after);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return SetupProgram.newRecord("ChangedFile", path, before, after);
     }
 
     @SuppressWarnings("unchecked")
     private static List<String> problems(Set<String> from, List<Object> files) {
-        try {
-            Method method = SetupProgram.type("UpgradeGate").getDeclaredMethod("problems", List.class, Set.class,
-                    String.class);
-            method.setAccessible(true);
-            return (List<String>) method.invoke(null, files, from, TO);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return (List<String>) SetupProgram.call("UpgradeGate", "problems",
+                new Class<?>[] {List.class, Set.class, String.class}, files, from, TO);
     }
 
     private static List<String> problems(Object... files) {

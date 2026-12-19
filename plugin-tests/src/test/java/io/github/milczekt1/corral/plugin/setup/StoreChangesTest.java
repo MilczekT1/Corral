@@ -3,7 +3,6 @@ package io.github.milczekt1.corral.plugin.setup;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -34,43 +33,21 @@ class StoreChangesTest {
     }
 
     private static Object snapshot(Path dir) {
-        try {
-            Method of = SetupProgram.type("StoreSnapshot").getDeclaredMethod("of", Path.class);
-            of.setAccessible(true);
-            return of.invoke(null, dir);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
-    private static Object component(Object record, String name) {
-        try {
-            Method accessor = record.getClass().getDeclaredMethod(name);
-            accessor.setAccessible(true);
-            return accessor.invoke(record);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return SetupProgram.call("StoreSnapshot", "of", new Class<?>[] {Path.class}, dir);
     }
 
     private static List<String> changes(Path before, Path after, Set<String> retired, Set<String> wiredLive,
             Set<String> excluded) {
-        try {
-            Class<?> snapshot = SetupProgram.type("StoreSnapshot");
-            Method of = SetupProgram.type("StoreChanges").getDeclaredMethod("of", snapshot, snapshot, Set.class,
-                    Set.class, Set.class);
-            of.setAccessible(true);
-            List<?> result = (List<?>) of.invoke(null, snapshot(before), snapshot(after), retired, wiredLive,
-                    excluded);
-            List<String> rendered = new ArrayList<>();
-            for (Object change : result) {
-                rendered.add(component(change, "id") + " " + component(change, "kind") + " "
-                        + component(change, "before") + " -> " + component(change, "after"));
-            }
-            return rendered;
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
+        Class<?> snapshot = SetupProgram.type("StoreSnapshot");
+        List<?> result = (List<?>) SetupProgram.call("StoreChanges", "of",
+                new Class<?>[] {snapshot, snapshot, Set.class, Set.class, Set.class},
+                snapshot(before), snapshot(after), retired, wiredLive, excluded);
+        List<String> rendered = new ArrayList<>();
+        for (Object change : result) {
+            rendered.add(SetupProgram.component(change, "id") + " " + SetupProgram.component(change, "kind") + " "
+                    + SetupProgram.component(change, "before") + " -> " + SetupProgram.component(change, "after"));
         }
+        return rendered;
     }
 
     private static List<String> changes(Path before, Path after) {

@@ -2,7 +2,6 @@ package io.github.milczekt1.corral.plugin.setup;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -12,35 +11,19 @@ import org.junit.jupiter.api.Test;
 class UpgradeVersionsTest {
 
     private static Optional<String> refusal(Map<String, String> corralByModule, String pluginVersion) {
-        try {
-            Method refusal = SetupProgram.type("UpgradeVersions")
-                    .getDeclaredMethod("refusal", Map.class, String.class);
-            refusal.setAccessible(true);
-            return ((Optional<?>) refusal.invoke(null, corralByModule, pluginVersion)).map(Object::toString);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return ((Optional<?>) SetupProgram.call("UpgradeVersions", "refusal", new Class<?>[] {Map.class, String.class},
+                corralByModule, pluginVersion)).map(Object::toString);
     }
 
     @SuppressWarnings("unchecked")
     private static Set<String> from(Map<String, String> corralByModule, String pluginVersion) {
-        try {
-            Method from = SetupProgram.type("UpgradeVersions").getDeclaredMethod("from", Map.class, String.class);
-            from.setAccessible(true);
-            return (Set<String>) from.invoke(null, corralByModule, pluginVersion);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return (Set<String>) SetupProgram.call("UpgradeVersions", "from", new Class<?>[] {Map.class, String.class},
+                corralByModule, pluginVersion);
     }
 
     private static Optional<String> oldest(Set<String> versions) {
-        try {
-            Method oldest = SetupProgram.type("UpgradeVersions").getDeclaredMethod("oldest", Set.class);
-            oldest.setAccessible(true);
-            return ((Optional<?>) oldest.invoke(null, versions)).map(Object::toString);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return ((Optional<?>) SetupProgram.call("UpgradeVersions", "oldest", new Class<?>[] {Set.class}, versions))
+                .map(Object::toString);
     }
 
     @Test

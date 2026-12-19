@@ -185,10 +185,8 @@ On exit 2, fix what each `error:` line names and run `upgrade` again:
   exit but 0, report and end as step 2 says. On exit 0, read `from:` and `to:` again: when they changed,
   read the release notes for the new range (step 4); when the current branch is now the default branch,
   do step 3. Then run `upgrade` again, which checks the edits against the new proof.
-- `<path>: <reason>`: a change the table in step 5 does not accept: a file added or deleted, a build
-  file changing more than the Corral version, a source file changing more than Corral and ArchUnit
-  imports, `archunit.properties` or `corral.properties` changing more than their rows allow, or any
-  other file changed. Undo it. When the release needs it, it must be applied by hand, as step 5 says.
+- `<path>: <reason>`: a change the table in step 5 does not accept; the reason says which. Undo it.
+  When the release needs it, it must be applied by hand, as step 5 says.
 - `upgrade-check proved the <build> build in <directory>, not ...`: run `upgrade` with the `<repo>`
   and `--build` that `upgrade-check` ran with.
 - `<module> resolves Corral <version>, not <to>; bump it too`: a declaration the bump missed. The store

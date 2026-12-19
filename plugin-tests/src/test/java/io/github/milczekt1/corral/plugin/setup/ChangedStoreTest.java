@@ -2,7 +2,6 @@ package io.github.milczekt1.corral.plugin.setup;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.lang.reflect.Method;
 import java.util.List;
 import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
@@ -10,14 +9,8 @@ import org.junit.jupiter.api.Test;
 class ChangedStoreTest {
 
     private static String refusal(String top, List<String> storePaths, Predicate<String> knownToGit) {
-        try {
-            Method method = SetupProgram.type("ChangedStore").getDeclaredMethod("refusal", String.class, List.class,
-                    Predicate.class);
-            method.setAccessible(true);
-            return (String) method.invoke(null, top, storePaths, knownToGit);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return (String) SetupProgram.call("ChangedStore", "refusal",
+                new Class<?>[] {String.class, List.class, Predicate.class}, top, storePaths, knownToGit);
     }
 
     @Test

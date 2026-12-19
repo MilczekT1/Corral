@@ -4128,7 +4128,7 @@ final class Detect {
     /** Surefire picks its JUnit Platform provider for any of these, and adds the Jupiter engine itself. */
     private static final Set<String> SUREFIRE_PLATFORM = Set.of(JUNIT_PLATFORM_ENGINE,
             "org.junit.platform:junit-platform-commons", "org.junit.jupiter:junit-jupiter-api");
-    private static final String ARCHUNIT = "com.tngtech.archunit:archunit";
+    static final String ARCHUNIT = "com.tngtech.archunit:archunit";
     private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)", Pattern.MULTILINE);
     private static final int MIN_JAVA = 17;
     private static final String MIN_ARCHUNIT = "1.5.0";
@@ -4856,7 +4856,7 @@ final class Configure {
     }
 
     /** {@code path} with the links in its longest existing ancestor resolved. */
-    private static Path realTarget(Path path) {
+    static Path realTarget(Path path) {
         Path existing = path;
         while (existing != null && !Files.exists(existing)) {
             existing = existing.getParent();
@@ -6300,17 +6300,19 @@ record StoreSnapshot(Path dir, Map<String, byte[]> files) {
     }
 
     Map<String, String> index() {
-        byte[] stored = files.get("stored.rules");
-        Map<String, String> index = new TreeMap<>();
-        if (stored == null) {
-            return index;
-        }
+        byte[] stored = files.get(FreezeStores.INDEX);
+        return stored == null ? new TreeMap<>() : parseIndex(new String(stored, StandardCharsets.ISO_8859_1));
+    }
+
+    /** Each key of a stored.rules text with its value stripped. */
+    static Map<String, String> parseIndex(String text) {
         Properties properties = new Properties();
         try {
-            properties.load(new StringReader(new String(stored, StandardCharsets.ISO_8859_1)));
+            properties.load(new StringReader(text));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+        Map<String, String> index = new TreeMap<>();
         properties.forEach((key, value) -> index.put((String) key, ((String) value).strip()));
         return index;
     }
@@ -6386,19 +6388,13 @@ final class StoreChanges {
 
 final class StoreRewrite {
 
-    private static final String INDEX = "stored.rules";
-
     private StoreRewrite() { }
 
-    static void apply(StoreSnapshot before, Path dir, List<RuleChange> changes) {
+    static void apply(StoreSnapshot before, List<RuleChange> changes) {
+        Path dir = before.dir();
         Map<String, String> was = before.index();
-        Set<String> seeded = new TreeSet<>();
-        Set<String> removed = new TreeSet<>();
-        for (RuleChange change : changes) {
-            if (change.kind() == ChangeKind.REMOVED) {
-                removed.add(change.id());
-            }
-        }
+        Set<String> seeded = idsOf(changes, ChangeKind.SEEDED);
+        Set<String> removed = idsOf(changes, ChangeKind.REMOVED);
         Set<String> keptFiles = new TreeSet<>();
         was.forEach((key, file) -> {
             if (!removed.contains(key)) {
@@ -6422,14 +6418,13 @@ final class StoreRewrite {
                             Files.deleteIfExists(dir.resolve(file));
                         }
                     }
-                    case SEEDED -> seeded.add(change.id());
-                    case REFROZEN -> { }
+                    case SEEDED, REFROZEN -> { }
                 }
             }
-            Path indexFile = dir.resolve(INDEX);
+            Path indexFile = dir.resolve(FreezeStores.INDEX);
             byte[] after = Files.isRegularFile(indexFile) ? Files.readAllBytes(indexFile) : new byte[0];
-            byte[] result = index(before.files().getOrDefault(INDEX, new byte[0]), after, seeded, removed);
-            if (result.length > 0 || before.files().containsKey(INDEX)) {
+            byte[] result = index(before.files().getOrDefault(FreezeStores.INDEX, new byte[0]), after, seeded, removed);
+            if (result.length > 0 || before.files().containsKey(FreezeStores.INDEX)) {
                 Files.write(indexFile, result);
             } else {
                 Files.deleteIfExists(indexFile);
@@ -6439,30 +6434,28 @@ final class StoreRewrite {
         }
     }
 
+    private static Set<String> idsOf(List<RuleChange> changes, ChangeKind kind) {
+        return changes.stream().filter(change -> change.kind() == kind).map(RuleChange::id)
+                .collect(Collectors.toSet());
+    }
+
     static byte[] index(byte[] before, byte[] after, Set<String> seeded, Set<String> removed) {
         if (seeded.isEmpty() && removed.isEmpty()) {
             return before;
         }
         String old = new String(before, StandardCharsets.ISO_8859_1);
         String separator = old.contains("\r\n") ? "\r\n" : "\n";
-        List<String> lines = new ArrayList<>(old.lines().toList());
         List<String> kept = new ArrayList<>();
         List<String> keys = new ArrayList<>();
-        for (String line : lines) {
+        for (String line : old.lines().toList()) {
             String key = keyOf(line);
             if (key == null || !removed.contains(key)) {
                 kept.add(line);
                 keys.add(key);
             }
         }
-        boolean sorted = true;
-        String previous = null;
-        for (String key : keys) {
-            if (key != null) {
-                sorted &= previous == null || previous.compareTo(key) <= 0;
-                previous = key;
-            }
-        }
+        List<String> present = keys.stream().filter(Objects::nonNull).toList();
+        boolean sorted = present.equals(present.stream().sorted().toList());
         Map<String, String> added = new TreeMap<>();
         for (String line : new String(after, StandardCharsets.ISO_8859_1).lines().toList()) {
             String key = keyOf(line);
@@ -6527,17 +6520,7 @@ final class StoreRewrite {
     }
 
     private static String keyOf(String line) {
-        String trimmed = line.strip();
-        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")) {
-            return null;
-        }
-        Properties properties = new Properties();
-        try {
-            properties.load(new StringReader(line));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return properties.stringPropertyNames().stream().findFirst().orElse(null);
+        return StoreSnapshot.parseIndex(line).keySet().stream().findFirst().orElse(null);
     }
 }
 
@@ -6546,7 +6529,6 @@ record ChangedFile(String path, String before, String after) { }
 final class RepoGit {
 
     private static final int GIT_TIMEOUT_SECONDS = 30;
-    private static final String STORE_INDEX = "stored.rules";
     private static final List<String> REPOSITORY_OVERRIDES = List.of("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE");
 
     private RepoGit() {
@@ -6581,8 +6563,8 @@ final class RepoGit {
 
     /** {@code path} relative to {@code top}, with symbolic links resolved and {@code .} for the top level itself. */
     static String relative(Path top, Path path) {
-        String relative = realPath(top).relativize(realPath(path.toAbsolutePath().normalize())).toString()
-                .replace('\\', '/');
+        String relative = Configure.realTarget(top)
+                .relativize(Configure.realTarget(path.toAbsolutePath().normalize())).toString().replace('\\', '/');
         return relative.isEmpty() ? "." : relative;
     }
 
@@ -6609,13 +6591,9 @@ final class RepoGit {
             Output before = git(top, "show", "HEAD:" + path);
             Path file = top.resolve(path);
             files.add(new ChangedFile(path, before.exitCode() == 0 ? before.text() : null,
-                    Files.isRegularFile(file) ? read(file) : null));
+                    Files.isRegularFile(file) ? ModuleScan.read(file) : null));
         }
         return files;
-    }
-
-    static boolean isStoreFile(Path top, String path) {
-        return !storeFiles(top, List.of(path)).isEmpty();
     }
 
     /**
@@ -6651,54 +6629,21 @@ final class RepoGit {
     }
 
     private static boolean holdsIndex(Path top, String dir) {
-        String index = dir + STORE_INDEX;
+        String index = dir + FreezeStores.INDEX;
         return Files.isRegularFile(top.resolve(index)) || git(top, "cat-file", "-e", "HEAD:" + index).exitCode() == 0;
     }
 
     private static Set<String> topLevelStore(Path top) {
-        Set<String> files = new TreeSet<>(Set.of(STORE_INDEX));
-        Output committed = git(top, "show", "HEAD:" + STORE_INDEX);
+        Set<String> files = new TreeSet<>(Set.of(FreezeStores.INDEX));
+        Output committed = git(top, "show", "HEAD:" + FreezeStores.INDEX);
         if (committed.exitCode() == 0) {
-            files.addAll(namedFiles(committed.text()));
+            files.addAll(StoreSnapshot.parseIndex(committed.text()).values());
         }
-        Path current = top.resolve(STORE_INDEX);
+        Path current = top.resolve(FreezeStores.INDEX);
         if (Files.isRegularFile(current)) {
-            files.addAll(namedFiles(read(current)));
+            files.addAll(StoreSnapshot.parseIndex(ModuleScan.read(current)).values());
         }
         return files;
-    }
-
-    private static Set<String> namedFiles(String index) {
-        Properties properties = new Properties();
-        try {
-            properties.load(new StringReader(index));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        return properties.values().stream().map(value -> ((String) value).strip()).collect(Collectors.toSet());
-    }
-
-    private static Path realPath(Path path) {
-        Path existing = path;
-        while (existing != null && !Files.exists(existing)) {
-            existing = existing.getParent();
-        }
-        if (existing == null) {
-            return path;
-        }
-        try {
-            return existing.toRealPath().resolve(existing.relativize(path));
-        } catch (IOException e) {
-            return path;
-        }
-    }
-
-    private static String read(Path file) {
-        try {
-            return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new SetupException("cannot read " + file + ": " + e.getMessage());
-        }
     }
 
     private static String required(Path dir, String... arguments) {
@@ -6891,21 +6836,11 @@ final class UpgradeVersions {
     }
 }
 
-final class ForbiddenWrites {
+final class ArchitectureTestRun {
 
-    static final Map<String, String> PROPERTIES = Map.of(
+    static final Map<String, String> WRITES_FORBIDDEN = Map.of(
             "archunit.freeze.store.default.allowStoreUpdate", "false",
             "archunit.freeze.store.default.allowStoreCreation", "false");
-
-    private ForbiddenWrites() {
-    }
-
-    static ArchitectureTestRun.Outcome run(Repo repo, List<ArchitectureTest> tests) {
-        return ArchitectureTestRun.run(repo, tests, PROPERTIES);
-    }
-}
-
-final class ArchitectureTestRun {
 
     record Outcome(ClasspathQuery query, List<String> failures) {
     }
@@ -6940,7 +6875,6 @@ final class ArchitectureTestRun {
 
 final class UpgradeCheck {
 
-    static final String ARCHUNIT = "com.tngtech.archunit:archunit";
     private static final int SHOWN_PATHS = 5;
 
     private UpgradeCheck() {
@@ -6956,14 +6890,11 @@ final class UpgradeCheck {
                     + ChangedStore.refusal(top, changed).map(store -> "; " + store).orElse(""));
         }
         Repo repo = Repo.load(args.repo(), args.option("build"));
-        List<ArchitectureTest> tests = Wiring.find(repo);
-        if (tests.isEmpty()) {
-            throw new SetupException("no Corral architecture test found; run setup first");
-        }
+        List<ArchitectureTest> tests = wiredTests(repo);
         Path gitDir = RepoGit.gitDir(top);
         UpgradeProof.delete(gitDir);
         String head = RepoGit.head(top);
-        ArchitectureTestRun.Outcome outcome = ForbiddenWrites.run(repo, tests);
+        ArchitectureTestRun.Outcome outcome = ArchitectureTestRun.run(repo, tests, ArchitectureTestRun.WRITES_FORBIDDEN);
         ClasspathQuery query = outcome.query();
         String log = "log: " + query.result().log();
         Map<String, String> corralByModule = UpgradeVersions.corralByModule(query);
@@ -6977,9 +6908,7 @@ final class UpgradeCheck {
         Optional<String> refusal = failures.isEmpty()
                 ? UpgradeVersions.refusal(corralByModule, CorralSetup.VERSION) : Optional.empty();
         if (refusal.isPresent()) {
-            out.println("error: " + refusal.get());
-            out.println(log);
-            return 2;
+            return Upgrade.finish(List.of("error: " + refusal.get()), List.of(log), 2, out);
         }
         Set<String> from = UpgradeVersions.from(corralByModule, CorralSetup.VERSION);
         UpgradeVersions.oldest(from).ifPresent(version -> out.println("from: " + version));
@@ -6996,20 +6925,26 @@ final class UpgradeCheck {
             }
         }
         if (!failures.isEmpty()) {
-            failures.forEach(out::println);
-            out.println(log);
-            return 1;
+            return Upgrade.finish(failures, List.of(log), 1, out);
         }
         Map<String, String> archunit = new TreeMap<>();
         for (Module module : modules) {
             out.println("verified: " + module.name());
-            query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY).version(ARCHUNIT)
+            query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY).version(Detect.ARCHUNIT)
                     .ifPresent(version -> archunit.put(module.name(), version));
         }
         new UpgradeProof(head, RepoGit.relative(top, repo.root()), Upgrade.buildName(repo.tool()), from, archunit)
                 .write(gitDir);
         out.println(log);
         return 0;
+    }
+
+    static List<ArchitectureTest> wiredTests(Repo repo) {
+        List<ArchitectureTest> tests = Wiring.find(repo);
+        if (tests.isEmpty()) {
+            throw new SetupException("no Corral architecture test found; run setup first");
+        }
+        return tests;
     }
 }
 
@@ -7029,10 +6964,10 @@ final class Upgrade {
         Path gitDir = RepoGit.gitDir(top);
         String head = RepoGit.head(top);
         List<ChangedFile> changed = RepoGit.changedFiles(top);
-        Optional<String> store = ChangedStore.refusal(top, changed.stream().map(ChangedFile::path).toList());
+        List<String> changedPaths = changed.stream().map(ChangedFile::path).toList();
+        Optional<String> store = ChangedStore.refusal(top, changedPaths);
         if (store.isPresent()) {
-            out.println("error: " + store.get());
-            return 2;
+            throw new SetupException(store.get());
         }
         UpgradeProof proof = UpgradeProof.read(gitDir).filter(read -> read.head().equals(head)).orElseThrow(
                 () -> new SetupException("run upgrade-check first; upgrade runs only on the commit it proved"));
@@ -7049,10 +6984,7 @@ final class Upgrade {
             return 2;
         }
         Repo repo = Repo.load(args.repo(), args.option("build"));
-        List<ArchitectureTest> tests = Wiring.find(repo);
-        if (tests.isEmpty()) {
-            throw new SetupException("no Corral architecture test found; run setup first");
-        }
+        List<ArchitectureTest> tests = UpgradeCheck.wiredTests(repo);
         Map<Path, StoreSnapshot> snapshots = new LinkedHashMap<>();
         for (Module module : repo.modules()) {
             for (Path dir : FreezeStores.find(repo, module)) {
@@ -7061,7 +6993,7 @@ final class Upgrade {
         }
         int exit;
         try {
-            exit = refreezeAndVerify(repo, top, tests, snapshots, proof, changed, gitDir, out);
+            exit = refreezeAndVerify(repo, top, tests, snapshots, proof, changedPaths, gitDir, out);
         } catch (RuntimeException | Error e) {
             try {
                 StoreRewrite.restoreAll(snapshots.values());
@@ -7078,7 +7010,7 @@ final class Upgrade {
 
     /** Any exit but 0, thrown ones included, may leave the stores re-frozen: the caller must restore every snapshot. */
     private static int refreezeAndVerify(Repo repo, Path top, List<ArchitectureTest> tests,
-            Map<Path, StoreSnapshot> snapshots, UpgradeProof proof, List<ChangedFile> changed, Path gitDir,
+            Map<Path, StoreSnapshot> snapshots, UpgradeProof proof, List<String> changed, Path gitDir,
             PrintStream out) {
         ArchitectureTestRun.Outcome refreeze = ArchitectureTestRun.run(repo, tests, REFREEZE);
         List<String> logs = new ArrayList<>(List.of("log: " + refreeze.query().result().log()));
@@ -7109,10 +7041,10 @@ final class Upgrade {
         stores.forEach((module, before) -> {
             List<RuleChange> moduleChanges = StoreChanges.of(before, StoreSnapshot.of(before.dir()),
                     Catalog.retiredIds(), Wiring.liveIds(tests, module, Catalog.entries()), excludedIds(module));
-            StoreRewrite.apply(before, before.dir(), moduleChanges);
+            StoreRewrite.apply(before, moduleChanges);
             changes.put(module, moduleChanges);
         });
-        ArchitectureTestRun.Outcome verify = ForbiddenWrites.run(repo, tests);
+        ArchitectureTestRun.Outcome verify = ArchitectureTestRun.run(repo, tests, ArchitectureTestRun.WRITES_FORBIDDEN);
         logs.add("log: " + verify.query().result().log());
         if (!verify.failures().isEmpty()) {
             return finish(verify.failures(), logs, 1, out);
@@ -7131,7 +7063,7 @@ final class Upgrade {
         List<String> report = new ArrayList<>();
         UpgradeVersions.oldest(proof.fromVersions()).ifPresent(version -> report.add("from: " + version));
         report.add("to: " + CorralSetup.VERSION);
-        changed.forEach(file -> report.add("changed: " + file.path()));
+        changed.forEach(path -> report.add("changed: " + path));
         List<String> notes = new ArrayList<>();
         changes.forEach((module, moduleChanges) -> {
             report.add("store: " + module.name() + " " + RepoGit.relative(top, stores.get(module).dir()) + " ("
@@ -7139,7 +7071,7 @@ final class Upgrade {
             report.addAll(changeLines(module.name(), moduleChanges));
             report.add("verified: " + module.name());
             String was = proof.archunitByModule().get(module.name());
-            verify.query().byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY).version(UpgradeCheck.ARCHUNIT)
+            verify.query().byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY).version(Detect.ARCHUNIT)
                     .filter(now -> was != null && !now.equals(was))
                     .ifPresent(now -> notes.add("note: " + module.name() + " ArchUnit " + was + " -> " + now
                             + "; frozen rules outside the Corral architecture tests were not re-frozen"));
@@ -7188,7 +7120,7 @@ final class Upgrade {
                 .map(key -> key.substring(EXCLUDE_PREFIX.length())).collect(Collectors.toSet());
     }
 
-    private static int finish(List<String> lines, List<String> logs, int exit, PrintStream out) {
+    static int finish(List<String> lines, List<String> logs, int exit, PrintStream out) {
         lines.forEach(out::println);
         logs.forEach(out::println);
         return exit;

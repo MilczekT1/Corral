@@ -4,11 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -188,26 +185,11 @@ class UpgradeTest {
 
     @SuppressWarnings("unchecked")
     private static List<String> changeLines(String module, List<Object> changes) {
-        try {
-            Method lines = SetupProgram.type("Upgrade").getDeclaredMethod("changeLines", String.class, List.class);
-            lines.setAccessible(true);
-            return (List<String>) lines.invoke(null, module, changes);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return (List<String>) SetupProgram.call("Upgrade", "changeLines", new Class<?>[] {String.class, List.class},
+                module, changes);
     }
 
     private static Object change(String id, String kind, int before, int after) {
-        try {
-            Class<?> changeKind = SetupProgram.type("ChangeKind");
-            Constructor<?> constructor = SetupProgram.type("RuleChange")
-                    .getDeclaredConstructor(String.class, changeKind, int.class, int.class);
-            constructor.setAccessible(true);
-            Object constant = Arrays.stream(changeKind.getEnumConstants())
-                    .filter(candidate -> candidate.toString().equals(kind)).findFirst().orElseThrow();
-            return constructor.newInstance(id, constant, before, after);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return SetupProgram.newRecord("RuleChange", id, SetupProgram.constant("ChangeKind", kind), before, after);
     }
 }

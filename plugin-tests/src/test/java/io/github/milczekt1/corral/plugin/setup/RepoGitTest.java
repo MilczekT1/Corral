@@ -4,8 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -54,25 +52,12 @@ class RepoGitTest {
     private Path repository(String name) {
         Path repo = temp.resolve(name);
         FixtureRepo.write(repo.resolve("tracked.txt"), "one\n");
-        git(repo, "init", "-q");
-        git(repo, "add", "-A");
-        git(repo, "commit", "-q", "-m", "first");
+        FixtureRepo.init(repo);
         return repo;
     }
 
     private static Object call(String type, String method, Class<?>[] types, Object... args) {
-        try {
-            Method m = SetupProgram.type(type).getDeclaredMethod(method, types);
-            m.setAccessible(true);
-            return m.invoke(null, args);
-        } catch (InvocationTargetException e) {
-            if (e.getCause() instanceof RuntimeException runtime) {
-                throw runtime;
-            }
-            throw new IllegalStateException(e);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return SetupProgram.call(type, method, types, args);
     }
 
     private static Path topLevel(Path dir) {
@@ -93,33 +78,14 @@ class RepoGitTest {
 
     private static List<Changed> changedFiles(Path top) {
         List<?> files = (List<?>) call("RepoGit", "changedFiles", new Class<?>[] {Path.class}, top);
-        return files.stream().map(file -> {
-            try {
-                Class<?> type = file.getClass();
-                return new Changed((String) component(type, file, "path"), (String) component(type, file, "before"),
-                        (String) component(type, file, "after"));
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException(e);
-            }
-        }).toList();
-    }
-
-    private static Object component(Class<?> type, Object value, String name) throws ReflectiveOperationException {
-        Method accessor = type.getDeclaredMethod(name);
-        accessor.setAccessible(true);
-        return accessor.invoke(value);
+        return files.stream().map(file -> new Changed((String) SetupProgram.component(file, "path"),
+                (String) SetupProgram.component(file, "before"), (String) SetupProgram.component(file, "after")))
+                .toList();
     }
 
     private static Object proof(String head, String root, String build, Set<String> from,
             Map<String, String> archunit) {
-        try {
-            Constructor<?> constructor = SetupProgram.type("UpgradeProof")
-                    .getDeclaredConstructor(String.class, String.class, String.class, Set.class, Map.class);
-            constructor.setAccessible(true);
-            return constructor.newInstance(head, root, build, from, archunit);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        return SetupProgram.newRecord("UpgradeProof", head, root, build, from, archunit);
     }
 
     @Test
@@ -172,9 +138,7 @@ class RepoGitTest {
         Path repo = temp.resolve("stores");
         FixtureRepo.write(repo.resolve("committed/stored.rules"), "index\n");
         FixtureRepo.write(repo.resolve("committed/abc"), "violation\n");
-        git(repo, "init", "-q");
-        git(repo, "add", "-A");
-        git(repo, "commit", "-q", "-m", "first");
+        FixtureRepo.init(repo);
         FixtureRepo.write(repo.resolve("created/stored.rules"), "index\n");
         FixtureRepo.write(repo.resolve("created/def"), "violation\n");
         FixtureRepo.write(repo.resolve("plain/file"), "x\n");
@@ -186,7 +150,8 @@ class RepoGitTest {
     }
 
     private static boolean isStoreFile(Path top, String path) {
-        return (boolean) call("RepoGit", "isStoreFile", new Class<?>[] {Path.class, String.class}, top, path);
+        return !((List<?>) call("RepoGit", "storeFiles", new Class<?>[] {Path.class, List.class}, top, List.of(path)))
+                .isEmpty();
     }
 
     @Test
@@ -195,9 +160,7 @@ class RepoGitTest {
         FixtureRepo.write(repo.resolve("stored.rules"), "corral.a=corral.a\n");
         FixtureRepo.write(repo.resolve("corral.a"), "violation\n");
         FixtureRepo.write(repo.resolve("pom.xml"), "<project/>\n");
-        git(repo, "init", "-q");
-        git(repo, "add", "-A");
-        git(repo, "commit", "-q", "-m", "first");
+        FixtureRepo.init(repo);
         FixtureRepo.write(repo.resolve("stored.rules"), "corral.b=corral.b\n");
         FixtureRepo.write(repo.resolve("corral.b"), "violation\n");
         Path top = topLevel(repo);

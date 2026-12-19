@@ -23,7 +23,6 @@ class UpgradeIT {
     private static final String VERSION = System.getProperty("corral.version");
     private static final String PRICE_CALCULATOR = "core/src/main/java/com/acme/core/PriceCalculator.java";
     private static final String RULES_POM = "architecture-rules/pom.xml";
-    private static final String CORE_SETTINGS = "core/src/test/resources/corral.properties";
     private static final String APP_SETTINGS = "app/src/test/resources/corral.properties";
     private static final String CORE_STORE = "core/archunit_store";
     private static final String REWORDED_RULE = "corral.test.junit.no-disabled-without-reason";
@@ -46,23 +45,7 @@ class UpgradeIT {
 
     /** Maven on 0.5.0 with debt in a rule 0.6.0 reworded, and core's System.out call moved since it was frozen. */
     private static Path provenMavenRepo() {
-        Path repo = FixtureRepo.copy("maven-shared", "0.5.0");
-        FixtureRepo.write(repo.resolve("core/src/test/java/com/acme/core/ParkedTest.java"), """
-                package com.acme.core;
-
-                import org.junit.jupiter.api.Disabled;
-                import org.junit.jupiter.api.Test;
-
-                class ParkedTest {
-
-                    @Test
-                    @Disabled
-                    void parked() {
-                    }
-                }
-                """);
-        FixtureRepo.write(repo.resolve(CORE_SETTINGS), "# core's Corral settings\n");
-        FixtureRepo.write(repo.resolve(APP_SETTINGS), "# app's Corral settings\n");
+        Path repo = FixtureRepo.copy("upgrade-maven-reworded");
         succeeds(repo, "seed");
         FixtureRepo.commit(repo);
         FixtureRepo.edit(repo.resolve(PRICE_CALCULATOR),
@@ -140,18 +123,7 @@ class UpgradeIT {
 
     @Test
     void upgradesAGradleVersionCatalogWithoutStoreChanges() {
-        Path repo = FixtureRepo.copy("gradle-kts-per-module", "0.7.1");
-        FixtureRepo.write(repo.resolve(VERSION_CATALOG), """
-                [versions]
-                corral = "0.7.1"
-
-                [libraries]
-                corral-rules = { module = "io.github.milczekt1:corral-rules", version.ref = "corral" }
-                """);
-        for (String module : List.of("core", "app")) {
-            FixtureRepo.edit(repo.resolve(module).resolve("build.gradle.kts"),
-                    build -> build.replace(GRADLE_CORRAL_071, "libs.corral.rules"));
-        }
+        Path repo = FixtureRepo.copy("upgrade-gradle-catalog");
         succeeds(repo, "seed");
         FixtureRepo.commit(repo);
         succeeds(repo, "upgrade-check");

@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
@@ -86,7 +85,7 @@ class UpgradeCheckIT {
         assertThat(result.exitCode()).as(result.output()).isZero();
         assertThat(result.lines()).contains("from: 0.5.0", "to: " + VERSION, "verified: core", "verified: app");
         assertThat(result.lines().get(result.lines().size() - 1)).startsWith("log: ");
-        assertThat(Files.readString(proof(repo))).contains("head=" + head(repo));
+        assertThat(Files.readString(proof(repo))).contains("head=" + FixtureRepo.head(repo));
         assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
     }
 
@@ -154,25 +153,11 @@ class UpgradeCheckIT {
         FixtureRepo.edit(repo.resolve(PRICE_CALCULATOR), source -> source.replace(
                 "        return net.add(", "        System.out.println(\"again \" + net);\n        return net.add("));
         FixtureRepo.commit(repo);
-        FixtureRepo.write(proof(repo), "head=" + head(repo) + "\nfrom=0.5.0\n");
+        FixtureRepo.write(proof(repo), "head=" + FixtureRepo.head(repo) + "\nfrom=0.5.0\n");
 
         Result result = check(repo);
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(proof(repo)).doesNotExist();
-    }
-
-    private static String head(Path repo) {
-        try {
-            Process process = new ProcessBuilder("git", "rev-parse", "HEAD").directory(repo.toFile()).start();
-            String head = new String(process.getInputStream().readAllBytes()).strip();
-            process.waitFor();
-            return head;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
     }
 }
