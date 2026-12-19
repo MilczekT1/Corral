@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -113,6 +114,28 @@ class UpgradeIT {
         assertThat(status(repo)).contains(" M " + RULES_POM)
                 .allMatch(line -> line.equals(" M " + RULES_POM) || line.substring(3).startsWith(CORE_STORE + "/"));
         assertThat(proof(repo)).doesNotExist();
+    }
+
+    @Test
+    void namesPathsFromTheTopLevelForABuildInASubdirectory() throws IOException {
+        Path top = FixtureRepo.copy("maven-shared", "0.5.0");
+        Path build = top.resolve("services/shop");
+        moveInto(top, build);
+        succeeds(build, "seed");
+        FixtureRepo.commit(top);
+
+        Result check = run(build, "upgrade-check");
+
+        assertThat(check.exitCode()).as(check.output()).isZero();
+        assertThat(check.lines()).contains("store: core services/shop/" + CORE_STORE);
+
+        FixtureRepo.edit(build.resolve(RULES_POM),
+                pom -> pom.replace("<version>0.5.0</version>", "<version>" + VERSION + "</version>"));
+        Result result = run(build, "upgrade");
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("changed: services/shop/" + RULES_POM)
+                .anyMatch(line -> line.startsWith("store: core services/shop/" + CORE_STORE + " ("));
     }
 
     @Test
@@ -233,8 +256,23 @@ class UpgradeIT {
         Result result = run(repo, "upgrade");
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
-        assertThat(result.output()).contains("git restore --staged --worktree -- " + CORE_STORE);
+        assertThat(result.output()).contains("error: " + CORE_STORE + ": the freeze store changed since HEAD",
+                " restore --staged --worktree -- '" + CORE_STORE + "'; git -C ");
         assertThat(result.lines()).noneMatch(line -> line.startsWith("log:"));
+    }
+
+    private static void moveInto(Path top, Path build) throws IOException {
+        Files.createDirectories(build);
+        Path first = top.relativize(build).getName(0);
+        try (Stream<Path> entries = Files.list(top)) {
+            for (Path entry : entries.toList()) {
+                Path name = entry.getFileName();
+                if (!name.toString().equals(".git") && !name.equals(first)) {
+                    Files.move(entry, build.resolve(name));
+                }
+            }
+        }
+        FixtureRepo.commit(top);
     }
 
     private static String storeFile(Path repo, String store, String ruleId) {

@@ -27,9 +27,12 @@ from a red tree.
   `--timeout <minutes>` only when the person wants builds cut off. Never run two commands at once.
 - A command that runs a build prints `log: <path>`, one per build. Read that log when a line reports a
   failure.
-- When a command was interrupted, or a line says "run clean", run `clean`, then the command again. It
-  deletes the files the program planted, and `upgrade-check`'s proof: run `upgrade-check` again before
-  `upgrade`, as step 6 says.
+- When a command was interrupted, run it again. Run `clean` only when a line says so, then the command
+  again. `clean` deletes the files the program planted and `upgrade-check`'s proof, so `upgrade-check`
+  runs again before `upgrade`, as step 6 says.
+- Paths in `store:`, `changed:` and `error:` lines are relative to the repository's top level
+  (`git rev-parse --show-toplevel`), which is not `<repo>` when the build sits in a subdirectory. Run
+  the git commands that take them from the top level.
 
 ## 1. Detect
 
@@ -67,7 +70,8 @@ On exit 0 it records that the current commit was proven green; `upgrade` runs on
 On exit 2, report the `error:` line and end. It refuses:
 
 - a working tree with any change, untracked files included (`commit or stash your changes first`):
-  they are the person's, so leave them;
+  they are the person's, so leave them. When the line goes on to say the freeze store changed, pass on
+  the command it names: it puts back a store an interrupted `upgrade` left half re-frozen;
 - a repository with no Corral architecture test: run the setup skill first;
 - a module on a Corral newer than this plugin's: the line names the command that updates the plugin;
 - a repository with no module below this plugin's version (`already on Corral <version>`): nothing to
@@ -168,6 +172,9 @@ On exit 0 the stores hold only what the release changed, and the proof is used u
 
 On exit 2, fix what each `error:` line names and run `upgrade` again:
 
+- `<store>: the freeze store changed since HEAD; if an upgrade was interrupted, run: <command>`: an
+  interrupted `upgrade` left the store half re-frozen. `upgrade` checks this before anything else. Run
+  that command as printed, from any directory, then `upgrade` again. Never keep or commit that store.
 - `run upgrade-check first; upgrade runs only on the commit it proved`: the commit changed, or `clean`
   deleted the proof. Set the bump and edits aside with `git stash push -m corral-upgrade` and run
   `upgrade-check` (step 2). Whatever it returns, bring them back first: `git stash pop stash@{<n>}`, with
@@ -182,9 +189,8 @@ On exit 2, fix what each `error:` line names and run `upgrade` again:
   file changing more than the Corral version, a source file changing more than Corral and ArchUnit
   imports, `archunit.properties` or `corral.properties` changing more than their rows allow, or any
   other file changed. Undo it. When the release needs it, it must be applied by hand, as step 5 says.
-- `<path>: the freeze store changed since HEAD; if an upgrade was interrupted, run: <command>`: an
-  interrupted `upgrade` left the store half re-frozen. Run that command, then `upgrade` again. Never
-  keep or commit that store.
+- `upgrade-check proved the <build> build in <directory>, not ...`: run `upgrade` with the `<repo>`
+  and `--build` that `upgrade-check` ran with.
 - `<module> resolves Corral <version>, not <to>; bump it too`: a declaration the bump missed. The store
   is back as it was.
 - Any other `error:` line: report it and end.
@@ -202,9 +208,9 @@ Before committing, when `upgrade` printed a `refrozen:` or `removed:` line, tell
 plugin's commit check will ask about it: the commit adds violations to rules the store already holds,
 or removes `stored.rules` lines. This is expected; it is what the upgrade did on purpose.
 
-Stage every path the `changed:` lines name and each `store:` directory, whole, and commit them in one
-commit. Use the repository's message convention when its log shows one, otherwise
-`Upgrade Corral to <to>`.
+From the repository's top level, stage every path the `changed:` lines name and each `store:`
+directory, whole, and commit them in one commit. Use the repository's message convention when its log
+shows one, otherwise `Upgrade Corral to <to>`.
 
 - When the commit check refuses the commit, as it does in bypassPermissions mode where it cannot ask,
   or the person declines, leave the files staged and tell the person to commit them. Never commit
@@ -226,7 +232,7 @@ Tell the person:
   anything else the upgrade notes ask of the person;
 - the release notes that could not be read, or that a `-SNAPSHOT` has none;
 - the commit; or the staged files to commit; or, when the changes stay uncommitted, the paths to
-  `git add`: the `changed:` paths and each `store:` directory, whole.
+  `git add` from the repository's top level: the `changed:` paths and each `store:` directory, whole.
 
 ## Never
 

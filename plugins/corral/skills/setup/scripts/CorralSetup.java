@@ -18,6 +18,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -1052,16 +1053,20 @@ record Repo(Path root, BuildTool tool, List<String> wrapper, List<Module> module
 
     static Repo load(Path root, String buildOption) {
         Path absolute = root.toAbsolutePath().normalize();
-        boolean pom = Files.isRegularFile(absolute.resolve("pom.xml"));
-        boolean gradle = Files.isRegularFile(absolute.resolve("settings.gradle"))
-                || Files.isRegularFile(absolute.resolve("settings.gradle.kts"));
-        BuildTool tool = chooseTool(absolute, buildOption, pom, gradle);
+        BuildTool tool = toolOf(absolute, buildOption);
         if (tool == BuildTool.GRADLE) {
             List<String> wrapper = wrapper(absolute, "gradlew", "gradlew.bat", "gradle", "gradle.bat");
             return new Repo(absolute, tool, wrapper, Build.gradleProjects(absolute, wrapper));
         }
         List<String> wrapper = wrapper(absolute, "mvnw", "mvnw.cmd", "mvn", "mvn.cmd");
         return new Repo(absolute, tool, wrapper, new MavenModules(absolute).load());
+    }
+
+    static BuildTool toolOf(Path root, String buildOption) {
+        Path absolute = root.toAbsolutePath().normalize();
+        return chooseTool(absolute, buildOption, Files.isRegularFile(absolute.resolve("pom.xml")),
+                Files.isRegularFile(absolute.resolve("settings.gradle"))
+                        || Files.isRegularFile(absolute.resolve("settings.gradle.kts")));
     }
 
     static Optional<String> stopReason(Path root, String buildOption) {
@@ -6508,11 +6513,12 @@ final class RepoGit {
 
     private static final int GIT_TIMEOUT_SECONDS = 30;
     private static final String STORE_INDEX = "stored.rules";
+    private static final List<String> REPOSITORY_OVERRIDES = List.of("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE");
 
     private RepoGit() {
     }
 
-    private record Output(int exitCode, byte[] bytes) {
+    private record Output(int exitCode, byte[] bytes, String error) {
 
         String text() {
             return new String(bytes, StandardCharsets.UTF_8);
@@ -6520,11 +6526,15 @@ final class RepoGit {
     }
 
     static Path topLevel(Path dir) {
-        Output output = Files.isDirectory(dir) ? git(dir, "rev-parse", "--show-toplevel") : null;
-        if (output == null || output.exitCode() != 0) {
-            throw new SetupException(dir + " is not in a git repository; upgrade needs one");
+        if (!Files.isDirectory(dir)) {
+            throw notInGit(dir);
         }
-        return Path.of(output.text().strip());
+        Output output = git(dir, "rev-parse", "--show-toplevel");
+        if (output.exitCode() == 0) {
+            return Path.of(output.text().strip());
+        }
+        throw output.error().contains("not a git repository") ? notInGit(dir)
+                : failed(dir, output, "rev-parse", "--show-toplevel");
     }
 
     static String head(Path top) {
@@ -6533,6 +6543,13 @@ final class RepoGit {
 
     static Path gitDir(Path top) {
         return Path.of(required(top, "rev-parse", "--absolute-git-dir").strip());
+    }
+
+    /** {@code path} relative to {@code top}, with symbolic links resolved and {@code .} for the top level itself. */
+    static String relative(Path top, Path path) {
+        String relative = realPath(top).relativize(realPath(path.toAbsolutePath().normalize())).toString()
+                .replace('\\', '/');
+        return relative.isEmpty() ? "." : relative;
     }
 
     static List<String> changedPaths(Path top) {
@@ -6564,9 +6581,82 @@ final class RepoGit {
     }
 
     static boolean isStoreFile(Path top, String path) {
-        int slash = path.lastIndexOf('/');
-        String index = (slash < 0 ? "" : path.substring(0, slash + 1)) + STORE_INDEX;
+        return !storeFiles(top, List.of(path)).isEmpty();
+    }
+
+    /**
+     * The paths in a directory holding a stored.rules in HEAD or the working tree; at the top level, only that
+     * index and the files it names.
+     */
+    static List<String> storeFiles(Path top, List<String> paths) {
+        Map<String, Boolean> holdsIndex = new HashMap<>();
+        Set<String> topLevelStore = null;
+        List<String> stores = new ArrayList<>();
+        for (String path : paths) {
+            int slash = path.lastIndexOf('/');
+            String dir = slash < 0 ? "" : path.substring(0, slash + 1);
+            if (!holdsIndex.computeIfAbsent(dir, candidate -> holdsIndex(top, candidate))) {
+                continue;
+            }
+            if (slash < 0) {
+                if (topLevelStore == null) {
+                    topLevelStore = topLevelStore(top);
+                }
+                if (!topLevelStore.contains(path)) {
+                    continue;
+                }
+            }
+            stores.add(path);
+        }
+        return stores;
+    }
+
+    static boolean knownToGit(Path top, String path) {
+        return git(top, "ls-files", "--error-unmatch", "--", path).exitCode() == 0
+                || git(top, "cat-file", "-e", "HEAD:" + path).exitCode() == 0;
+    }
+
+    private static boolean holdsIndex(Path top, String dir) {
+        String index = dir + STORE_INDEX;
         return Files.isRegularFile(top.resolve(index)) || git(top, "cat-file", "-e", "HEAD:" + index).exitCode() == 0;
+    }
+
+    private static Set<String> topLevelStore(Path top) {
+        Set<String> files = new TreeSet<>(Set.of(STORE_INDEX));
+        Output committed = git(top, "show", "HEAD:" + STORE_INDEX);
+        if (committed.exitCode() == 0) {
+            files.addAll(namedFiles(committed.text()));
+        }
+        Path current = top.resolve(STORE_INDEX);
+        if (Files.isRegularFile(current)) {
+            files.addAll(namedFiles(read(current)));
+        }
+        return files;
+    }
+
+    private static Set<String> namedFiles(String index) {
+        Properties properties = new Properties();
+        try {
+            properties.load(new StringReader(index));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return properties.values().stream().map(value -> ((String) value).strip()).collect(Collectors.toSet());
+    }
+
+    private static Path realPath(Path path) {
+        Path existing = path;
+        while (existing != null && !Files.exists(existing)) {
+            existing = existing.getParent();
+        }
+        if (existing == null) {
+            return path;
+        }
+        try {
+            return existing.toRealPath().resolve(existing.relativize(path));
+        } catch (IOException e) {
+            return path;
+        }
     }
 
     private static String read(Path file) {
@@ -6580,45 +6670,96 @@ final class RepoGit {
     private static String required(Path dir, String... arguments) {
         Output output = git(dir, arguments);
         if (output.exitCode() != 0) {
-            throw new SetupException("git " + String.join(" ", arguments) + " failed in " + dir);
+            throw failed(dir, output, arguments);
         }
         return output.text();
     }
 
-    /** Runs git without the person's system configuration; fails cleanly when git is missing or times out. */
+    private static SetupException notInGit(Path dir) {
+        return new SetupException(dir + " is not in a git repository; upgrade needs one");
+    }
+
+    private static SetupException failed(Path dir, Output output, String... arguments) {
+        return new SetupException("git " + String.join(" ", arguments) + " failed in " + dir
+                + (output.error().isEmpty() ? "" : ": " + output.error()));
+    }
+
     private static Output git(Path dir, String... arguments) {
         List<String> command = new ArrayList<>(List.of("git", "-c", "core.quotePath=false"));
         command.addAll(List.of(arguments));
         Path output = null;
+        Path errors = null;
         try {
             output = Files.createTempFile("corral-upgrade-git-", ".out");
+            errors = Files.createTempFile("corral-upgrade-git-", ".err");
             ProcessBuilder builder = new ProcessBuilder(command).directory(dir.toFile())
-                    .redirectOutput(output.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
-            builder.environment().put("GIT_CONFIG_NOSYSTEM", "1");
+                    .redirectOutput(output.toFile()).redirectError(errors.toFile());
+            builder.environment().keySet().removeAll(REPOSITORY_OVERRIDES);
             Process process = builder.start();
             if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
                 throw new SetupException("git " + String.join(" ", arguments) + " timed out in " + dir);
             }
-            return new Output(process.exitValue(), Files.readAllBytes(output));
+            String error = new String(Files.readAllBytes(errors), StandardCharsets.UTF_8).lines().findFirst()
+                    .orElse("").strip();
+            return new Output(process.exitValue(), Files.readAllBytes(output), error);
         } catch (IOException e) {
             throw new SetupException("cannot run git in " + dir + ": " + e.getMessage());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new SetupException("interrupted while running git in " + dir);
         } finally {
-            if (output != null) {
-                try {
-                    Files.deleteIfExists(output);
-                } catch (IOException ignored) {
-                    // the file is in the temporary directory
-                }
-            }
+            deleteQuietly(output);
+            deleteQuietly(errors);
+        }
+    }
+
+    private static void deleteQuietly(Path file) {
+        if (file == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException ignored) {
         }
     }
 }
 
-record UpgradeProof(String head, Set<String> fromVersions, Map<String, String> archunitByModule) {
+final class ChangedStore {
+
+    private ChangedStore() {
+    }
+
+    static Optional<String> refusal(Path top, List<String> changedPaths) {
+        List<String> storePaths = RepoGit.storeFiles(top, changedPaths);
+        return storePaths.isEmpty() ? Optional.empty()
+                : Optional.of(refusal(top.toString(), storePaths, path -> RepoGit.knownToGit(top, path)));
+    }
+
+    static String refusal(String top, List<String> storePaths, Predicate<String> knownToGit) {
+        Set<String> pathspecs = new LinkedHashSet<>();
+        for (String path : storePaths) {
+            int slash = path.lastIndexOf('/');
+            pathspecs.add(slash < 0 ? path : path.substring(0, slash));
+        }
+        String git = "git -C " + quoted(top);
+        List<String> restored = pathspecs.stream().filter(knownToGit).toList();
+        String restore = restored.isEmpty() ? "" : git + " restore --staged --worktree -- " + quoted(restored) + "; ";
+        return String.join(", ", pathspecs) + ": the freeze store changed since HEAD; if an upgrade was interrupted,"
+                + " run: " + restore + git + " clean -fdq -- " + quoted(pathspecs);
+    }
+
+    private static String quoted(Collection<String> paths) {
+        return paths.stream().map(ChangedStore::quoted).collect(Collectors.joining(" "));
+    }
+
+    private static String quoted(String text) {
+        return "'" + text.replace("'", "'\\''") + "'";
+    }
+}
+
+record UpgradeProof(String head, String root, String build, Set<String> fromVersions,
+        Map<String, String> archunitByModule) {
 
     private static final String FILE = "corral-upgrade";
     private static final String ARCHUNIT = "archunit.";
@@ -6628,7 +6769,7 @@ record UpgradeProof(String head, Set<String> fromVersions, Map<String, String> a
         if (!Files.isRegularFile(file)) {
             return Optional.empty();
         }
-        String head = null;
+        Map<String, String> fields = new HashMap<>();
         Set<String> from = new TreeSet<>();
         Map<String, String> archunit = new TreeMap<>();
         try {
@@ -6639,23 +6780,29 @@ record UpgradeProof(String head, Set<String> fromVersions, Map<String, String> a
                 }
                 String key = line.substring(0, equals);
                 String value = line.substring(equals + 1);
-                if (key.equals("head")) {
-                    head = value;
-                } else if (key.equals("from")) {
+                if (key.equals("from")) {
                     Arrays.stream(value.split(",")).filter(version -> !version.isBlank()).forEach(from::add);
                 } else if (key.startsWith(ARCHUNIT)) {
                     archunit.put(key.substring(ARCHUNIT.length()), value);
+                } else {
+                    fields.put(key, value);
                 }
             }
         } catch (IOException e) {
             throw new SetupException("cannot read " + file + ": " + e.getMessage());
         }
-        return head == null ? Optional.empty() : Optional.of(new UpgradeProof(head, from, archunit));
+        if (!fields.keySet().containsAll(List.of("head", "root", "build"))) {
+            return Optional.empty();
+        }
+        return Optional.of(new UpgradeProof(fields.get("head"), fields.get("root"), fields.get("build"), from,
+                archunit));
     }
 
     void write(Path gitDir) {
         List<String> lines = new ArrayList<>();
         lines.add("head=" + head);
+        lines.add("root=" + root);
+        lines.add("build=" + build);
         lines.add("from=" + String.join(",", new TreeSet<>(fromVersions)));
         new TreeMap<>(archunitByModule).forEach((module, version) -> lines.add(ARCHUNIT + module + "=" + version));
         try {
@@ -6771,7 +6918,8 @@ final class UpgradeCheck {
         List<String> changed = RepoGit.changedPaths(top);
         if (!changed.isEmpty()) {
             throw new SetupException("commit or stash your changes first: "
-                    + String.join(", ", changed.subList(0, Math.min(SHOWN_PATHS, changed.size()))));
+                    + String.join(", ", changed.subList(0, Math.min(SHOWN_PATHS, changed.size())))
+                    + ChangedStore.refusal(top, changed).map(store -> "; " + store).orElse(""));
         }
         Repo repo = Repo.load(args.repo(), args.option("build"));
         List<ArchitectureTest> tests = Wiring.find(repo);
@@ -6808,7 +6956,7 @@ final class UpgradeCheck {
         EffectiveConfigs configs = EffectiveConfigs.of(query);
         for (Module module : modules) {
             try {
-                out.println("store: " + module.name() + " " + repo.relative(configs.of(module).storeDir()));
+                out.println("store: " + module.name() + " " + RepoGit.relative(top, configs.of(module).storeDir()));
             } catch (SetupException e) {
                 failures.add("failed: " + e.getMessage());
             }
@@ -6824,7 +6972,8 @@ final class UpgradeCheck {
             query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY).version(ARCHUNIT)
                     .ifPresent(version -> archunit.put(module.name(), version));
         }
-        new UpgradeProof(head, from, archunit).write(gitDir);
+        new UpgradeProof(head, RepoGit.relative(top, repo.root()), Upgrade.buildName(repo.tool()), from, archunit)
+                .write(gitDir);
         out.println(log);
         return 0;
     }
@@ -6845,11 +6994,22 @@ final class Upgrade {
         Path top = RepoGit.topLevel(args.repo().toAbsolutePath().normalize());
         Path gitDir = RepoGit.gitDir(top);
         String head = RepoGit.head(top);
+        List<ChangedFile> changed = RepoGit.changedFiles(top);
+        Optional<String> store = ChangedStore.refusal(top, changed.stream().map(ChangedFile::path).toList());
+        if (store.isPresent()) {
+            out.println("error: " + store.get());
+            return 2;
+        }
         UpgradeProof proof = UpgradeProof.read(gitDir).filter(read -> read.head().equals(head)).orElseThrow(
                 () -> new SetupException("run upgrade-check first; upgrade runs only on the commit it proved"));
-        List<ChangedFile> changed = RepoGit.changedFiles(top);
-        List<String> refused = UpgradeGate.problems(changed, proof.fromVersions(), CorralSetup.VERSION,
-                path -> RepoGit.isStoreFile(top, path));
+        String root = RepoGit.relative(top, args.repo());
+        String build = buildName(Repo.toolOf(args.repo(), args.option("build")));
+        if (!proof.root().equals(root) || !proof.build().equals(build)) {
+            throw new SetupException("upgrade-check proved the " + proof.build() + " build in " + proof.root()
+                    + ", not the " + build + " build in " + root + "; run upgrade with the directory and --build"
+                    + " upgrade-check ran with, or run upgrade-check again");
+        }
+        List<String> refused = UpgradeGate.problems(changed, proof.fromVersions(), CorralSetup.VERSION);
         if (!refused.isEmpty()) {
             refused.forEach(problem -> out.println("error: " + problem));
             return 2;
@@ -6867,7 +7027,7 @@ final class Upgrade {
         }
         boolean upgraded = false;
         try {
-            int exit = refreezeAndVerify(repo, tests, snapshots, proof, changed, gitDir, out);
+            int exit = refreezeAndVerify(repo, top, tests, snapshots, proof, changed, gitDir, out);
             upgraded = exit == 0;
             return exit;
         } finally {
@@ -6878,8 +7038,9 @@ final class Upgrade {
     }
 
     /** Any exit but 0, thrown ones included, may leave the stores re-frozen: the caller must restore every snapshot. */
-    private static int refreezeAndVerify(Repo repo, List<ArchitectureTest> tests, Map<Path, StoreSnapshot> snapshots,
-            UpgradeProof proof, List<ChangedFile> changed, Path gitDir, PrintStream out) {
+    private static int refreezeAndVerify(Repo repo, Path top, List<ArchitectureTest> tests,
+            Map<Path, StoreSnapshot> snapshots, UpgradeProof proof, List<ChangedFile> changed, Path gitDir,
+            PrintStream out) {
         ArchitectureTestRun.Outcome refreeze = ArchitectureTestRun.run(repo, tests, REFREEZE);
         List<String> logs = new ArrayList<>(List.of("log: " + refreeze.query().result().log()));
         List<String> behind = new ArrayList<>();
@@ -6900,7 +7061,7 @@ final class Upgrade {
         for (Module module : tests.stream().map(ArchitectureTest::module).distinct().toList()) {
             Path dir = configs.of(module).storeDir();
             if (!snapshots.containsKey(dir)) {
-                return finish(List.of("error: " + module.name() + "'s store " + repo.relative(dir)
+                return finish(List.of("error: " + module.name() + "'s store " + RepoGit.relative(top, dir)
                         + " was not found before the run"), logs, 2, out);
             }
             stores.put(module, snapshots.get(dir));
@@ -6923,7 +7084,7 @@ final class Upgrade {
         changed.forEach(file -> report.add("changed: " + file.path()));
         List<String> notes = new ArrayList<>();
         changes.forEach((module, moduleChanges) -> {
-            report.add("store: " + module.name() + " " + repo.relative(stores.get(module).dir()) + " ("
+            report.add("store: " + module.name() + " " + RepoGit.relative(top, stores.get(module).dir()) + " ("
                     + moduleChanges.size() + " rules)");
             report.addAll(changeLines(module.name(), moduleChanges));
             report.add("verified: " + module.name());
@@ -6936,6 +7097,10 @@ final class Upgrade {
         report.addAll(notes);
         UpgradeProof.delete(gitDir);
         return finish(report, logs, 0, out);
+    }
+
+    static String buildName(BuildTool tool) {
+        return tool.name().toLowerCase(Locale.ROOT);
     }
 
     static List<String> changeLines(String module, List<RuleChange> changes) {
@@ -7036,11 +7201,10 @@ final class UpgradeGate {
 
     private UpgradeGate() { }
 
-    static List<String> problems(List<ChangedFile> files, Set<String> fromVersions, String toVersion,
-            Predicate<String> isStoreFile) {
+    static List<String> problems(List<ChangedFile> files, Set<String> fromVersions, String toVersion) {
         List<String> problems = new ArrayList<>();
         for (ChangedFile file : files) {
-            String reason = reason(file, fromVersions, toVersion, isStoreFile);
+            String reason = reason(file, fromVersions, toVersion);
             if (reason != null) {
                 problems.add(file.path() + ": " + reason);
             }
@@ -7048,14 +7212,8 @@ final class UpgradeGate {
         return problems;
     }
 
-    private static String reason(ChangedFile file, Set<String> fromVersions, String toVersion,
-            Predicate<String> isStoreFile) {
+    private static String reason(ChangedFile file, Set<String> fromVersions, String toVersion) {
         String path = file.path();
-        if (isStoreFile.test(path)) {
-            String dir = path.contains("/") ? path.substring(0, path.lastIndexOf('/')) : ".";
-            return "the freeze store changed since HEAD; if an upgrade was interrupted, run: git restore --staged"
-                    + " --worktree -- " + dir + " && git clean -fdq -- " + dir;
-        }
         if (file.before() == null) {
             return "the file was added; an upgrade changes only existing files";
         }

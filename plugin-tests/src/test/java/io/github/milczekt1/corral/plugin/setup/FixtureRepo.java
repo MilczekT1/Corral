@@ -70,6 +70,23 @@ final class FixtureRepo {
         }
     }
 
+    static void init(Path repo) {
+        try {
+            git(repo, "init", "-q");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        commit(repo);
+    }
+
+    static String head(Path repo) {
+        try {
+            return git(repo, "rev-parse", "HEAD").strip();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     static void commit(Path repo) {
         try {
             git(repo, "add", "-A");

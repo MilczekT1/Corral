@@ -10,6 +10,7 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -27,11 +28,17 @@ class RepoGitTest {
     Path temp;
 
     private static void git(Path dir, String... args) {
+        git(dir, Map.of(), args);
+    }
+
+    private static void git(Path dir, Map<String, String> environment, String... args) {
         List<String> command = new ArrayList<>(List.of("git", "-c", "user.name=t", "-c", "user.email=t@t",
                 "-c", "commit.gpgsign=false"));
         command.addAll(List.of(args));
         try {
-            Process process = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true).start();
+            ProcessBuilder builder = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true);
+            builder.environment().putAll(environment);
+            Process process = builder.start();
             String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             if (!process.waitFor(2, TimeUnit.MINUTES) || process.exitValue() != 0) {
                 throw new IllegalStateException("git failed: " + command + "\n" + output);
@@ -103,12 +110,13 @@ class RepoGitTest {
         return accessor.invoke(value);
     }
 
-    private static Object proof(String head, Set<String> from, Map<String, String> archunit) {
+    private static Object proof(String head, String root, String build, Set<String> from,
+            Map<String, String> archunit) {
         try {
             Constructor<?> constructor = SetupProgram.type("UpgradeProof")
-                    .getDeclaredConstructor(String.class, Set.class, Map.class);
+                    .getDeclaredConstructor(String.class, String.class, String.class, Set.class, Map.class);
             constructor.setAccessible(true);
-            return constructor.newInstance(head, from, archunit);
+            return constructor.newInstance(head, root, build, from, archunit);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
@@ -182,6 +190,92 @@ class RepoGitTest {
     }
 
     @Test
+    void aStoreAtTheTopLevelHoldsOnlyItsIndexAndTheFilesItNames() {
+        Path repo = temp.resolve("top-store");
+        FixtureRepo.write(repo.resolve("stored.rules"), "corral.a=corral.a\n");
+        FixtureRepo.write(repo.resolve("corral.a"), "violation\n");
+        FixtureRepo.write(repo.resolve("pom.xml"), "<project/>\n");
+        git(repo, "init", "-q");
+        git(repo, "add", "-A");
+        git(repo, "commit", "-q", "-m", "first");
+        FixtureRepo.write(repo.resolve("stored.rules"), "corral.b=corral.b\n");
+        FixtureRepo.write(repo.resolve("corral.b"), "violation\n");
+        Path top = topLevel(repo);
+
+        assertThat(isStoreFile(top, "stored.rules")).isTrue();
+        assertThat(isStoreFile(top, "corral.a")).isTrue();
+        assertThat(isStoreFile(top, "corral.b")).isTrue();
+        assertThat(isStoreFile(top, "pom.xml")).isFalse();
+    }
+
+    @Test
+    void aPathIsNamedFromTheTopLevelThroughASymbolicLink() throws IOException {
+        Path repo = repository("linked");
+        Path link = Files.createSymbolicLink(temp.resolve("link"), repo);
+
+        assertThat(relative(topLevel(repo), link.resolve("core/archunit_store"))).isEqualTo("core/archunit_store");
+        assertThat(relative(topLevel(repo), link)).isEqualTo(".");
+    }
+
+    private static String relative(Path top, Path path) {
+        return (String) call("RepoGit", "relative", new Class<?>[] {Path.class, Path.class}, top, path);
+    }
+
+    @Test
+    void theSystemGitConfigurationIsRead() throws IOException {
+        Path repo = repository("autocrlf");
+        Map<String, String> autocrlf = Map.of(
+                "GIT_CONFIG_SYSTEM", Files.writeString(temp.resolve("system-gitconfig"), "[core]\n\tautocrlf = true\n")
+                        .toString(),
+                "GIT_CONFIG_GLOBAL", Files.writeString(temp.resolve("global-gitconfig"), "").toString());
+        Path tracked = repo.resolve("tracked.txt");
+        Files.delete(tracked);
+        git(repo, autocrlf, "checkout", "--", "tracked.txt");
+        Files.write(tracked, Files.readAllBytes(tracked));
+        Files.setLastModifiedTime(tracked,
+                FileTime.fromMillis(Files.getLastModifiedTime(tracked).toMillis() + 10_000));
+
+        SetupProgram.Result result = SetupProgram.runProcess(repo, autocrlf, "upgrade-check", repo.toString());
+
+        assertThat(Files.readString(tracked)).isEqualTo("one\r\n");
+        assertThat(result.output()).doesNotContain("commit or stash").contains("neither pom.xml");
+    }
+
+    @Test
+    void aGitDirInTheEnvironmentIsIgnored() throws IOException {
+        Path repo = repository("own");
+        Path other = repository("other");
+        Files.writeString(repo.resolve(".git/corral-upgrade"), "head=a\n");
+        Files.writeString(other.resolve(".git/corral-upgrade"), "head=b\n");
+
+        SetupProgram.Result result = SetupProgram.runProcess(repo,
+                Map.of("GIT_DIR", other.resolve(".git").toString()), "clean", repo.toString());
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(repo.resolve(".git/corral-upgrade")).doesNotExist();
+        assertThat(other.resolve(".git/corral-upgrade")).exists();
+    }
+
+    @Test
+    void aRepositoryWithNoCommitsNamesGitsError() {
+        Path repo = temp.resolve("no-commits");
+        FixtureRepo.write(repo.resolve("file.txt"), "x\n");
+        git(repo, "init", "-q");
+        Path top = topLevel(repo);
+
+        assertThatThrownBy(() -> call("RepoGit", "head", new Class<?>[] {Path.class}, top))
+                .hasMessageStartingWith("git rev-parse HEAD failed in " + top + ": fatal: ");
+    }
+
+    @Test
+    void aGitFailureInsideARepositoryIsNotCalledNoRepository() {
+        Path gitDir = repository("inside").resolve(".git");
+
+        assertThatThrownBy(() -> topLevel(gitDir))
+                .hasMessageStartingWith("git rev-parse --show-toplevel failed in " + gitDir + ": fatal: ");
+    }
+
+    @Test
     void aDirectoryOutsideAnyRepositoryIsRefused() {
         Path outside = temp.resolve("plain");
         FixtureRepo.write(outside.resolve("file.txt"), "x\n");
@@ -195,7 +289,8 @@ class RepoGitTest {
         Path gitDir = gitDir(topLevel(repo));
         String head = (String) call("RepoGit", "head", new Class<?>[] {Path.class}, topLevel(repo));
         Class<?> type = SetupProgram.type("UpgradeProof");
-        Object written = proof(head, new TreeSet<>(Set.of("0.5.0", "0.5.1")), new TreeMap<>(Map.of("core", "1.4.0", "app", "1.3.0")));
+        Object written = proof(head, "services/shop", "maven", new TreeSet<>(Set.of("0.5.0", "0.5.1")),
+                new TreeMap<>(Map.of("core", "1.4.0", "app", "1.3.0")));
 
         Method read = type.getDeclaredMethod("read", Path.class);
         read.setAccessible(true);
@@ -205,7 +300,7 @@ class RepoGitTest {
         write.invoke(written, gitDir);
 
         assertThat(Files.readAllLines(gitDir.resolve("corral-upgrade"))).containsExactly("head=" + head,
-                "from=0.5.0,0.5.1", "archunit.app=1.3.0", "archunit.core=1.4.0");
+                "root=services/shop", "build=maven", "from=0.5.0,0.5.1", "archunit.app=1.3.0", "archunit.core=1.4.0");
         assertThat(((Optional<?>) read.invoke(null, gitDir)).orElseThrow()).isEqualTo(written);
 
         SetupProgram.Result result = SetupProgram.run("clean", repo.toString());

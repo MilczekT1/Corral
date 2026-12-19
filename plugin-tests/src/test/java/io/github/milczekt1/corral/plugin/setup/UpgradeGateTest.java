@@ -6,7 +6,6 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.Set;
-import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 
 class UpgradeGateTest {
@@ -29,10 +28,9 @@ class UpgradeGateTest {
     private static List<String> problems(Set<String> from, List<Object> files) {
         try {
             Method method = SetupProgram.type("UpgradeGate").getDeclaredMethod("problems", List.class, Set.class,
-                    String.class, Predicate.class);
+                    String.class);
             method.setAccessible(true);
-            Predicate<String> isStore = path -> path.contains("archunit_store/");
-            return (List<String>) method.invoke(null, files, from, TO, isStore);
+            return (List<String>) method.invoke(null, files, from, TO);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
@@ -208,14 +206,5 @@ class UpgradeGateTest {
     @Test
     void anyOtherFileIsRefused() {
         assertThat(problems(changed("README.md", "a\n", "b\n"))).hasSize(1);
-    }
-
-    @Test
-    void aStoreFileNamesTheRestoreCommand() {
-        assertThat(problems(changed("core/archunit_store/stored.rules", "a=b\n", "a=c\n")))
-                .singleElement().asString()
-                .startsWith("core/archunit_store/stored.rules: ")
-                .contains("git restore --staged --worktree -- core/archunit_store"
-                        + " && git clean -fdq -- core/archunit_store");
     }
 }
