@@ -133,6 +133,25 @@ class UpgradeGateTest {
     }
 
     @Test
+    void aFullyRewrittenLongSourceFileIsRefused() {
+        assertThat(problems(changed("src/main/java/Big.java", numbered("int a%d = 1;"), numbered("int b%d = 2;"))))
+                .hasSize(1);
+    }
+
+    @Test
+    void aFullyRewrittenLongBuildFileIsRefused() {
+        assertThat(problems(changed("pom.xml", numbered("<a%d/>"), numbered("<b%d/>")))).hasSize(1);
+    }
+
+    private static String numbered(String line) {
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < 100_000; i++) {
+            text.append(line.formatted(i)).append('\n');
+        }
+        return text.toString();
+    }
+
+    @Test
     void aFreezeStoreClassSwapPasses() {
         assertThat(problems(changed("src/test/resources/archunit.properties",
                 "freeze.store=io.github.milczekt1.corral.OldStore\n",
@@ -191,6 +210,24 @@ class UpgradeGateTest {
     void aChangedKeyValueIsRefused() {
         assertThat(problems(changed("corral.properties", "corral.base-package=a\n",
                 "corral.base-package=b\n"))).hasSize(1);
+    }
+
+    @Test
+    void anExcludeKeyWrittenWithAnEscapeIsRefused() {
+        assertThat(problems(changed("corral.properties", "", "corral.e\\xclude.corral.x=y\n"))).hasSize(1);
+    }
+
+    @Test
+    void aValueChangedThroughAnEscapedKeyIsRefused() {
+        assertThat(problems(changed("corral.properties", "corral.base-package=a\n",
+                "corral.base\\-package=b\n"))).hasSize(1);
+    }
+
+    @Test
+    void aFreezeSwitchWrittenWithAnEscapeIsRefused() {
+        assertThat(problems(changed("archunit.properties", "freeze.store=io.github.milczekt1.corral.A\n",
+                "freeze.store=io.github.milczekt1.corral.A\nfreeze.refreez\\e=io.github.milczekt1.corral.B\n")))
+                .hasSize(1);
     }
 
     @Test
