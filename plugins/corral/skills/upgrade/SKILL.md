@@ -193,6 +193,8 @@ On exit 2, fix what each `error:` line names and run `upgrade` again:
   and `--build` that `upgrade-check` ran with.
 - `<module> resolves Corral <version>, not <to>; bump it too`: a declaration the bump missed. The store
   is back as it was.
+- `cannot put back the freeze store <directory>: ...`: the store is left half re-frozen. Run `upgrade`
+  again: it names the command that puts the store back, as the first line above says.
 - Any other `error:` line: report it and end.
 
 On exit 1, the store is back as it was before `upgrade`, and the proof is kept. The `failed:` and

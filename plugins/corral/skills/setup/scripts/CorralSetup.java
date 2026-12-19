@@ -131,6 +131,9 @@ public final class CorralSetup {
             return 0;
         } catch (SetupException e) {
             out.println("error: " + e.getMessage());
+            for (Throwable suppressed : e.getSuppressed()) {
+                out.println("error: " + suppressed.getMessage());
+            }
             return 2;
         }
     }
@@ -6312,6 +6315,14 @@ record StoreSnapshot(Path dir, Map<String, byte[]> files) {
         return index;
     }
 
+    boolean sameBytes(StoreSnapshot other) {
+        if (!files.keySet().equals(other.files.keySet())) {
+            return false;
+        }
+        return files.entrySet().stream()
+                .allMatch(entry -> Arrays.equals(entry.getValue(), other.files.get(entry.getKey())));
+    }
+
     List<String> violations(String key) {
         String file = index().get(key);
         byte[] content = file == null ? null : files.get(file);
@@ -6472,6 +6483,27 @@ final class StoreRewrite {
         }
         return kept.isEmpty() ? new byte[0]
                 : (String.join(separator, kept) + separator).getBytes(StandardCharsets.ISO_8859_1);
+    }
+
+    /** Tries every snapshot, then throws for the first that could not be put back, with the others suppressed. */
+    static void restoreAll(Collection<StoreSnapshot> snapshots) {
+        SetupException first = null;
+        for (StoreSnapshot snapshot : snapshots) {
+            try {
+                restore(snapshot);
+            } catch (RuntimeException e) {
+                SetupException failure = new SetupException("cannot put back the freeze store " + snapshot.dir() + ": "
+                        + e.getMessage() + "; run upgrade again for the command that puts it back");
+                if (first == null) {
+                    first = failure;
+                } else {
+                    first.addSuppressed(failure);
+                }
+            }
+        }
+        if (first != null) {
+            throw first;
+        }
     }
 
     static void restore(StoreSnapshot snapshot) {
@@ -7025,16 +7057,21 @@ final class Upgrade {
                 snapshots.put(dir, StoreSnapshot.of(dir));
             }
         }
-        boolean upgraded = false;
+        int exit;
         try {
-            int exit = refreezeAndVerify(repo, top, tests, snapshots, proof, changed, gitDir, out);
-            upgraded = exit == 0;
-            return exit;
-        } finally {
-            if (!upgraded) {
-                snapshots.values().forEach(StoreRewrite::restore);
+            exit = refreezeAndVerify(repo, top, tests, snapshots, proof, changed, gitDir, out);
+        } catch (RuntimeException | Error e) {
+            try {
+                StoreRewrite.restoreAll(snapshots.values());
+            } catch (SetupException restoreFailure) {
+                e.addSuppressed(restoreFailure);
             }
+            throw e;
         }
+        if (exit != 0) {
+            StoreRewrite.restoreAll(snapshots.values());
+        }
+        return exit;
     }
 
     /** Any exit but 0, thrown ones included, may leave the stores re-frozen: the caller must restore every snapshot. */
@@ -7078,6 +7115,17 @@ final class Upgrade {
         if (!verify.failures().isEmpty()) {
             return finish(verify.failures(), logs, 1, out);
         }
+        Set<Path> reconciled = stores.values().stream().map(StoreSnapshot::dir).collect(Collectors.toSet());
+        List<String> unread = changedOutside(snapshots.values(), reconciled).stream()
+                .map(dir -> "error: the re-freeze also wrote " + RepoGit.relative(top, dir) + ", which is not the"
+                        + " store archunit.properties gives any module, so upgrade cannot tell what the release"
+                        + " changed there; every store is back as it was. Set that store's path in the module's"
+                        + " archunit.properties (freeze.store.default.path), commit it, and start again with"
+                        + " upgrade-check")
+                .toList();
+        if (!unread.isEmpty()) {
+            return finish(unread, logs, 2, out);
+        }
         List<String> report = new ArrayList<>();
         UpgradeVersions.oldest(proof.fromVersions()).ifPresent(version -> report.add("from: " + version));
         report.add("to: " + CorralSetup.VERSION);
@@ -7097,6 +7145,12 @@ final class Upgrade {
         report.addAll(notes);
         UpgradeProof.delete(gitDir);
         return finish(report, logs, 0, out);
+    }
+
+    static List<Path> changedOutside(Collection<StoreSnapshot> snapshots, Set<Path> reconciled) {
+        return snapshots.stream().filter(snapshot -> !reconciled.contains(snapshot.dir()))
+                .filter(snapshot -> !snapshot.sameBytes(StoreSnapshot.of(snapshot.dir())))
+                .map(StoreSnapshot::dir).toList();
     }
 
     static String buildName(BuildTool tool) {

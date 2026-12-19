@@ -1,13 +1,16 @@
 package io.github.milczekt1.corral.plugin.setup;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -160,6 +163,63 @@ class StoreRewriteTest {
         assertThat(Files.readString(dir.resolve("fb"))).isEqualTo("2\n");
         assertThat(dir.resolve("fnew")).doesNotExist();
         assertThat(Files.readString(dir.resolve("stored.rules"))).isEqualTo("a=fa\nb=fb\n");
+    }
+
+    @Test
+    void restoreAllPutsBackEveryStoreBeforeNamingTheOneThatFailed() throws IOException {
+        Path lost = Files.createDirectories(root.resolve("lost"));
+        Files.writeString(lost.resolve("stored.rules"), "a=fa\n");
+        Path kept = Files.createDirectories(root.resolve("kept"));
+        Files.writeString(kept.resolve("stored.rules"), "b=fb\n");
+        List<Object> snapshots = List.of(snapshot(lost), snapshot(kept));
+        Files.delete(lost.resolve("stored.rules"));
+        Files.delete(lost);
+        Files.writeString(lost, "a file where the store was\n");
+        Files.writeString(kept.resolve("stored.rules"), "b=re-frozen\n");
+
+        assertThatThrownBy(() -> restoreAll(snapshots)).hasMessageStartingWith("cannot put back the freeze store "
+                + lost + ": ");
+        assertThat(Files.readString(kept.resolve("stored.rules"))).isEqualTo("b=fb\n");
+    }
+
+    private static void restoreAll(List<Object> snapshots) {
+        try {
+            Method restoreAll = SetupProgram.type("StoreRewrite").getDeclaredMethod("restoreAll", Collection.class);
+            restoreAll.setAccessible(true);
+            restoreAll.invoke(null, snapshots);
+        } catch (InvocationTargetException e) {
+            throw (RuntimeException) e.getCause();
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void aStoreNoModuleReadsIsReportedWhenTheRunChangedIt() throws IOException {
+        Path reconciled = Files.createDirectories(root.resolve("reconciled"));
+        Path untouched = Files.createDirectories(root.resolve("untouched"));
+        Path written = Files.createDirectories(root.resolve("written"));
+        for (Path dir : List.of(reconciled, untouched, written)) {
+            Files.writeString(dir.resolve("stored.rules"), "a=fa\n");
+            Files.writeString(dir.resolve("fa"), "A.m(A.java:10)\n");
+        }
+        List<Object> snapshots = List.of(snapshot(reconciled), snapshot(untouched), snapshot(written));
+        Files.writeString(reconciled.resolve("fa"), "A.m(A.java:11)\n");
+        Files.writeString(written.resolve("fa"), "A.m(A.java:11)\n");
+
+        assertThat(changedOutside(snapshots, Set.of(reconciled))).containsExactly(written);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Path> changedOutside(List<Object> snapshots, Set<Path> reconciled) {
+        try {
+            Method changedOutside = SetupProgram.type("Upgrade").getDeclaredMethod("changedOutside",
+                    Collection.class, Set.class);
+            changedOutside.setAccessible(true);
+            return (List<Path>) changedOutside.invoke(null, snapshots, reconciled);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test
