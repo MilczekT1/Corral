@@ -151,10 +151,14 @@ class DocumentedRuleTest {
                         .anyMatch(reference -> reference.getTargetOwner().isEquivalentTo(RuleExclusions.class)
                                 && reference.getName().equals("unmatchedWarning")),
                 "guard() must warn on an unmatched exclusion");
-        assertTrue(guard.getMethodReferencesFromSelf().stream()
-                        .anyMatch(reference -> reference.getTargetOwner().isEquivalentTo(UnclaimedStoreEntries.class)
-                                && reference.getName().equals("warning")),
+        assertTrue(guard.getMethodCallsFromSelf().stream()
+                        .anyMatch(call -> call.getTargetOwner().isEquivalentTo(UnclaimedStoreEntries.class)
+                                && call.getName().equals("warning")),
                 "guard() must warn on a store entry no rule claims");
+        assertTrue(guard.getMethodReferencesFromSelf().stream()
+                        .anyMatch(reference -> reference.getTargetOwner().isEquivalentTo(DeprecatedRule.class)
+                                && reference.getName().equals("replacementOf")),
+                "guard() must name a retired id's replacement in that warning");
     }
 
     /** The exclusion wrapper must sit outside the freeze, or an excluded rule reaches the store. */

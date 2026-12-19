@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.tngtech.archunit.ArchConfiguration;
+import io.github.milczekt1.corral.DeprecatedRule;
 import io.github.milczekt1.corral.doc.RuleDoc;
 import io.github.milczekt1.corral.doc.RuleRegistry;
 import java.io.IOException;
@@ -13,6 +14,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -34,7 +36,7 @@ class UnclaimedStoreEntriesTest {
     }
 
     private String warningClaiming(String... registeredIds) {
-        return UnclaimedStoreEntries.warning(storeDir, Set.of(registeredIds)::contains);
+        return UnclaimedStoreEntries.warning(storeDir, Set.of(registeredIds)::contains, id -> Optional.empty());
     }
 
     @Test
@@ -83,6 +85,19 @@ class UnclaimedStoreEntriesTest {
     }
 
     @Test
+    void namesARetiredIdsLeftoverEntryWithItsReplacement() throws IOException {
+        writeIndex("acme.old", "acme.live");
+
+        String message = UnclaimedStoreEntries.warning(storeDir, Set.of("acme.old", "acme.live")::contains,
+                id -> id.equals("acme.old") ? Optional.of("acme.new") : Optional.empty());
+
+        assertTrue(message.contains("  acme.old (retired, replaced by acme.new)"), message);
+        assertFalse(message.contains("acme.live"), message);
+        assertTrue(message.contains("1 entry names"), message);
+        assertTrue(message.contains("delete the entry's line and the file that line names"), message);
+    }
+
+    @Test
     void anUnreadableIndexIsReportedNotThrown() throws IOException {
         Files.writeString(storeDir.resolve("stored.rules"), "test.no-broken=\\uZZZZ");
 
@@ -96,17 +111,22 @@ class UnclaimedStoreEntriesTest {
     void theProductionWarningReadsTheConfiguredStoreAndTheRegistry() throws IOException {
         RuleRegistry.register(RuleDoc.builder()
                 .id("test.no-unclaimed-production-registered").why("because").howToFix("fix it").build());
-        writeIndex("test.no-unclaimed-production-registered", "test.no-unclaimed-production-orphan");
+        DeprecatedRule.supersededBy("test.no-unclaimed-production-retired", "test.no-unclaimed-production-new", "moved");
+        writeIndex("test.no-unclaimed-production-registered", "test.no-unclaimed-production-orphan",
+                "test.no-unclaimed-production-retired");
 
         String message;
         try {
             ArchConfiguration.get().setProperty(UnclaimedStoreEntries.STORE_PATH_PROPERTY, storeDir.toString());
-            message = UnclaimedStoreEntries.warning();
+            message = UnclaimedStoreEntries.warning(DeprecatedRule::replacementOf);
         } finally {
             ArchConfiguration.get().reset();
         }
 
         assertTrue(message.contains("test.no-unclaimed-production-orphan"), message);
         assertFalse(message.contains("test.no-unclaimed-production-registered"), message);
+        assertTrue(message.contains(
+                "test.no-unclaimed-production-retired (retired, replaced by test.no-unclaimed-production-new)"),
+                message);
     }
 }

@@ -1,6 +1,5 @@
 package io.github.milczekt1.corral.store;
 
-import static java.util.function.Predicate.not;
 import static java.util.stream.Collectors.joining;
 
 import com.tngtech.archunit.ArchConfiguration;
@@ -11,13 +10,15 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Optional;
 import java.util.Properties;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import lombok.experimental.UtilityClass;
 
 /**
- * Finds {@code stored.rules} entries whose id no registered rule claims. ArchUnit never prunes the
- * store, so an entry outlives the rule that wrote it.
+ * Finds {@code stored.rules} entries whose id no registered rule claims, or whose rule was retired.
+ * ArchUnit never prunes the store, so an entry outlives the rule that wrote it.
  *
  * <p>Reads the store at {@code freeze.store.default.path} directly, so it works with ArchUnit's stock
  * store as well as {@link EmptyOmittingViolationStore}. Keys that are not id-shaped belong to rules
@@ -34,13 +35,14 @@ public class UnclaimedStoreEntries {
      * The unclaimed entries, or {@code null} when there are none or there is no {@code stored.rules}.
      * Live at call time: rules register while their classes initialise.
      */
-    public static String warning() {
+    public static String warning(Function<String, Optional<String>> replacementOf) {
         String storePath = ArchConfiguration.get()
                 .getPropertyOrDefault(STORE_PATH_PROPERTY, EmptyOmittingViolationStore.DEFAULT_STORE_PATH);
-        return warning(Path.of(storePath), id -> RuleRegistry.find(id).isPresent());
+        return warning(Path.of(storePath), id -> RuleRegistry.find(id).isPresent(), replacementOf);
     }
 
-    static String warning(Path storePath, Predicate<String> isRegistered) {
+    static String warning(Path storePath, Predicate<String> isRegistered,
+            Function<String, Optional<String>> replacementOf) {
         Path index = storePath.resolve(EmptyOmittingViolationStore.INDEX_FILE);
         if (!Files.isRegularFile(index)) {
             return null;
@@ -50,8 +52,11 @@ public class UnclaimedStoreEntries {
         try {
             unclaimed = keysOf(index).stream()
                     .filter(RuleDoc::isId)
-                    .filter(not(isRegistered))
+                    .filter(id -> !isRegistered.test(id) || replacementOf.apply(id).isPresent())
                     .sorted()
+                    .map(id -> replacementOf.apply(id)
+                            .map(replacement -> id + " (retired, replaced by " + replacement + ")")
+                            .orElse(id))
                     .toList();
         } catch (IOException | IllegalArgumentException e) {
             return "Could not read " + index + " to look for entries no rule claims: " + e;
@@ -61,11 +66,11 @@ public class UnclaimedStoreEntries {
             return null;
         }
         return """
-                %s: %s no rule registered in this run:
+                %s: %s no rule that is registered and live in this run:
                 %s
                 If you ran a single rule this is expected. In a full run each was left behind by a rule \
-                you deleted or stopped wiring. ArchUnit never prunes the store: delete the entry's line \
-                and the file that line names.\
+                you deleted, stopped wiring or retired. ArchUnit never prunes the store: delete the \
+                entry's line and the file that line names.\
                 """.formatted(index, unclaimed.size() == 1 ? "1 entry names" : unclaimed.size() + " entries name",
                         listed(unclaimed));
     }
