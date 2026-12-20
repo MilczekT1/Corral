@@ -67,10 +67,10 @@ the team's instructions, and end with nothing changed.
 
 Then look in the repository's `docs/rules.md` for a catalog rule that already enforces the idea.
 `catalog` prints one tab-separated line per group or standalone rule at the plugin's version: kind,
-class, the group it sits in, experimental, preselection, rule ids, then setup's own fields. A rule
-`catalog` lists that the repository's `docs/rules.md` lacks comes with the plugin's version. Such a
-rule cannot be dry-run or wired at this version: name the version that brings it and carry on to a
-team rule, unless the person stops to upgrade.
+class, the group it sits in, experimental, preselection, rule ids, then setup's own fields, then
+retired ids. A rule `catalog` lists that the repository's `docs/rules.md` lacks comes with the
+plugin's version. Such a rule cannot be dry-run or wired at this version: name the version that brings
+it and carry on to a team rule, unless the person stops to upgrade.
 
 When a rule fits, offer it, or its group when it sits in one; a grouped rule is never wired alone.
 

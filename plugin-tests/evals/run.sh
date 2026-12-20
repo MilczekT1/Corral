@@ -40,10 +40,11 @@ commit() { # dir message
 }
 
 prepare() { # case -> prints the working directory
-  local name="$1" dir
+  local name="$1" dir after repo
   dir="$(mktemp -d)/corral eval $name"
   mkdir -p "$dir" || return 1
-  cp -R "$here/cases/$name/repo/." "$dir/" || return 1
+  repo="$(prop "$here/cases/$name/expect.properties" repo)"
+  cp -R "$here/cases/${repo:-$name}/repo/." "$dir/" || return 1
   if [ -f "$dir/pom.xml" ]; then
     cp "$root/mvnw" "$root/mvnw.cmd" "$dir/" || return 1
     chmod +x "$dir/mvnw" || return 1
@@ -68,6 +69,12 @@ prepare() { # case -> prints the working directory
     java "$program" seed "$dir" >&2 || return 1
     git -C "$dir" add -A || return 1
     commit "$dir" stores || return 1
+    after="$(prop "$here/cases/$name/expect.properties" after-seed)"
+    if [ -n "$after" ]; then
+      (cd "$dir" && bash -c "$after") || return 1
+      git -C "$dir" add -A || return 1
+      commit "$dir" "after seed" || return 1
+    fi
   fi
   printf '%s' "$dir"
 }
@@ -115,6 +122,10 @@ for name in "${cases[@]}"; do
           pass=0
         fi
       fi
+      extra_check "$expect" "$dir" || pass=0
+      ;;
+    upgrade)
+      java "$program" check "$dir" --strict || pass=0
       extra_check "$expect" "$dir" || pass=0
       ;;
     stop)

@@ -29,7 +29,8 @@ Two consequences follow, and they are the questions people actually ask:
 > violations by their rendered *text*, so widening a rule from `Test`/`IT` to `Test`/`Tests`/`IT`
 > rewrites every message it produces — the frozen entries stop matching and the same old violations
 > resurface as new ones. That is a breaking change for consumers on the same footing as renaming an
-> id: they must re-freeze. Batch predicate changes into a release and say so in the notes.
+> id: they must re-freeze, which the Corral plugin's `upgrade` skill does for only the rules a release
+> changed. Batch predicate changes into a release and say so in the notes.
 
 **ArchUnit never prunes the store.** An entry outlives the rule that wrote it — a rule you deleted
 or stopped wiring. On the first rule evaluated,

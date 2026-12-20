@@ -6,6 +6,14 @@ which inspects the repository, writes the architecture tests and configuration, 
 Its `enforce` skill drives the same program to turn a team's idea into a rule of its own, proven to fire
 and wired with its debt frozen, and has each proposal and rule checked by the `review-rule` agent.
 
+Its `upgrade` skill raises a repository's Corral version to the plugin's in one commit. The program
+first proves the clean tree green with freeze-store writes forbidden. After the version bump, and only
+the Corral and ArchUnit import, class-name and `corral.*` key edits the release's upgrade notes
+require, it re-freezes the Corral architecture tests, keeps only the rule files the release changed,
+deletes the entries of retired rule ids, reports each rule the release moved out of the team's
+wiring, and proves the store again. When the commit holds re-frozen rules or removed entries, the
+commit check below asks about it; that is expected.
+
 How to install the plugin and run the skills is described in the plugin section of the
 [root README](../../README.md).
 

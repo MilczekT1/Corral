@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.tngtech.archunit.junit.ArchTests;
+import io.github.milczekt1.corral.DeprecatedRule;
 import io.github.milczekt1.corral.doc.RuleRegistry;
 import io.github.milczekt1.corral.groups.EveryPublishedGroup;
 import io.github.milczekt1.corral.groups.EveryStandaloneRule;
@@ -64,8 +65,12 @@ class SetupCatalogTest {
             return split(fields[6]);
         }
 
+        Set<String> retired() {
+            return split(fields[10]);
+        }
+
         String line() {
-            return String.join("\t", Arrays.copyOf(fields, 7)) + "\t-\t-\t-";
+            return String.join("\t", Arrays.copyOf(fields, 7)) + "\t-\t-\t-\t" + fields[10];
         }
     }
 
@@ -82,7 +87,7 @@ class SetupCatalogTest {
                 continue;
             }
             String[] fields = line.split("\t", -1);
-            assertEquals(10, fields.length, "catalog line must have 10 TAB-separated fields: " + line);
+            assertEquals(11, fields.length, "catalog line must have 11 TAB-separated fields: " + line);
             rows.add(new Row(fields));
         }
         return rows;
@@ -121,6 +126,13 @@ class SetupCatalogTest {
         return settings.isEmpty() ? "-" : String.join(",", settings);
     }
 
+    private static Set<String> retiredBy(Class<?> entry) {
+        load(entry.getName());
+        Set<String> retired = new LinkedHashSet<>(PublishedRules.idsOf(entry));
+        retired.retainAll(DeprecatedRule.retiredIds());
+        return retired;
+    }
+
     private static String expectedLine(Class<?> entry, String kind) {
         String preselection = kind.equals("group")
                 ? GROUP_PRESELECTION.getOrDefault(entry.getSimpleName(), NEVER)
@@ -134,7 +146,8 @@ class SetupCatalogTest {
                 preselection,
                 String.join(",", PublishedRules.idsOf(entry)),
                 settingsOf(entry),
-                "-", "-", "-");
+                "-", "-", "-",
+                retiredBy(entry).isEmpty() ? "-" : String.join(",", retiredBy(entry)));
     }
 
     private static String paste(Class<?> entry, String kind) {
@@ -193,6 +206,16 @@ class SetupCatalogTest {
 
             assertEquals(PublishedRules.idsOf(entry), row.ids(),
                     () -> row.className() + " lists the wrong ids." + paste(entry, row.kind()));
+        }
+    }
+
+    @Test
+    void eachEntryListsTheIdsItRetires() {
+        for (Row row : catalog()) {
+            Class<?> entry = load(row.className());
+
+            assertEquals(retiredBy(entry), row.retired(),
+                    () -> row.className() + " lists the wrong retired ids." + paste(entry, row.kind()));
         }
     }
 

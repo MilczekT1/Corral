@@ -28,6 +28,10 @@ final class FixtureRepo {
     }
 
     static Path copy(String fixture) {
+        return copy(fixture, VERSION);
+    }
+
+    static Path copy(String fixture, String corralVersion) {
         if (VERSION == null) {
             throw new IllegalStateException("system property corral.version is not set; run the tests through Maven");
         }
@@ -37,7 +41,7 @@ final class FixtureRepo {
                     : CASES.resolve(fixture).resolve("repo");
             Path target = Files.createTempDirectory("corral-fixture-").resolve("corral setup " + fixture);
             copyTree(source, target);
-            substituteVersion(target);
+            substituteVersion(target, corralVersion);
             if (Files.exists(target.resolve("pom.xml"))) {
                 copyMavenWrapper(target);
             }
@@ -63,6 +67,23 @@ final class FixtureRepo {
         Path built = Path.of("..", "corral-rules", "target", jar);
         if (!Files.isRegularFile(installed) || !Files.isRegularFile(built) || !sha256(installed).equals(sha256(built))) {
             throw new AssertionError("run ./mvnw install first: the nested builds resolve Corral from the local repository");
+        }
+    }
+
+    static void init(Path repo) {
+        try {
+            git(repo, "init", "-q");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        commit(repo);
+    }
+
+    static String head(Path repo) {
+        try {
+            return git(repo, "rev-parse", "HEAD").strip();
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
     }
 
@@ -178,7 +199,7 @@ final class FixtureRepo {
         }
     }
 
-    private static void substituteVersion(Path root) throws IOException {
+    private static void substituteVersion(Path root, String corralVersion) throws IOException {
         try (Stream<Path> paths = Files.walk(root)) {
             for (Path path : (Iterable<Path>) paths::iterator) {
                 String name = path.getFileName().toString();
@@ -186,7 +207,7 @@ final class FixtureRepo {
                         || name.equals("gradle.properties");
                 if (buildFile && Files.isRegularFile(path)) {
                     Files.writeString(path, Files.readString(path, StandardCharsets.UTF_8)
-                            .replace("@CORRAL_VERSION@", VERSION), StandardCharsets.UTF_8);
+                            .replace("@CORRAL_VERSION@", corralVersion), StandardCharsets.UTF_8);
                 }
             }
         }

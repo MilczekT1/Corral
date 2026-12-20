@@ -3,6 +3,7 @@ package io.github.milczekt1.corral.plugin.setup;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.net.URL;
@@ -10,6 +11,7 @@ import java.net.URLClassLoader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -105,6 +107,47 @@ final class SetupProgram {
         } catch (IOException | ClassNotFoundException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** Calls a static method of the program; a runtime exception it throws is rethrown as it is. */
+    static Object call(String type, String method, Class<?>[] types, Object... args) {
+        try {
+            Method declared = type(type).getDeclaredMethod(method, types);
+            declared.setAccessible(true);
+            return declared.invoke(null, args);
+        } catch (InvocationTargetException e) {
+            if (e.getCause() instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new IllegalStateException(e.getCause());
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static Object newRecord(String type, Object... components) {
+        try {
+            Constructor<?> canonical = type(type).getDeclaredConstructors()[0];
+            canonical.setAccessible(true);
+            return canonical.newInstance(components);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static Object component(Object record, String name) {
+        try {
+            Method accessor = record.getClass().getDeclaredMethod(name);
+            accessor.setAccessible(true);
+            return accessor.invoke(record);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static Object constant(String enumType, String name) {
+        return Arrays.stream(type(enumType).getEnumConstants()).filter(value -> value.toString().equals(name))
+                .findFirst().orElseThrow();
     }
 
     private static Method runMethod() {

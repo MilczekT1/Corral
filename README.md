@@ -189,6 +189,7 @@ the build.
 
 The `setup` skill adds Corral to a Maven or Gradle repository and proves the result enforces its rules.
 The `enforce` skill turns a behaviour your team wants into a rule, proven to fire, with its debt frozen.
+The `upgrade` skill raises your Corral version in one commit, re-freezing only what the release changed.
 
 ```text
 /plugin marketplace add MilczekT1/Corral
