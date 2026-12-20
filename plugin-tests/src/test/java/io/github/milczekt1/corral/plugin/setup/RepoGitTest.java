@@ -284,4 +284,39 @@ class RepoGitTest {
 
         assertThat(result.exitCode()).as(result.output()).isZero();
     }
+
+    private static Object instance(Object target, String method) {
+        try {
+            Method declared = target.getClass().getDeclaredMethod(method);
+            declared.setAccessible(true);
+            return declared.invoke(target);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @Test
+    void storeDirsAtHeadAndAtHeadReadFromTheTopLevel() throws IOException {
+        Path repo = temp.resolve("repo");
+        Path store = repo.resolve("build root/core/archunit_store");
+        FixtureRepo.write(store.resolve("stored.rules"), "rule.a=rule.a\nrule.b=rule.b\n");
+        FixtureRepo.write(store.resolve("rule.a"), "one\ntwo\n");
+        FixtureRepo.write(store.resolve("rule.b"), "three\n");
+        FixtureRepo.write(repo.resolve("build root/core/Main.java"), "class Main { }\n");
+        FixtureRepo.init(repo);
+        try (var walk = Files.walk(store)) {
+            walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
+        }
+        Path top = topLevel(repo);
+
+        @SuppressWarnings("unchecked")
+        Set<Path> dirs = (Set<Path>) call("RepoGit", "storeDirsAtHead", new Class<?>[] {Path.class}, top);
+        Object snapshot = call("StoreSnapshot", "atHead", new Class<?>[] {Path.class, Path.class}, top,
+                dirs.iterator().next());
+
+        assertThat(dirs).containsExactly(top.resolve("build root/core/archunit_store"));
+        assertThat(instance(snapshot, "index")).isEqualTo(Map.of("rule.a", "rule.a", "rule.b", "rule.b"));
+        assertThat(instance(snapshot, "violations"))
+                .isEqualTo(Map.of("rule.a", List.of("one", "two"), "rule.b", List.of("three")));
+    }
 }

@@ -5340,6 +5340,91 @@ final class Violations {
     }
 }
 
+enum DebtKind { UNCHANGED, PAID, GAINED, KEY_ADDED, KEY_REMOVED }
+
+record DebtChange(String key, DebtKind kind, int before, int after, int moved) { }
+
+final class DebtComparison {
+
+    private DebtComparison() {
+    }
+
+    /** One change per key of either store, ordered by key. */
+    static List<DebtChange> of(StoreSnapshot head, StoreSnapshot now, Map<String, String> classRenames) {
+        Map<String, List<String>> headViolations = head.violations();
+        Map<String, List<String>> nowViolations = now.violations();
+        Set<String> keys = new TreeSet<>(headViolations.keySet());
+        keys.addAll(nowViolations.keySet());
+        List<DebtChange> changes = new ArrayList<>();
+        for (String key : keys) {
+            List<String> before = headViolations.get(key);
+            List<String> after = nowViolations.get(key);
+            if (before == null) {
+                changes.add(new DebtChange(key, DebtKind.KEY_ADDED, 0, after.size(), 0));
+            } else if (after == null) {
+                changes.add(new DebtChange(key, DebtKind.KEY_REMOVED, before.size(), 0, 0));
+            } else {
+                changes.add(compare(key, before, after, classRenames));
+            }
+        }
+        return changes;
+    }
+
+    private static DebtChange compare(String key, List<String> head, List<String> now,
+            Map<String, String> classRenames) {
+        Map<String, Integer> renamedHead = new HashMap<>();
+        Map<String, Integer> changedHead = new HashMap<>();
+        for (String violation : head) {
+            String renamed = DebtLines.renamed(violation, classRenames);
+            String normalized = StoreChanges.normalize(renamed);
+            renamedHead.merge(normalized, 1, Integer::sum);
+            if (!renamed.equals(violation)) {
+                changedHead.merge(normalized, 1, Integer::sum);
+            }
+        }
+        Map<String, Integer> current = new HashMap<>();
+        now.forEach(violation -> current.merge(StoreChanges.normalize(violation), 1, Integer::sum));
+        boolean gained = false;
+        int moved = 0;
+        for (Map.Entry<String, Integer> entry : current.entrySet()) {
+            int held = renamedHead.getOrDefault(entry.getKey(), 0);
+            gained |= entry.getValue() > held;
+            moved += Math.min(Math.min(entry.getValue(), held), changedHead.getOrDefault(entry.getKey(), 0));
+        }
+        DebtKind kind = gained ? DebtKind.GAINED : now.size() < head.size() ? DebtKind.PAID : DebtKind.UNCHANGED;
+        return new DebtChange(key, kind, head.size(), now.size(), moved);
+    }
+}
+
+final class DebtPaths {
+
+    private static final Set<String> RULE_FILES =
+            Set.of("archunit.properties", "corral.properties", "archunit_ignore_patterns.txt");
+    private static final Pattern RULE_IMPORT = Pattern.compile(
+            "(?m)^\\s*import\\s+(static\\s+)?(com\\.tngtech\\.archunit|io\\.github\\.milczekt1\\.corral)\\.");
+
+    private DebtPaths() {
+    }
+
+    /** The changed paths a paydown may not touch, in input order; {@code architectureTests} are relative to the git top level. */
+    static List<String> forbidden(List<ChangedFile> changed, Set<String> architectureTests) {
+        return changed.stream().filter(file -> isForbidden(file, architectureTests)).map(ChangedFile::path).toList();
+    }
+
+    private static boolean isForbidden(ChangedFile file, Set<String> architectureTests) {
+        String path = file.path();
+        if (RULE_FILES.contains(path.substring(path.lastIndexOf('/') + 1)) || architectureTests.contains(path)) {
+            return true;
+        }
+        return (path.endsWith(".java") || path.endsWith(".kt"))
+                && (importsRules(file.before()) || importsRules(file.after()));
+    }
+
+    private static boolean importsRules(String source) {
+        return source != null && RULE_IMPORT.matcher(source).find();
+    }
+}
+
 final class DebtLines {
 
     private static final Pattern SOURCE_LOCATION = Pattern.compile("\\(([^():\\s]+\\.(?:java|kt)):");
@@ -6401,6 +6486,24 @@ record StoreSnapshot(Path dir, Map<String, byte[]> files) {
         return new StoreSnapshot(dir, files);
     }
 
+    /** HEAD's store in {@code dir}; empty when HEAD has no stored.rules there, whatever the working tree holds. */
+    static StoreSnapshot atHead(Path top, Path dir) {
+        String prefix = RepoGit.relative(top, dir);
+        prefix = prefix.equals(".") ? "" : prefix + "/";
+        Map<String, byte[]> files = new TreeMap<>();
+        byte[] index = RepoGit.showAtHead(top, prefix + FreezeStores.INDEX);
+        if (index != null) {
+            files.put(FreezeStores.INDEX, index);
+            for (String name : new StoreSnapshot(dir, files).index().values()) {
+                byte[] content = RepoGit.showAtHead(top, prefix + name);
+                if (content != null) {
+                    files.put(name, content);
+                }
+            }
+        }
+        return new StoreSnapshot(dir, files);
+    }
+
     Map<String, String> index() {
         byte[] stored = files.get(FreezeStores.INDEX);
         return stored == null ? new TreeMap<>() : parseIndex(new String(stored, StandardCharsets.ISO_8859_1));
@@ -6710,6 +6813,23 @@ final class RepoGit {
             }
         }
         return stores;
+    }
+
+    /** The directories of every stored.rules that HEAD tracks. */
+    static Set<Path> storeDirsAtHead(Path top) {
+        Set<Path> dirs = new TreeSet<>();
+        for (String path : required(top, "ls-tree", "-r", "-z", "--name-only", "HEAD").split("\0")) {
+            if (path.equals(FreezeStores.INDEX) || path.endsWith("/" + FreezeStores.INDEX)) {
+                dirs.add(top.resolve(path).getParent().normalize());
+            }
+        }
+        return dirs;
+    }
+
+    /** The bytes of {@code path} in HEAD, or null when HEAD has no such file. */
+    static byte[] showAtHead(Path top, String path) {
+        Output output = git(top, "show", "HEAD:" + path);
+        return output.exitCode() == 0 ? output.bytes() : null;
     }
 
     static boolean knownToGit(Path top, String path) {
