@@ -5323,6 +5323,18 @@ final class TemporaryFiles implements AutoCloseable {
     }
 }
 
+final class Violations {
+
+    private Violations() {
+    }
+
+    /** ArchUnit's freeze store ends a violation at a line break not preceded by a backslash. */
+    static List<String> split(String fileText) {
+        return Arrays.stream(fileText.replace("\r\n", "\n").split("(?<!\\\\)\n"))
+                .filter(violation -> !violation.isBlank()).toList();
+    }
+}
+
 final class Store {
 
     private Store() {
@@ -5358,8 +5370,7 @@ final class Store {
 
     private static List<String> nonBlankLines(Path file) {
         try {
-            return new String(Files.readAllBytes(file), StandardCharsets.UTF_8).lines()
-                    .filter(line -> !line.isBlank()).toList();
+            return Violations.split(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
         } catch (IOException e) {
             throw new SetupException("cannot read " + file + ": " + e.getMessage());
         }
@@ -6340,7 +6351,7 @@ record StoreSnapshot(Path dir, Map<String, byte[]> files) {
         index().forEach((key, file) -> {
             byte[] content = files.get(file);
             violations.put(key, content == null ? List.of()
-                    : new String(content, StandardCharsets.UTF_8).lines().filter(line -> !line.isBlank()).toList());
+                    : Violations.split(new String(content, StandardCharsets.UTF_8)));
         });
         return violations;
     }
