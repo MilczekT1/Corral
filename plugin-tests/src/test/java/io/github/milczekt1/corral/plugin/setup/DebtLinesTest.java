@@ -90,6 +90,33 @@ class DebtLinesTest {
     }
 
     @Test
+    void renamesAClassUsedAsAParameterType() {
+        Map<String, String> renames = Map.of("com.acme.Foo", "com.acme.FooTest");
+
+        assertThat(renamed("Method <com.acme.Bar.x(com.acme.Foo)> is bad in (Bar.java:5)", renames))
+                .isEqualTo("Method <com.acme.Bar.x(com.acme.FooTest)> is bad in (Bar.java:5)");
+        assertThat(renamed("Method <com.acme.Bar.x(int,com.acme.Foo)> is bad in (Bar.java:5)", renames))
+                .isEqualTo("Method <com.acme.Bar.x(int,com.acme.FooTest)> is bad in (Bar.java:5)");
+    }
+
+    @Test
+    void renamesAnArrayOfTheClass() {
+        assertThat(renamed(
+                        "Method <com.acme.Bar.x(com.acme.Foo[])> is bad in (Bar.java:5)",
+                        Map.of("com.acme.Foo", "com.acme.FooTest")))
+                .isEqualTo("Method <com.acme.Bar.x(com.acme.FooTest[])> is bad in (Bar.java:5)");
+    }
+
+    @Test
+    void everyLocationOfAJoinedLineFollowsTheRename() {
+        String line = "Class <com.acme.Foo> is bad in (Foo.java:0) and Class <com.acme.Foo> is worse in (Foo.java:0)";
+
+        assertThat(renamed(line, Map.of("com.acme.Foo", "com.acme.FooTest")))
+                .isEqualTo("Class <com.acme.FooTest> is bad in (FooTest.java:0) and "
+                        + "Class <com.acme.FooTest> is worse in (FooTest.java:0)");
+    }
+
+    @Test
     void renamingTwiceChangesNothingMore() {
         Map<String, String> renames = Map.of("com.acme.Foo", "com.acme.FooTest");
         String once = renamed("Method <com.acme.Foo.bar()> is bad in (Foo.java:12)", renames);

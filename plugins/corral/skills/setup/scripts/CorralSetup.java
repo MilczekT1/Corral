@@ -5379,7 +5379,7 @@ final class DebtLines {
         String alternatives = classRenames.keySet().stream()
                 .sorted(Comparator.comparingInt(String::length).reversed())
                 .map(Pattern::quote).collect(Collectors.joining("|"));
-        Matcher names = Pattern.compile("(?<![\\p{L}\\p{N}_.$])(" + alternatives + ")(?=[$.>(,\\s]|$)").matcher(result);
+        Matcher names = Pattern.compile("(?<![\\p{L}\\p{N}_.$])(" + alternatives + ")(?![\\p{L}\\p{N}_])").matcher(result);
         return names.replaceAll(match -> Matcher.quoteReplacement(classRenames.get(match.group(1))));
     }
 
