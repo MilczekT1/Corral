@@ -7290,6 +7290,18 @@ final class DebtReport {
 
 final class DebtCheck {
 
+    /** {@code path} is relative to the top level; {@code owner} is null for a directory outside every module. */
+    private record StoreDir(String path, Module owner) {
+
+        String label() {
+            return owner == null ? path : owner.name();
+        }
+
+        String file(String name) {
+            return path.equals(".") ? name : path + "/" + name;
+        }
+    }
+
     private DebtCheck() {
     }
 
@@ -7310,41 +7322,52 @@ final class DebtCheck {
             return Upgrade.finish(forbidden, List.of(), 2, out);
         }
         Set<String> changedPaths = changed.stream().map(ChangedFile::path).collect(Collectors.toSet());
-        List<String> stores = new ArrayList<>();
+        List<StoreDir> dirs = storeDirs(repo, top);
+        Map<StoreDir, StoreSnapshot> beforeBuild = new LinkedHashMap<>();
         List<String> paid = new ArrayList<>();
         List<String> moved = new ArrayList<>();
         List<String> refused = new ArrayList<>();
-        Map<String, Module> owners = storeOwners(repo, top);
-        owners.forEach((path, owner) -> {
-            String module = owner.name();
-            StoreSnapshot head = StoreSnapshot.atHead(top, top.resolve(path).normalize());
+        for (StoreDir store : dirs) {
+            String label = store.label();
+            StoreSnapshot head = StoreSnapshot.atHead(top, top.resolve(store.path()).normalize());
             StoreSnapshot now = StoreSnapshot.of(head.dir());
-            stores.add("store: " + module + " " + path);
+            beforeBuild.put(store, now);
             for (DebtChange change : DebtComparison.of(head, now, Map.of())) {
                 String key = change.key();
-                refusal(change.kind()).ifPresent(what -> refused.add("error: " + module + " " + key + ": " + what
+                refusal(change.kind()).ifPresent(what -> refused.add("error: " + label + " " + key + ": " + what
                         + "; run: " + ChangedStore.restoreCommands(top.toString(),
-                                keyFiles(path, key, head, now, changedPaths), knownToGit)));
+                                keyFiles(store, key, head, now, changedPaths), knownToGit)));
                 if (change.kind() == DebtKind.PAID) {
-                    paid.add("paid: " + module + " " + key + " " + change.before() + " -> " + change.after());
+                    paid.add("paid: " + label + " " + key + " " + change.before() + " -> " + change.after());
                 }
                 if (change.moved() > 0) {
-                    moved.add("moved: " + module + " " + key + " " + change.moved());
+                    moved.add("moved: " + label + " " + key + " " + change.moved());
                 }
             }
-        });
+        }
         if (!refused.isEmpty()) {
             return Upgrade.finish(refused, List.of(), 2, out);
         }
         ArchitectureTestRun.Outcome outcome = WholeTestRun.run(repo, tests, ArchitectureTestRun.WRITES_FORBIDDEN);
         List<String> logs = List.of("log: " + outcome.query().result().log());
-        if (!outcome.failures().isEmpty()) {
-            return Upgrade.finish(outcome.failures(), logs, 1, out);
+        List<String> failures = new ArrayList<>(outcome.failures());
+        // A build file's own test task settings override WRITES_FORBIDDEN, so the build can still write a store.
+        beforeBuild.forEach((store, snapshot) -> {
+            List<String> written = writtenFiles(store, snapshot);
+            if (!written.isEmpty()) {
+                failures.add("failed: " + store.label() + " the build wrote to the freeze store " + store.path()
+                        + "; run: " + ChangedStore.restoreCommands(top.toString(), written, knownToGit));
+            }
+        });
+        if (!failures.isEmpty()) {
+            return Upgrade.finish(failures, logs, 1, out);
         }
-        List<String> report = new ArrayList<>(stores);
+        List<String> report = new ArrayList<>();
+        dirs.forEach(store -> report.add("store: " + store.label() + " " + store.path()));
         report.addAll(paid);
         report.addAll(moved);
-        Set<Module> verified = new LinkedHashSet<>(owners.values());
+        Set<Module> verified = dirs.stream().map(StoreDir::owner).filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
         tests.forEach(test -> verified.add(test.module()));
         repo.modules().stream().filter(verified::contains).forEach(module -> report.add("verified: " + module.name()));
         return Upgrade.finish(report, logs, 0, out);
@@ -7360,27 +7383,28 @@ final class DebtCheck {
     }
 
     /**
-     * Every store directory, relative to the top level, with its module: the one whose {@link FreezeStores#find}
-     * returns it, else, for a directory only HEAD holds, the deepest module containing it. A HEAD directory outside
-     * every module is left out.
+     * Every store directory in a module or in HEAD. Its owner is the module whose {@link FreezeStores#find} returns
+     * it, else the deepest module containing it, else none.
      */
-    private static Map<String, Module> storeOwners(Repo repo, Path top) {
+    private static List<StoreDir> storeDirs(Repo repo, Path top) {
         Map<String, Module> owners = new LinkedHashMap<>();
         for (Module module : repo.modules()) {
             for (Path dir : FreezeStores.find(repo, module)) {
                 owners.putIfAbsent(RepoGit.relative(top, dir), module);
             }
         }
+        List<StoreDir> dirs = new ArrayList<>();
+        owners.forEach((path, owner) -> dirs.add(new StoreDir(path, owner)));
         for (Path dir : RepoGit.storeDirsAtHead(top)) {
             String path = RepoGit.relative(top, dir);
             if (!owners.containsKey(path)) {
-                repo.modules().stream()
+                dirs.add(new StoreDir(path, repo.modules().stream()
                         .filter(module -> contains(RepoGit.relative(top, module.dir()), path))
                         .max(Comparator.comparingInt(module -> depth(RepoGit.relative(top, module.dir()))))
-                        .ifPresent(module -> owners.put(path, module));
+                        .orElse(null)));
             }
         }
-        return owners;
+        return dirs;
     }
 
     private static boolean contains(String dir, String path) {
@@ -7395,7 +7419,7 @@ final class DebtCheck {
      * The changed paths among {@code key}'s file in HEAD and now, plus stored.rules when its entry changed; with the
      * directory gone, among every file HEAD's store held.
      */
-    private static List<String> keyFiles(String path, String key, StoreSnapshot head, StoreSnapshot now,
+    private static List<String> keyFiles(StoreDir store, String key, StoreSnapshot head, StoreSnapshot now,
             Set<String> changedPaths) {
         Set<String> names = new TreeSet<>();
         if (Files.isDirectory(now.dir())) {
@@ -7409,8 +7433,16 @@ final class DebtCheck {
             names.add(FreezeStores.INDEX);
             names.addAll(head.index().values());
         }
-        String prefix = path.equals(".") ? "" : path + "/";
-        return names.stream().map(name -> prefix + name).filter(changedPaths::contains).toList();
+        return names.stream().map(store::file).filter(changedPaths::contains).toList();
+    }
+
+    private static List<String> writtenFiles(StoreDir store, StoreSnapshot beforeBuild) {
+        Map<String, byte[]> before = beforeBuild.files();
+        Map<String, byte[]> after = StoreSnapshot.of(beforeBuild.dir()).files();
+        Set<String> names = new TreeSet<>(before.keySet());
+        names.addAll(after.keySet());
+        return names.stream().filter(name -> !Arrays.equals(before.get(name), after.get(name))).map(store::file)
+                .toList();
     }
 }
 

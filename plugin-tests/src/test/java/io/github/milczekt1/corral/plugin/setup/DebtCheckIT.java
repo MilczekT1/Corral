@@ -26,6 +26,9 @@ class DebtCheckIT {
 
     private static final String PRICE_CALCULATOR = "core/src/main/java/com/acme/core/PriceCalculator.java";
     private static final String PRICING_CALL = "        System.out.println(\"pricing \" + net);\n";
+    private static final String INVENTORY = "core/src/main/java/com/acme/core/Inventory.java";
+    private static final String RECEIVING_CALL =
+            "        System.out.println(\"receiving \" + quantity + \" of \" + sku);\n";
     private static final String CORE_STORE = "core/archunit_store";
     private static final String SYSTEM_OUT = "corral.logging.no-system-out";
     private static final String RESTORE = " restore --staged --worktree -- ";
@@ -85,22 +88,22 @@ class DebtCheckIT {
         }
     }
 
-    private static String storeFile(Path repo, String key) {
+    private static String storeFile(Path top, String store, String key) {
         Properties index = new Properties();
         try {
-            index.load(new StringReader(FixtureRepo.read(repo.resolve(CORE_STORE).resolve("stored.rules"))));
+            index.load(new StringReader(FixtureRepo.read(top.resolve(store).resolve("stored.rules"))));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
         String file = index.getProperty(key);
-        assertThat(file).as(key + " in " + CORE_STORE + "/stored.rules").isNotNull();
-        return CORE_STORE + "/" + file.strip();
+        assertThat(file).as(key + " in " + store + "/stored.rules").isNotNull();
+        return store + "/" + file.strip();
     }
 
-    private static void assertRefused(Result result, String key, String path) {
+    private static void assertRefused(Result result, String label, String key, String path) {
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
-        assertThat(result.lines()).as(result.output()).anyMatch(line -> line.startsWith("error: core " + key + ": ")
-                && line.contains(RESTORE) && line.contains("'" + path + "'"));
+        assertThat(result.lines()).as(result.output()).anyMatch(line -> line.startsWith("error: " + label + " " + key
+                + ": ") && line.contains(RESTORE) && line.contains("'" + path + "'"));
         assertThat(result.lines()).noneMatch(line -> line.startsWith("log:"));
     }
 
@@ -134,7 +137,7 @@ class DebtCheckIT {
     @Test
     void aFixAfterTheBuildIsPaid() {
         Path repo = seededRepo("maven-shared");
-        long seeded = FixtureRepo.read(repo.resolve(storeFile(repo, SYSTEM_OUT))).lines()
+        long seeded = FixtureRepo.read(repo.resolve(storeFile(repo, CORE_STORE, SYSTEM_OUT))).lines()
                 .filter(line -> !line.isBlank()).count();
         FixtureRepo.edit(repo.resolve(PRICE_CALCULATOR), source -> source.replace(PRICING_CALL, ""));
         build(repo, "mvnw", "-q", "test");
@@ -160,11 +163,11 @@ class DebtCheckIT {
     @Test
     void aLineAddedByHandIsRefused() {
         Path repo = seededRepo("maven-shared");
-        String file = storeFile(repo, SYSTEM_OUT);
+        String file = storeFile(repo, CORE_STORE, SYSTEM_OUT);
         FixtureRepo.edit(repo.resolve(file), violations -> violations + "Method <com.acme.core.PriceCalculator"
                 + ".withTax(java.math.BigDecimal)> gets field <java.lang.System.out> in (PriceCalculator.java:42)\n");
 
-        assertRefused(check(repo), SYSTEM_OUT, file);
+        assertRefused(check(repo), "core", SYSTEM_OUT, file);
     }
 
     @Test
@@ -173,13 +176,13 @@ class DebtCheckIT {
         FixtureRepo.edit(repo.resolve(CORE_STORE).resolve("stored.rules"), text -> text.lines()
                 .filter(line -> !line.startsWith(SYSTEM_OUT + "=")).reduce("", (all, line) -> all + line + "\n"));
 
-        assertRefused(check(repo), SYSTEM_OUT, CORE_STORE + "/stored.rules");
+        assertRefused(check(repo), "core", SYSTEM_OUT, CORE_STORE + "/stored.rules");
     }
 
     @Test
     void aDeletedStoreDirectoryIsRefused() throws IOException {
         Path repo = seededRepo("maven-shared");
-        String file = storeFile(repo, SYSTEM_OUT);
+        String file = storeFile(repo, CORE_STORE, SYSTEM_OUT);
         try (Stream<Path> paths = Files.walk(repo.resolve(CORE_STORE))) {
             for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
                 Files.delete(path);
@@ -188,8 +191,8 @@ class DebtCheckIT {
 
         Result result = check(repo);
 
-        assertRefused(result, SYSTEM_OUT, file);
-        assertRefused(result, SYSTEM_OUT, CORE_STORE + "/stored.rules");
+        assertRefused(result, "core", SYSTEM_OUT, file);
+        assertRefused(result, "core", SYSTEM_OUT, CORE_STORE + "/stored.rules");
     }
 
     @Test
@@ -199,7 +202,7 @@ class DebtCheckIT {
                 "        return net.add(", "        System.out.println(\"again \" + net);\n        return net.add("));
         build(repo, "mvnw", "-q", "test", "-Darchunit.freeze.refreeze=true");
 
-        assertRefused(check(repo), SYSTEM_OUT, storeFile(repo, SYSTEM_OUT));
+        assertRefused(check(repo), "core", SYSTEM_OUT, storeFile(repo, CORE_STORE, SYSTEM_OUT));
     }
 
     static Stream<Arguments> rulesAndSettings() {
@@ -224,12 +227,66 @@ class DebtCheckIT {
     }
 
     @Test
-    void aTeamsOwnFrozenTestIsVerified() {
+    void aStoreOutsideEveryModuleIsCompared() throws IOException {
+        Path top = FixtureRepo.copy("maven-shared");
+        Path shop = top.resolve("shop");
+        moveInto(top, shop);
+        FixtureRepo.edit(shop.resolve("core/src/test/resources/archunit.properties"), text -> text.replace(
+                "freeze.store.default.path=archunit_store", "freeze.store.default.path=../../shared-store"));
+        Result seeded = SetupProgram.runProcess(shop, Map.of(), "seed", shop.toString());
+        assertThat(seeded.exitCode()).as(seeded.output()).isZero();
+        FixtureRepo.commit(top);
+        String file = storeFile(top, "shared-store", SYSTEM_OUT);
+        FixtureRepo.edit(top.resolve(file), violations -> violations + "Method <com.acme.core.PriceCalculator"
+                + ".withTax(java.math.BigDecimal)> gets field <java.lang.System.out> in (PriceCalculator.java:42)\n");
+
+        assertRefused(check(shop), "shared-store", SYSTEM_OUT, file);
+    }
+
+    @Test
+    void aBuildThatWritesTheStoreFails() {
+        Path repo = seededRepo("gradle-kts-per-module");
+        FixtureRepo.edit(repo.resolve("core/build.gradle.kts"), script -> script.replace("    useJUnitPlatform()\n",
+                "    useJUnitPlatform()\n"
+                        + "    systemProperty(\"archunit.freeze.store.default.allowStoreUpdate\", \"true\")\n"));
+        FixtureRepo.commit(repo);
+        FixtureRepo.edit(repo.resolve(INVENTORY), source -> source.replace(RECEIVING_CALL, ""));
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).as(result.output()).anyMatch(line -> line.startsWith(
+                "failed: :core the build wrote to the freeze store " + CORE_STORE + "; run: ")
+                && line.contains(RESTORE));
+    }
+
+    private static Path teamRuleFrozen() {
         Path repo = seededRepo("gradle-kts-per-module");
         FixtureRepo.write(repo.resolve(TEAM_RULE_TEST), TEAM_RULE);
         build(repo, "gradlew", "--console=plain", "test");
         FixtureRepo.commit(repo);
-        String file = storeFile(repo, TEAM_RULE_KEY);
+        return repo;
+    }
+
+    @Test
+    void aTeamsOwnFrozenTestRunsWithStoreWritesForbidden() {
+        Path repo = teamRuleFrozen();
+        FixtureRepo.edit(repo.resolve(INVENTORY), source -> source.replace(RECEIVING_CALL, ""));
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).as(result.output()).anyMatch(line -> line.startsWith(
+                "failed: :core com.acme.core.TeamRulesTest")
+                && line.contains("Updating frozen violations is disabled"));
+        assertThat(result.lines()).contains(NOTE);
+        assertThat(FixtureRepo.gitStatus(repo).lines()).containsExactly(" M " + INVENTORY);
+    }
+
+    @Test
+    void aTeamsOwnFrozenTestIsVerified() {
+        Path repo = teamRuleFrozen();
+        String file = storeFile(repo, CORE_STORE, TEAM_RULE_KEY);
         assertThat(FixtureRepo.read(repo.resolve(file))).contains("com.acme.core.Inventory");
         FixtureRepo.write(repo.resolve(file), "");
 
@@ -238,5 +295,17 @@ class DebtCheckIT {
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.lines()).anyMatch(line -> line.startsWith("failed: :core com.acme.core.TeamRulesTest"));
         assertThat(result.lines().get(result.lines().size() - 1)).startsWith("log: ");
+    }
+
+    private static void moveInto(Path top, Path build) throws IOException {
+        Files.createDirectories(build);
+        try (Stream<Path> entries = Files.list(top)) {
+            for (Path entry : entries.toList()) {
+                if (!entry.getFileName().toString().equals(".git") && !entry.equals(build)) {
+                    Files.move(entry, build.resolve(entry.getFileName().toString()));
+                }
+            }
+        }
+        FixtureRepo.commit(top);
     }
 }
