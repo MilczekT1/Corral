@@ -285,16 +285,6 @@ class RepoGitTest {
         assertThat(result.exitCode()).as(result.output()).isZero();
     }
 
-    private static Object instance(Object target, String method) {
-        try {
-            Method declared = target.getClass().getDeclaredMethod(method);
-            declared.setAccessible(true);
-            return declared.invoke(target);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
-    }
-
     @Test
     void storeDirsAtHeadAndAtHeadReadFromTheTopLevel() throws IOException {
         Path repo = temp.resolve("repo");
@@ -315,8 +305,8 @@ class RepoGitTest {
                 dirs.iterator().next());
 
         assertThat(dirs).containsExactly(top.resolve("build root/core/archunit_store"));
-        assertThat(instance(snapshot, "index")).isEqualTo(Map.of("rule.a", "rule.a", "rule.b", "rule.b"));
-        assertThat(instance(snapshot, "violations"))
+        assertThat(SetupProgram.component(snapshot, "index")).isEqualTo(Map.of("rule.a", "rule.a", "rule.b", "rule.b"));
+        assertThat(SetupProgram.component(snapshot, "violations"))
                 .isEqualTo(Map.of("rule.a", List.of("one", "two"), "rule.b", List.of("three")));
     }
 }

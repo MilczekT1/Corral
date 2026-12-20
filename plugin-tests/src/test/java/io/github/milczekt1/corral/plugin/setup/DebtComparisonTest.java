@@ -77,6 +77,14 @@ class DebtComparisonTest {
     }
 
     @Test
+    void aNewLineIsGainedEvenWhenTheTotalDrops() throws IOException {
+        Path head = store("head", RULE, "a\nb\nc\n");
+        Path now = store("now", RULE, "d\n");
+
+        assertThat(compare(head, now)).containsExactly("corral.x GAINED 3 -> 1 moved 0");
+    }
+
+    @Test
     void anAddedKeyIsRefused() throws IOException {
         Path head = store("head", RULE, "a\n");
         Path now = store("now", RULE, "a\n", "corral.y", "p\nq\n");
