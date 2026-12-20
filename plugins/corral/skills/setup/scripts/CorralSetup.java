@@ -68,6 +68,8 @@ public final class CorralSetup {
             + "             --rule-id <id> [--modules <module,...>] also confirms each listed module's store holds that rule id\n"
             + "  debt-report  list each rule's frozen debt, fewest files first; --module <name>, --rule <key>,"
             + " --build maven|gradle\n"
+            + "  debt-check   prove a paydown: no changed rule or setting, the store only shrank against HEAD,"
+            + " the whole test build green with store writes forbidden; --build, --timeout\n"
             + "  upgrade-check  prove the clean tree green with store writes forbidden before a Corral upgrade;\n"
             + "             --build, --timeout\n"
             + "  upgrade    after the version bump, re-freeze only what the release changed and prove the store;\n"
@@ -117,6 +119,9 @@ public final class CorralSetup {
                 }
                 case "debt-report" -> {
                     return DebtReport.run(parsed, out);
+                }
+                case "debt-check" -> {
+                    return DebtCheck.run(parsed, out);
                 }
                 case "upgrade-check" -> {
                     return UpgradeCheck.run(parsed, out);
@@ -1635,6 +1640,17 @@ final class Build {
         }
         return gradleOutput(repo, runGradle(repo.root(), repo.wrapper(),
                 testScript(testClasses, systemProperties) + QUERY_SCRIPT, List.of("--no-build-cache", "--continue"),
+                List.of("test", "corralSetupQuery")));
+    }
+
+    static ClasspathQuery runAllTestsAndQuery(Repo repo, Map<String, String> systemProperties) {
+        if (repo.tool() == BuildTool.MAVEN) {
+            List<String> args = new ArrayList<>(List.of("test", "-Dmaven.test.failure.ignore=true"));
+            systemProperties.forEach((key, value) -> args.add("-D" + key + "=" + value));
+            return mavenQuery(repo, args);
+        }
+        return gradleOutput(repo, runGradle(repo.root(), repo.wrapper(),
+                testScript(List.of(), systemProperties) + QUERY_SCRIPT, List.of("--no-build-cache", "--continue"),
                 List.of("test", "corralSetupQuery")));
     }
 
@@ -5608,7 +5624,30 @@ final class Reports {
     }
 
     static void delete(Repo repo, Module module, String testClass) {
-        for (Path report : reports(repo, module, testClass)) {
+        deleteFiles(repo, reports(repo, module, testClass));
+    }
+
+    static void deleteAll(Repo repo, Module module) {
+        deleteFiles(repo, allReports(repo, module));
+    }
+
+    /** Each failure is named by its suite, then its test case: {@code <suite> > <test case>}. */
+    static List<Failure> allFailures(Repo repo, Module module) {
+        List<Failure> failures = new ArrayList<>();
+        for (Path report : allReports(repo, module)) {
+            NodeList testcases = Xml.parse(report).getElementsByTagName("testcase");
+            for (int i = 0; i < testcases.getLength(); i++) {
+                Element testcase = (Element) testcases.item(i);
+                TestCase testCase = testCase(testcase);
+                String name = suite(testcase) + " > " + testCase.name();
+                testCase.messages().forEach(message -> failures.add(new Failure(name, message)));
+            }
+        }
+        return failures;
+    }
+
+    private static void deleteFiles(Repo repo, List<Path> reports) {
+        for (Path report : reports) {
             try {
                 Files.deleteIfExists(report);
             } catch (IOException e) {
@@ -5617,23 +5656,31 @@ final class Reports {
         }
     }
 
+    private static List<Path> reports(Repo repo, Module module, String testClass) {
+        String name = "TEST-" + testClass + ".xml";
+        return reportFiles(repo, module, name::equals, "the report of " + testClass);
+    }
+
+    private static List<Path> allReports(Repo repo, Module module) {
+        return reportFiles(repo, module, name -> name.startsWith("TEST-") && name.endsWith(".xml"), "test reports");
+    }
+
     /**
      * Surefire's {@code reportsDirectory} and Gradle's {@code reports.junitXml.outputLocation} move the report out of
      * its default folder. Search only the build directory: across the whole module, {@link #delete} would remove
      * committed files.
      */
-    private static List<Path> reports(Repo repo, Module module, String testClass) {
+    private static List<Path> reportFiles(Repo repo, Module module, Predicate<String> fileName, String sought) {
         Path buildDirectory = module.dir().resolve(repo.tool() == BuildTool.MAVEN ? "target" : "build");
         if (!Files.isDirectory(buildDirectory)) {
             return List.of();
         }
-        String name = "TEST-" + testClass + ".xml";
         try (Stream<Path> files = Files.walk(buildDirectory)) {
-            return files.filter(file -> file.getFileName().toString().equals(name) && Files.isRegularFile(file))
+            return files.filter(file -> fileName.test(file.getFileName().toString()) && Files.isRegularFile(file))
                     .sorted().toList();
         } catch (IOException | UncheckedIOException e) {
-            throw new SetupException("cannot search " + repo.relative(buildDirectory) + " for the report of "
-                    + testClass + ": " + e.getMessage());
+            throw new SetupException("cannot search " + repo.relative(buildDirectory) + " for " + sought + ": "
+                    + e.getMessage());
         }
     }
 
@@ -5657,8 +5704,11 @@ final class Reports {
      * rules class, not the test class, for a skipped {@code ArchTests} field. Only the suite carries the test class.
      */
     private static boolean belongs(Element testcase, String testClass) {
-        String suite = testcase.getParentNode() instanceof Element parent ? parent.getAttribute("name") : "";
-        return isClass(suite, testClass) || isClass(testcase.getAttribute("classname"), testClass);
+        return isClass(suite(testcase), testClass) || isClass(testcase.getAttribute("classname"), testClass);
+    }
+
+    private static String suite(Element testcase) {
+        return testcase.getParentNode() instanceof Element parent ? parent.getAttribute("name") : "";
     }
 
     private static boolean isClass(String name, String className) {
@@ -6929,8 +6979,14 @@ final class ChangedStore {
             int slash = path.lastIndexOf('/');
             stores.add(slash < 0 ? FreezeStores.INDEX : path.substring(0, slash));
         }
+        return String.join(", ", stores) + ": the freeze store changed since HEAD; if an upgrade was interrupted,"
+                + " run: " + restoreCommands(top, storePaths, knownToGit);
+    }
+
+    /** The git commands that put {@code paths}, relative to {@code top}, back as HEAD has them. */
+    static String restoreCommands(String top, List<String> paths, Predicate<String> knownToGit) {
         String git = "git -C " + quoted(top);
-        Map<Boolean, List<String>> byKnown = storePaths.stream().collect(Collectors.partitioningBy(knownToGit));
+        Map<Boolean, List<String>> byKnown = paths.stream().collect(Collectors.partitioningBy(knownToGit));
         List<String> commands = new ArrayList<>();
         if (!byKnown.get(true).isEmpty()) {
             commands.add(git + " restore --staged --worktree -- " + quoted(byKnown.get(true)));
@@ -6938,8 +6994,7 @@ final class ChangedStore {
         if (!byKnown.get(false).isEmpty()) {
             commands.add(git + " clean -fq -- " + quoted(byKnown.get(false)));
         }
-        return String.join(", ", stores) + ": the freeze store changed since HEAD; if an upgrade was interrupted,"
-                + " run: " + String.join("; ", commands);
+        return String.join("; ", commands);
     }
 
     private static String quoted(Collection<String> paths) {
@@ -7074,16 +7129,65 @@ final class ArchitectureTestRun {
         for (ArchitectureTest test : tests) {
             Module module = test.module();
             if (query.dropsArchTestFields(module) && dropping.add(module)) {
-                failures.add("failed: " + module.name() + " maven-surefire-plugin "
-                        + ClasspathQuery.SUREFIRE_DROPPING_FIELD_TESTS
-                        + " drops Corral's test results; use another version");
+                failures.add(droppedResults(module));
             }
             Reports.notRun(repo, test).ifPresentOrElse(
-                    reason -> failures.add("not-run: " + module.name() + " " + test.className() + " (" + reason + ")"),
+                    reason -> failures.add(notRun(test, reason)),
                     () -> Reports.failures(repo, module, test.className()).forEach(failure -> failures.add(
-                            "failed: " + module.name() + " " + failure.testName() + ": " + failure.firstLine())));
+                            failed(module, failure))));
         }
         return new Outcome(query, failures);
+    }
+
+    static String droppedResults(Module module) {
+        return "failed: " + module.name() + " maven-surefire-plugin " + ClasspathQuery.SUREFIRE_DROPPING_FIELD_TESTS
+                + " drops Corral's test results; use another version";
+    }
+
+    static String notRun(ArchitectureTest test, String reason) {
+        return "not-run: " + test.module().name() + " " + test.className() + " (" + reason + ")";
+    }
+
+    static String failed(Module module, Reports.Failure failure) {
+        return "failed: " + module.name() + " " + failure.testName() + ": " + failure.firstLine();
+    }
+}
+
+final class WholeTestRun {
+
+    private static final String STORE_UPDATE_DISABLED = "Updating frozen violations is disabled";
+
+    private WholeTestRun() {
+    }
+
+    /** A failure that refused a store write adds a {@code note:} after the failures. */
+    static ArchitectureTestRun.Outcome run(Repo repo, List<ArchitectureTest> tests,
+            Map<String, String> systemProperties) {
+        for (Module module : repo.modules()) {
+            Reports.deleteAll(repo, module);
+        }
+        ClasspathQuery query = Build.runAllTestsAndQuery(repo, systemProperties);
+        List<String> failures = new ArrayList<>();
+        query.result().failure().ifPresent(failure -> failures.add("failed: " + failure));
+        Set<Module> dropping = new LinkedHashSet<>();
+        for (ArchitectureTest test : tests) {
+            if (query.dropsArchTestFields(test.module()) && dropping.add(test.module())) {
+                failures.add(ArchitectureTestRun.droppedResults(test.module()));
+            }
+            Reports.notRun(repo, test).ifPresent(reason -> failures.add(ArchitectureTestRun.notRun(test, reason)));
+        }
+        boolean storeUpdateRefused = false;
+        for (Module module : repo.modules()) {
+            for (Reports.Failure failure : Reports.allFailures(repo, module)) {
+                failures.add(ArchitectureTestRun.failed(module, failure));
+                storeUpdateRefused |= failure.message().contains(STORE_UPDATE_DISABLED);
+            }
+        }
+        if (storeUpdateRefused) {
+            failures.add("note: solved violations are still stored; run the build with store writes allowed,"
+                    + " then debt-check again");
+        }
+        return new ArchitectureTestRun.Outcome(query, failures);
     }
 }
 
@@ -7181,6 +7285,132 @@ final class DebtReport {
         byModule.forEach((module, keys) -> keys.getOrDefault(key, List.of())
                 .forEach(violation -> counts.merge(module + " " + DebtLines.fileOf(violation), 1, Integer::sum)));
         return counts.entrySet().stream().map(entry -> "file: " + entry.getKey() + " " + entry.getValue()).toList();
+    }
+}
+
+final class DebtCheck {
+
+    private DebtCheck() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        Marker.refuseLeftovers(args.repo());
+        Path top = RepoGit.topLevel(args.repo().toAbsolutePath().normalize());
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        List<ArchitectureTest> tests = UpgradeCheck.wiredTests(repo);
+        Predicate<String> knownToGit = path -> RepoGit.knownToGit(top, path);
+        List<ChangedFile> changed = RepoGit.changedFiles(top);
+        Set<String> architectureTests = tests.stream().map(test -> RepoGit.relative(top, test.source()))
+                .collect(Collectors.toSet());
+        List<String> forbidden = DebtPaths.forbidden(changed, architectureTests).stream()
+                .map(path -> "error: " + path + " changed since HEAD; a paydown changes no rule or setting; run: "
+                        + ChangedStore.restoreCommands(top.toString(), List.of(path), knownToGit))
+                .toList();
+        if (!forbidden.isEmpty()) {
+            return Upgrade.finish(forbidden, List.of(), 2, out);
+        }
+        Set<String> changedPaths = changed.stream().map(ChangedFile::path).collect(Collectors.toSet());
+        List<String> stores = new ArrayList<>();
+        List<String> paid = new ArrayList<>();
+        List<String> moved = new ArrayList<>();
+        List<String> refused = new ArrayList<>();
+        Map<String, Module> owners = storeOwners(repo, top);
+        owners.forEach((path, owner) -> {
+            String module = owner.name();
+            StoreSnapshot head = StoreSnapshot.atHead(top, top.resolve(path).normalize());
+            StoreSnapshot now = StoreSnapshot.of(head.dir());
+            stores.add("store: " + module + " " + path);
+            for (DebtChange change : DebtComparison.of(head, now, Map.of())) {
+                String key = change.key();
+                refusal(change.kind()).ifPresent(what -> refused.add("error: " + module + " " + key + ": " + what
+                        + "; run: " + ChangedStore.restoreCommands(top.toString(),
+                                keyFiles(path, key, head, now, changedPaths), knownToGit)));
+                if (change.kind() == DebtKind.PAID) {
+                    paid.add("paid: " + module + " " + key + " " + change.before() + " -> " + change.after());
+                }
+                if (change.moved() > 0) {
+                    moved.add("moved: " + module + " " + key + " " + change.moved());
+                }
+            }
+        });
+        if (!refused.isEmpty()) {
+            return Upgrade.finish(refused, List.of(), 2, out);
+        }
+        ArchitectureTestRun.Outcome outcome = WholeTestRun.run(repo, tests, ArchitectureTestRun.WRITES_FORBIDDEN);
+        List<String> logs = List.of("log: " + outcome.query().result().log());
+        if (!outcome.failures().isEmpty()) {
+            return Upgrade.finish(outcome.failures(), logs, 1, out);
+        }
+        List<String> report = new ArrayList<>(stores);
+        report.addAll(paid);
+        report.addAll(moved);
+        Set<Module> verified = new LinkedHashSet<>(owners.values());
+        tests.forEach(test -> verified.add(test.module()));
+        repo.modules().stream().filter(verified::contains).forEach(module -> report.add("verified: " + module.name()));
+        return Upgrade.finish(report, logs, 0, out);
+    }
+
+    private static Optional<String> refusal(DebtKind kind) {
+        return switch (kind) {
+            case GAINED -> Optional.of("a violation was added to the freeze store since HEAD");
+            case KEY_ADDED -> Optional.of("the key was added to the freeze store since HEAD");
+            case KEY_REMOVED -> Optional.of("the key was removed from the freeze store since HEAD");
+            case UNCHANGED, PAID -> Optional.empty();
+        };
+    }
+
+    /**
+     * Every store directory, relative to the top level, with its module: the one whose {@link FreezeStores#find}
+     * returns it, else, for a directory only HEAD holds, the deepest module containing it. A HEAD directory outside
+     * every module is left out.
+     */
+    private static Map<String, Module> storeOwners(Repo repo, Path top) {
+        Map<String, Module> owners = new LinkedHashMap<>();
+        for (Module module : repo.modules()) {
+            for (Path dir : FreezeStores.find(repo, module)) {
+                owners.putIfAbsent(RepoGit.relative(top, dir), module);
+            }
+        }
+        for (Path dir : RepoGit.storeDirsAtHead(top)) {
+            String path = RepoGit.relative(top, dir);
+            if (!owners.containsKey(path)) {
+                repo.modules().stream()
+                        .filter(module -> contains(RepoGit.relative(top, module.dir()), path))
+                        .max(Comparator.comparingInt(module -> depth(RepoGit.relative(top, module.dir()))))
+                        .ifPresent(module -> owners.put(path, module));
+            }
+        }
+        return owners;
+    }
+
+    private static boolean contains(String dir, String path) {
+        return dir.equals(".") || path.equals(dir) || path.startsWith(dir + "/");
+    }
+
+    private static int depth(String dir) {
+        return dir.equals(".") ? 0 : dir.split("/").length;
+    }
+
+    /**
+     * The changed paths among {@code key}'s file in HEAD and now, plus stored.rules when its entry changed; with the
+     * directory gone, among every file HEAD's store held.
+     */
+    private static List<String> keyFiles(String path, String key, StoreSnapshot head, StoreSnapshot now,
+            Set<String> changedPaths) {
+        Set<String> names = new TreeSet<>();
+        if (Files.isDirectory(now.dir())) {
+            String before = head.index().get(key);
+            String after = now.index().get(key);
+            if (!Objects.equals(before, after)) {
+                names.add(FreezeStores.INDEX);
+            }
+            Stream.of(before, after).filter(Objects::nonNull).forEach(names::add);
+        } else {
+            names.add(FreezeStores.INDEX);
+            names.addAll(head.index().values());
+        }
+        String prefix = path.equals(".") ? "" : path + "/";
+        return names.stream().map(name -> prefix + name).filter(changedPaths::contains).toList();
     }
 }
 
