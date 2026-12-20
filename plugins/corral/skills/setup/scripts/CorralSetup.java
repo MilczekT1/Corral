@@ -50,7 +50,7 @@ import org.xml.sax.SAXException;
 
 public final class CorralSetup {
 
-    static final String VERSION = "0.7.2-SNAPSHOT";
+    static final String VERSION = "0.7.2";
 
     private static final String DOCS_BASE = "https://github.com/MilczekT1/Corral/blob/";
 
