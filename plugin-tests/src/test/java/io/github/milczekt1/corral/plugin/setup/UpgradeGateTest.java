@@ -93,11 +93,13 @@ class UpgradeGateTest {
     }
 
     @Test
-    void aBlankLineAfterAClosedTextBlockOrAOneLineRawStringIsNotContent() {
-        assertThat(problems(changed("A.java", "class A {\n    String s = \"\"\"\n        x\"\"\";\n\n    int b;\n}\n",
-                "class A {\n    String s = \"\"\"\n        x\"\"\";\n    int b;\n}\n"))).isEmpty();
-        assertThat(problems(changed("A.kt", "val s = \"\"\"x\"\"\"\n\nclass A\n", "val s = \"\"\"x\"\"\"\nclass A\n")))
-                .isEmpty();
+    void anImportSwapBeforeATextBlockPassesAndAnEscapedDelimiterDoesNotEndTheBlock() {
+        String before = "import io.github.milczekt1.corral.Old;\n\nclass A {\n    String s = \"\"\"\n"
+                + "        say \\\"\"\" here\n        import io.github.milczekt1.corral.Old;\n        \"\"\";\n}\n";
+
+        assertThat(problems(changed("A.java", before, before.replaceFirst("corral.Old", "corral.New")))).isEmpty();
+        String inBlock = "here\n        import io.github.milczekt1.corral.";
+        assertThat(problems(changed("A.java", before, before.replace(inBlock + "Old", inBlock + "New")))).hasSize(1);
     }
 
     @Test

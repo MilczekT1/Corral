@@ -7049,10 +7049,13 @@ final class Upgrade {
             }
             stores.put(module, snapshots.get(dir));
         }
+        Map<Path, Set<String>> wiredLive =
+                idsByStore(stores, module -> Wiring.liveIds(tests, module, Catalog.entries()));
+        Map<Path, Set<String>> excluded = idsByStore(stores, Upgrade::excludedIds);
         Map<Module, List<RuleChange>> changes = new LinkedHashMap<>();
         stores.forEach((module, before) -> {
             List<RuleChange> moduleChanges = StoreChanges.of(before, StoreSnapshot.of(before.dir()),
-                    Catalog.retiredIds(), Wiring.liveIds(tests, module, Catalog.entries()), excludedIds(module));
+                    Catalog.retiredIds(), wiredLive.get(before.dir()), excluded.get(before.dir()));
             StoreRewrite.apply(before, moduleChanges);
             changes.put(module, moduleChanges);
         });
@@ -7125,6 +7128,14 @@ final class Upgrade {
     private static String liveIn(String id) {
         return Catalog.entries().stream().filter(entry -> entry.liveRuleIds().contains(id))
                 .map(CatalogEntry::simpleName).findFirst().orElse("no catalog entry");
+    }
+
+    /** A store several modules read holds the rules of them all, so it gets the ids of every one. */
+    static Map<Path, Set<String>> idsByStore(Map<Module, StoreSnapshot> stores, Function<Module, Set<String>> ids) {
+        Map<Path, Set<String>> byStore = new HashMap<>();
+        stores.forEach((module, store) -> byStore.computeIfAbsent(store.dir(), dir -> new TreeSet<>())
+                .addAll(ids.apply(module)));
+        return byStore;
     }
 
     private static Set<String> excludedIds(Module module) {
@@ -7238,14 +7249,12 @@ final class UpgradeGate {
 
     private static List<String> withoutCorralImports(String text) {
         List<String> kept = new ArrayList<>();
-        boolean inTextBlock = false;
+        boolean pastFirstQuotes = false;
         for (String line : text.lines().toList()) {
-            if (inTextBlock || !corralImportOrBlank(line)) {
+            // Imports precede every declaration, so every text block and raw string: from the first """ on, all counts.
+            pastFirstQuotes |= line.contains(TEXT_BLOCK_QUOTES);
+            if (pastFirstQuotes || !corralImportOrBlank(line)) {
                 kept.add(line);
-            }
-            // A Java text block and a Kotlin raw string both open and close with """; inside one, a line is content.
-            if ((line.split(TEXT_BLOCK_QUOTES, -1).length - 1) % 2 == 1) {
-                inTextBlock = !inTextBlock;
             }
         }
         return kept;

@@ -6,8 +6,12 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -184,6 +188,26 @@ class UpgradeTest {
                 "unwired: core corral.gone (now in no catalog entry)",
                 "unwired: core corral.test.no-thread-sleep (now in TestingRulesGroup)",
                 "unchanged: core 2 rules");
+    }
+
+    @Test
+    void modulesReadingOneStoreShareTheirIds() {
+        Path shared = temp.resolve("shared");
+        Path own = temp.resolve("own");
+        Map<Object, Object> stores = new LinkedHashMap<>();
+        stores.put(module("core"), SetupProgram.newRecord("StoreSnapshot", shared, Map.of()));
+        stores.put(module("app"), SetupProgram.newRecord("StoreSnapshot", shared, Map.of()));
+        stores.put(module("web"), SetupProgram.newRecord("StoreSnapshot", own, Map.of()));
+        Function<Object, Set<String>> ids = module -> Set.of(SetupProgram.component(module, "name") + ".rule");
+
+        Map<?, ?> byStore = (Map<?, ?>) SetupProgram.call("Upgrade", "idsByStore",
+                new Class<?>[] {Map.class, Function.class}, stores, ids);
+
+        assertThat(byStore).isEqualTo(Map.of(shared, Set.of("core.rule", "app.rule"), own, Set.of("web.rule")));
+    }
+
+    private Object module(String name) {
+        return SetupProgram.newRecord("Module", name, temp.resolve(name), true, true, false);
     }
 
     @SuppressWarnings("unchecked")
