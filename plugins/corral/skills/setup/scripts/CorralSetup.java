@@ -66,6 +66,8 @@ public final class CorralSetup {
             + "  seed       run the Corral architecture tests once, creating each module's freeze store;\n"
             + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer;\n"
             + "             --rule-id <id> [--modules <module,...>] also confirms each listed module's store holds that rule id\n"
+            + "  debt-report  list each rule's frozen debt, fewest files first; --module <name>, --rule <key>,"
+            + " --build maven|gradle\n"
             + "  upgrade-check  prove the clean tree green with store writes forbidden before a Corral upgrade;\n"
             + "             --build, --timeout\n"
             + "  upgrade    after the version bump, re-freeze only what the release changed and prove the store;\n"
@@ -112,6 +114,9 @@ public final class CorralSetup {
                 }
                 case "seed" -> {
                     return Seed.run(parsed, out);
+                }
+                case "debt-report" -> {
+                    return DebtReport.run(parsed, out);
                 }
                 case "upgrade-check" -> {
                     return UpgradeCheck.run(parsed, out);
@@ -6959,6 +6964,103 @@ final class ArchitectureTestRun {
                             "failed: " + module.name() + " " + failure.testName() + ": " + failure.firstLine())));
         }
         return new Outcome(query, failures);
+    }
+}
+
+record DebtRow(String key, int violations, int files, Map<String, Integer> byModule) {
+}
+
+final class DebtReport {
+
+    private DebtReport() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        Marker.refuseLeftovers(args.repo());
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        String moduleName = args.option("module");
+        List<Module> scope = repo.modules();
+        if (moduleName != null) {
+            scope = repo.modules().stream().filter(module -> module.name().equals(moduleName)).toList();
+            if (scope.isEmpty()) {
+                throw new SetupException("unknown module '" + moduleName + "'; modules: "
+                        + repo.modules().stream().map(Module::name).collect(Collectors.joining(", ")));
+            }
+        }
+        Map<String, Map<String, List<String>>> byModule = new TreeMap<>();
+        Set<String> keys = new TreeSet<>();
+        for (Module module : scope) {
+            Map<String, List<String>> violations = new TreeMap<>();
+            for (Path dir : FreezeStores.find(repo, module)) {
+                StoreSnapshot.of(dir).violations().forEach((key, found) -> {
+                    keys.add(key);
+                    violations.computeIfAbsent(key, k -> new ArrayList<>()).addAll(found);
+                });
+            }
+            byModule.put(module.name(), violations);
+        }
+        String rule = args.option("rule");
+        if (rule != null) {
+            List<String> files = files(byModule, rule);
+            if (files.isEmpty()) {
+                throw new SetupException("no debt for " + rule + (moduleName == null ? "" : " in module " + moduleName)
+                        + "; run debt-report to list the rules with debt");
+            }
+            files.forEach(out::println);
+            return 0;
+        }
+        List<DebtRow> rows = rows(byModule);
+        Set<String> withDebt = rows.stream().map(DebtRow::key).collect(Collectors.toSet());
+        lines(rows, (int) keys.stream().filter(key -> !withDebt.contains(key)).count()).forEach(out::println);
+        return 0;
+    }
+
+    static List<DebtRow> rows(Map<String, Map<String, List<String>>> byModule) {
+        Map<String, Map<String, List<String>>> byKey = new TreeMap<>();
+        byModule.forEach((module, keys) -> keys.forEach((key, violations) -> {
+            if (!violations.isEmpty()) {
+                byKey.computeIfAbsent(key, k -> new TreeMap<>()).put(module, violations);
+            }
+        }));
+        List<DebtRow> rows = new ArrayList<>();
+        byKey.forEach((key, modules) -> {
+            Map<String, Integer> counts = new HashMap<>();
+            Set<String> files = new LinkedHashSet<>();
+            modules.forEach((module, violations) -> {
+                counts.put(module, violations.size());
+                violations.forEach(violation -> files.add(module + " " + DebtLines.fileOf(violation)));
+            });
+            Map<String, Integer> ordered = new LinkedHashMap<>();
+            counts.entrySet().stream()
+                    .sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                    .forEach(entry -> ordered.put(entry.getKey(), entry.getValue()));
+            rows.add(new DebtRow(key, counts.values().stream().mapToInt(Integer::intValue).sum(), files.size(), ordered));
+        });
+        rows.sort(Comparator.comparingInt(DebtRow::files).thenComparingInt(DebtRow::violations)
+                .thenComparing(DebtRow::key));
+        return rows;
+    }
+
+    static List<String> lines(List<DebtRow> rows, int clean) {
+        if (rows.isEmpty()) {
+            return List.of("debt: none");
+        }
+        List<String> lines = new ArrayList<>();
+        for (DebtRow row : rows) {
+            String modules = row.byModule().entrySet().stream()
+                    .map(entry -> entry.getKey() + " " + entry.getValue()).collect(Collectors.joining(", "));
+            lines.add("debt: " + row.key() + " " + row.violations() + " in " + row.files()
+                    + (row.files() == 1 ? " file (" : " files (") + modules + ")");
+        }
+        lines.add("clean: " + clean + (clean == 1 ? " rule" : " rules"));
+        return lines;
+    }
+
+    static List<String> files(Map<String, Map<String, List<String>>> byModule, String key) {
+        Map<String, Integer> counts = new TreeMap<>();
+        byModule.forEach((module, keys) -> keys.getOrDefault(key, List.of())
+                .forEach(violation -> counts.merge(module + " " + DebtLines.fileOf(violation), 1, Integer::sum)));
+        return counts.entrySet().stream().map(entry -> "file: " + entry.getKey() + " " + entry.getValue()).toList();
     }
 }
 
