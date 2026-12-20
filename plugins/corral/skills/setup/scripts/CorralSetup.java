@@ -5335,6 +5335,83 @@ final class Violations {
     }
 }
 
+final class DebtLines {
+
+    private static final Pattern SOURCE_LOCATION = Pattern.compile("\\(([^():\\s]+\\.(?:java|kt)):");
+
+    private DebtLines() {
+    }
+
+    /** The source file a violation belongs to, as a path; a violation with no source location gives its top-level class. */
+    static String fileOf(String violation) {
+        String element = firstElement(violation);
+        int parameters = element.indexOf('(');
+        String[] segments = (parameters < 0 ? element : element.substring(0, parameters)).split("\\.");
+        StringBuilder path = new StringBuilder();
+        for (String segment : segments) {
+            if (!segment.isEmpty() && Character.isUpperCase(segment.charAt(0))) {
+                Matcher location = SOURCE_LOCATION.matcher(violation);
+                if (location.find()) {
+                    return path + location.group(1);
+                }
+                int nested = segment.indexOf('$');
+                return path + (nested < 0 ? segment : segment.substring(0, nested));
+            }
+            path.append(segment).append('/');
+        }
+        return element;
+    }
+
+    /** Applying it again to its own result changes nothing. */
+    static String renamed(String violation, Map<String, String> classRenames) {
+        if (classRenames.isEmpty()) {
+            return violation;
+        }
+        String element = firstElement(violation);
+        String result = violation;
+        for (Map.Entry<String, String> rename : classRenames.entrySet()) {
+            if (isClassOrNestedIn(element, rename.getKey())) {
+                result = result.replaceAll(
+                        "\\(" + Pattern.quote(simpleName(rename.getKey())) + "\\.(java|kt):",
+                        Matcher.quoteReplacement("(" + simpleName(rename.getValue())) + ".$1:");
+            }
+        }
+        String alternatives = classRenames.keySet().stream()
+                .sorted(Comparator.comparingInt(String::length).reversed())
+                .map(Pattern::quote).collect(Collectors.joining("|"));
+        Matcher names = Pattern.compile("(?<![\\p{L}\\p{N}_.$])(" + alternatives + ")(?=[$.>(,\\s]|$)").matcher(result);
+        return names.replaceAll(match -> Matcher.quoteReplacement(classRenames.get(match.group(1))));
+    }
+
+    private static boolean isClassOrNestedIn(String element, String className) {
+        if (!element.startsWith(className)) {
+            return false;
+        }
+        return element.length() == className.length() || "$.(".indexOf(element.charAt(className.length())) >= 0;
+    }
+
+    private static String simpleName(String className) {
+        return className.substring(className.lastIndexOf('.') + 1);
+    }
+
+    private static String firstElement(String violation) {
+        int start = violation.indexOf('<');
+        if (start < 0) {
+            return "";
+        }
+        int depth = 0;
+        for (int i = start; i < violation.length(); i++) {
+            char c = violation.charAt(i);
+            if (c == '<') {
+                depth++;
+            } else if (c == '>' && --depth == 0) {
+                return violation.substring(start + 1, i);
+            }
+        }
+        return violation.substring(start + 1);
+    }
+}
+
 final class Store {
 
     private Store() {
