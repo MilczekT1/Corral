@@ -77,6 +77,23 @@ class UpgradeCheckIT {
     }
 
     @Test
+    void refusesAStoreUpgradeCouldNotPutBack() {
+        Path repo = FixtureRepo.copy("maven-shared", "0.5.0");
+        FixtureRepo.edit(repo.resolve("core/src/test/resources/archunit.properties"), text -> text.replace(
+                "freeze.store.default.path=archunit_store", "freeze.store.default.path=target/team-store"));
+        Result seeded = SetupProgram.runProcess(repo, Map.of(), "seed", repo.toString());
+        assertThat(seeded.exitCode()).as(seeded.output()).isZero();
+        FixtureRepo.commit(repo);
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.lines()).anyMatch(line -> line.startsWith(
+                "error: core's store core/target/team-store is in build output or outside every module directory"));
+        assertThat(proof(repo)).doesNotExist();
+    }
+
+    @Test
     void provesAGreenTree() throws IOException {
         Path repo = seededOldRepo();
 

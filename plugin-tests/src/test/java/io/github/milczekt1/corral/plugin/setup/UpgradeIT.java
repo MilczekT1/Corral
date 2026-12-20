@@ -222,14 +222,15 @@ class UpgradeIT {
     @Test
     void aStoreLeftChangedNamesTheRestoreCommand() {
         Path repo = bumpedMavenRepo();
-        Path systemOut = repo.resolve(CORE_STORE).resolve(storeFile(repo, CORE_STORE, "corral.logging.no-system-out"));
-        FixtureRepo.edit(systemOut, violations -> violations + "a violation an interrupted run left\n");
+        String systemOut = CORE_STORE + "/" + storeFile(repo, CORE_STORE, "corral.logging.no-system-out");
+        FixtureRepo.edit(repo.resolve(systemOut), violations -> violations + "a violation an interrupted run left\n");
 
         Result result = run(repo, "upgrade");
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
-        assertThat(result.output()).contains("error: " + CORE_STORE + ": the freeze store changed since HEAD",
-                " restore --staged --worktree -- '" + CORE_STORE + "'; git -C ");
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("error: " + CORE_STORE
+                + ": the freeze store changed since HEAD") && line.endsWith(" restore --staged --worktree -- '"
+                + systemOut + "'"));
         assertThat(result.lines()).noneMatch(line -> line.startsWith("log:"));
     }
 

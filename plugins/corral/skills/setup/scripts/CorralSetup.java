@@ -2705,6 +2705,15 @@ final class FreezeStores {
         return found;
     }
 
+    /** The stores {@link #find} sees in any module: the ones upgrade snapshots before it re-freezes. */
+    static Set<Path> findAll(Repo repo) {
+        Set<Path> found = new LinkedHashSet<>();
+        for (Module module : repo.modules()) {
+            found.addAll(find(repo, module));
+        }
+        return found;
+    }
+
     /** Whether {@link #find} looks in {@code dir}. */
     static boolean scanned(Repo repo, Module module, Path dir) {
         if (!dir.startsWith(module.dir())) {
@@ -6596,29 +6605,16 @@ final class RepoGit {
         return files;
     }
 
-    /**
-     * The paths in a directory holding a stored.rules in HEAD or the working tree; at the top level, only that
-     * index and the files it names.
-     */
+    /** The paths that are a stored.rules, or a file one names, in HEAD or the working tree. */
     static List<String> storeFiles(Path top, List<String> paths) {
-        Map<String, Boolean> holdsIndex = new HashMap<>();
-        Set<String> topLevelStore = null;
+        Map<String, Set<String>> namesByDir = new HashMap<>();
         List<String> stores = new ArrayList<>();
         for (String path : paths) {
             int slash = path.lastIndexOf('/');
-            String dir = slash < 0 ? "" : path.substring(0, slash + 1);
-            if (!holdsIndex.computeIfAbsent(dir, candidate -> holdsIndex(top, candidate))) {
-                continue;
+            Set<String> names = namesByDir.computeIfAbsent(path.substring(0, slash + 1), dir -> storeNames(top, dir));
+            if (names.contains(path.substring(slash + 1))) {
+                stores.add(path);
             }
-            if (slash < 0) {
-                if (topLevelStore == null) {
-                    topLevelStore = topLevelStore(top);
-                }
-                if (!topLevelStore.contains(path)) {
-                    continue;
-                }
-            }
-            stores.add(path);
         }
         return stores;
     }
@@ -6628,22 +6624,21 @@ final class RepoGit {
                 || git(top, "cat-file", "-e", "HEAD:" + path).exitCode() == 0;
     }
 
-    private static boolean holdsIndex(Path top, String dir) {
+    /** Empty when {@code dir} holds no stored.rules in HEAD or the working tree. */
+    private static Set<String> storeNames(Path top, String dir) {
         String index = dir + FreezeStores.INDEX;
-        return Files.isRegularFile(top.resolve(index)) || git(top, "cat-file", "-e", "HEAD:" + index).exitCode() == 0;
-    }
-
-    private static Set<String> topLevelStore(Path top) {
-        Set<String> files = new TreeSet<>(Set.of(FreezeStores.INDEX));
-        Output committed = git(top, "show", "HEAD:" + FreezeStores.INDEX);
+        Set<String> names = new TreeSet<>();
+        Output committed = git(top, "show", "HEAD:" + index);
         if (committed.exitCode() == 0) {
-            files.addAll(StoreSnapshot.parseIndex(committed.text()).values());
+            names.add(FreezeStores.INDEX);
+            names.addAll(StoreSnapshot.parseIndex(committed.text()).values());
         }
-        Path current = top.resolve(FreezeStores.INDEX);
+        Path current = top.resolve(index);
         if (Files.isRegularFile(current)) {
-            files.addAll(StoreSnapshot.parseIndex(ModuleScan.read(current)).values());
+            names.add(FreezeStores.INDEX);
+            names.addAll(StoreSnapshot.parseIndex(ModuleScan.read(current)).values());
         }
-        return files;
+        return names;
     }
 
     private static String required(Path dir, String... arguments) {
@@ -6716,16 +6711,22 @@ final class ChangedStore {
     }
 
     static String refusal(String top, List<String> storePaths, Predicate<String> knownToGit) {
-        Set<String> pathspecs = new LinkedHashSet<>();
+        Set<String> stores = new LinkedHashSet<>();
         for (String path : storePaths) {
             int slash = path.lastIndexOf('/');
-            pathspecs.add(slash < 0 ? path : path.substring(0, slash));
+            stores.add(slash < 0 ? FreezeStores.INDEX : path.substring(0, slash));
         }
         String git = "git -C " + quoted(top);
-        List<String> restored = pathspecs.stream().filter(knownToGit).toList();
-        String restore = restored.isEmpty() ? "" : git + " restore --staged --worktree -- " + quoted(restored) + "; ";
-        return String.join(", ", pathspecs) + ": the freeze store changed since HEAD; if an upgrade was interrupted,"
-                + " run: " + restore + git + " clean -fdq -- " + quoted(pathspecs);
+        Map<Boolean, List<String>> byKnown = storePaths.stream().collect(Collectors.partitioningBy(knownToGit));
+        List<String> commands = new ArrayList<>();
+        if (!byKnown.get(true).isEmpty()) {
+            commands.add(git + " restore --staged --worktree -- " + quoted(byKnown.get(true)));
+        }
+        if (!byKnown.get(false).isEmpty()) {
+            commands.add(git + " clean -fq -- " + quoted(byKnown.get(false)));
+        }
+        return String.join(", ", stores) + ": the freeze store changed since HEAD; if an upgrade was interrupted,"
+                + " run: " + String.join("; ", commands);
     }
 
     private static String quoted(Collection<String> paths) {
@@ -6917,15 +6918,28 @@ final class UpgradeCheck {
         }
         out.println("to: " + CorralSetup.VERSION);
         EffectiveConfigs configs = EffectiveConfigs.of(query);
+        Set<Path> snapshotted = FreezeStores.findAll(repo);
+        List<String> unsnapshotted = new ArrayList<>();
         for (Module module : modules) {
             try {
-                out.println("store: " + module.name() + " " + RepoGit.relative(top, configs.of(module).storeDir()));
+                Path store = configs.of(module).storeDir();
+                String path = RepoGit.relative(top, store);
+                out.println("store: " + module.name() + " " + path);
+                if (!snapshotted.contains(store)) {
+                    unsnapshotted.add("error: " + module.name() + "'s store " + path + " is in build output or"
+                            + " outside every module directory, so upgrade could not put it back after a failed"
+                            + " re-freeze; move it into the module's directory and point freeze.store.default.path"
+                            + " in archunit.properties at it");
+                }
             } catch (SetupException e) {
                 failures.add("failed: " + e.getMessage());
             }
         }
         if (!failures.isEmpty()) {
             return Upgrade.finish(failures, List.of(log), 1, out);
+        }
+        if (!unsnapshotted.isEmpty()) {
+            return Upgrade.finish(unsnapshotted, List.of(log), 2, out);
         }
         Map<String, String> archunit = new TreeMap<>();
         for (Module module : modules) {
@@ -6986,10 +7000,8 @@ final class Upgrade {
         Repo repo = Repo.load(args.repo(), args.option("build"));
         List<ArchitectureTest> tests = UpgradeCheck.wiredTests(repo);
         Map<Path, StoreSnapshot> snapshots = new LinkedHashMap<>();
-        for (Module module : repo.modules()) {
-            for (Path dir : FreezeStores.find(repo, module)) {
-                snapshots.put(dir, StoreSnapshot.of(dir));
-            }
+        for (Path dir : FreezeStores.findAll(repo)) {
+            snapshots.put(dir, StoreSnapshot.of(dir));
         }
         int exit;
         try {
@@ -7131,6 +7143,7 @@ final class UpgradeGate {
 
     private static final Pattern IMPORT_LINE =
             Pattern.compile("^\\s*import\\s+(?:static\\s+)?([\\w.]+?)(?:\\.\\*)?(?:\\s+as\\s+\\w+)?\\s*;?\\s*$");
+    private static final String TEXT_BLOCK_QUOTES = "\"\"\"";
     private static final String CORRAL_CLASS_PREFIX = "io.github.milczekt1.corral.";
     private static final String ARCHUNIT_CLASS_PREFIX = "com.tngtech.archunit.";
     private static final Set<String> KEPT_CORRAL_KEYS =
@@ -7224,7 +7237,18 @@ final class UpgradeGate {
     }
 
     private static List<String> withoutCorralImports(String text) {
-        return text.lines().filter(line -> !corralImportOrBlank(line)).toList();
+        List<String> kept = new ArrayList<>();
+        boolean inTextBlock = false;
+        for (String line : text.lines().toList()) {
+            if (inTextBlock || !corralImportOrBlank(line)) {
+                kept.add(line);
+            }
+            // A Java text block and a Kotlin raw string both open and close with """; inside one, a line is content.
+            if ((line.split(TEXT_BLOCK_QUOTES, -1).length - 1) % 2 == 1) {
+                inTextBlock = !inTextBlock;
+            }
+        }
+        return kept;
     }
 
     private static boolean corralImportOrBlank(String line) {

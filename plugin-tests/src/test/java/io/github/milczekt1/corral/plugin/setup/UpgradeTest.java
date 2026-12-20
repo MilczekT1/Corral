@@ -66,29 +66,32 @@ class UpgradeTest {
     void aStoreAnInterruptedUpgradeLeftIsNamedBeforeTheMissingProof() throws IOException {
         Path repo = storeRepo("it's interrupted");
         FixtureRepo.write(repo.resolve(STORE).resolve("corral.a"), "a re-frozen violation\n");
+        FixtureRepo.write(repo.resolve(STORE).resolve("stored.rules"), "corral.a=corral.a\ncorral.new=corral.new\n");
         FixtureRepo.write(repo.resolve(STORE).resolve("corral.new"), "a seeded violation\n");
+        FixtureRepo.write(repo.resolve(STORE).resolve("notes.txt"), "not part of the store\n");
         FixtureRepo.write(repo.resolve("pom.xml"), BUMPED_POM);
 
         SetupProgram.Result result = SetupProgram.run("upgrade", repo.toString());
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
         assertThat(result.lines()).containsExactly("error: " + STORE + INTERRUPTED + "git -C " + quoted(repo)
-                + " restore --staged --worktree -- '" + STORE + "'; git -C " + quoted(repo) + " clean -fdq -- '"
-                + STORE + "'");
+                + " restore --staged --worktree -- '" + STORE + "/corral.a' '" + STORE + "/stored.rules'; git -C "
+                + quoted(repo) + " clean -fq -- '" + STORE + "/corral.new'");
         shell(temp, restoreCommand(result));
-        assertThat(FixtureRepo.gitStatus(repo)).isEqualTo(" M pom.xml\n");
+        assertThat(FixtureRepo.gitStatus(repo)).isEqualTo(" M pom.xml\n?? " + STORE + "/notes.txt\n");
     }
 
     @Test
     void upgradeCheckNamesTheRestoreCommandForAChangedStore() {
         Path repo = storeRepo("check");
+        FixtureRepo.write(repo.resolve(STORE).resolve("stored.rules"), "corral.a=corral.a\ncorral.new=corral.new\n");
         FixtureRepo.write(repo.resolve(STORE).resolve("corral.new"), "a seeded violation\n");
 
         SetupProgram.Result result = SetupProgram.run("upgrade-check", repo.toString());
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
         assertThat(result.output()).startsWith("error: commit or stash your changes first: " + STORE
-                + "/corral.new; " + STORE + INTERRUPTED + "git -C ");
+                + "/stored.rules, " + STORE + "/corral.new; " + STORE + INTERRUPTED + "git -C ");
         shell(temp, restoreCommand(result));
         assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
     }
@@ -107,7 +110,7 @@ class UpgradeTest {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
         assertThat(result.output()).contains("error: services/shop/" + STORE + INTERRUPTED,
-                "git -C " + quoted(top) + " restore --staged --worktree -- 'services/shop/" + STORE + "'");
+                "git -C " + quoted(top) + " restore --staged --worktree -- 'services/shop/" + STORE + "/corral.a'");
         shell(build, restoreCommand(result));
         assertThat(FixtureRepo.gitStatus(top)).isEmpty();
     }

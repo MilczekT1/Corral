@@ -84,6 +84,23 @@ class UpgradeGateTest {
     }
 
     @Test
+    void aCorralImportLineOrABlankLineInsideATextBlockIsContent() {
+        String before = "class A {\n    String s = \"\"\"\n        import io.github.milczekt1.corral.Old;\n\n"
+                + "        \"\"\";\n}\n";
+
+        assertThat(problems(changed("A.java", before, before.replace("corral.Old", "corral.New")))).hasSize(1);
+        assertThat(problems(changed("A.java", before, before.replace("Old;\n\n", "Old;\n")))).hasSize(1);
+    }
+
+    @Test
+    void aBlankLineAfterAClosedTextBlockOrAOneLineRawStringIsNotContent() {
+        assertThat(problems(changed("A.java", "class A {\n    String s = \"\"\"\n        x\"\"\";\n\n    int b;\n}\n",
+                "class A {\n    String s = \"\"\"\n        x\"\"\";\n    int b;\n}\n"))).isEmpty();
+        assertThat(problems(changed("A.kt", "val s = \"\"\"x\"\"\"\n\nclass A\n", "val s = \"\"\"x\"\"\"\nclass A\n")))
+                .isEmpty();
+    }
+
+    @Test
     void aVersionThatOnlyContainsTheOldOneIsRefused() {
         assertThat(problems(changed("pom.xml", "<version>10.5.0</version>\n", "<version>10.6.0</version>\n")))
                 .hasSize(1);

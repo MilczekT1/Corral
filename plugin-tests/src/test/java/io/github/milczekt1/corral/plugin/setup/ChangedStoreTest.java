@@ -14,26 +14,26 @@ class ChangedStoreTest {
     }
 
     @Test
-    void namesEachStoreDirectoryOnceAndRunsGitFromTheTopLevel() {
+    void namesEachStoreDirectoryOnceAndRestoresOnlyItsFilesFromTheTopLevel() {
         assertThat(refusal("/work/it's", List.of("core/archunit_store/stored.rules", "core/archunit_store/corral.a",
                 "app/archunit_store/corral.b"), path -> true)).isEqualTo(
                 "core/archunit_store, app/archunit_store: the freeze store changed since HEAD; if an upgrade was"
                         + " interrupted, run: git -C '/work/it'\\''s' restore --staged --worktree --"
-                        + " 'core/archunit_store' 'app/archunit_store'; git -C '/work/it'\\''s' clean -fdq --"
-                        + " 'core/archunit_store' 'app/archunit_store'");
+                        + " 'core/archunit_store/stored.rules' 'core/archunit_store/corral.a'"
+                        + " 'app/archunit_store/corral.b'");
     }
 
     @Test
-    void aStoreGitDoesNotKnowIsOnlyCleaned() {
+    void aFileGitDoesNotKnowIsOnlyCleaned() {
         assertThat(refusal("/work", List.of("new_store/stored.rules"), path -> false))
-                .endsWith("run: git -C '/work' clean -fdq -- 'new_store'");
+                .endsWith("run: git -C '/work' clean -fq -- 'new_store/stored.rules'");
     }
 
     @Test
-    void aTopLevelStoreIsNamedByItsFiles() {
+    void aTopLevelStoreIsNamedByItsIndex() {
         assertThat(refusal("/work", List.of("stored.rules", "corral.b"), path -> path.equals("stored.rules")))
-                .isEqualTo("stored.rules, corral.b: the freeze store changed since HEAD; if an upgrade was"
-                        + " interrupted, run: git -C '/work' restore --staged --worktree -- 'stored.rules';"
-                        + " git -C '/work' clean -fdq -- 'stored.rules' 'corral.b'");
+                .isEqualTo("stored.rules: the freeze store changed since HEAD; if an upgrade was interrupted, run:"
+                        + " git -C '/work' restore --staged --worktree -- 'stored.rules';"
+                        + " git -C '/work' clean -fq -- 'corral.b'");
     }
 }

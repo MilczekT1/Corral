@@ -134,18 +134,21 @@ class RepoGitTest {
     }
 
     @Test
-    void aStoreFileIsOneBesideAStoredRulesFileInHeadOrTheWorkingTree() {
+    void aStoreFileIsAStoredRulesFileOrOneItNamesInHeadOrTheWorkingTree() {
         Path repo = temp.resolve("stores");
-        FixtureRepo.write(repo.resolve("committed/stored.rules"), "index\n");
+        FixtureRepo.write(repo.resolve("committed/stored.rules"), "rule=abc\n");
         FixtureRepo.write(repo.resolve("committed/abc"), "violation\n");
+        FixtureRepo.write(repo.resolve("committed/pom.xml"), "<project/>\n");
         FixtureRepo.init(repo);
-        FixtureRepo.write(repo.resolve("created/stored.rules"), "index\n");
+        FixtureRepo.write(repo.resolve("created/stored.rules"), "rule=def\n");
         FixtureRepo.write(repo.resolve("created/def"), "violation\n");
         FixtureRepo.write(repo.resolve("plain/file"), "x\n");
         Path top = topLevel(repo);
 
+        assertThat(isStoreFile(top, "committed/stored.rules")).isTrue();
         assertThat(isStoreFile(top, "committed/abc")).isTrue();
         assertThat(isStoreFile(top, "created/def")).isTrue();
+        assertThat(isStoreFile(top, "committed/pom.xml")).isFalse();
         assertThat(isStoreFile(top, "plain/file")).isFalse();
     }
 

@@ -77,6 +77,8 @@ On exit 2, report the `error:` line and end. It refuses:
 - a repository with no module below this plugin's version (`already on Corral <version>`): nothing to
   upgrade, or the bump is already committed. This skill runs before the bump, on the person's own
   branch;
+- a module whose store is in build output or outside every module directory: `upgrade` could not put
+  it back after a failed re-freeze. The line says where the store must move;
 - a directory outside git: upgrade needs one.
 
 On exit 1 the tree is red. Report each line with what it means, say the fix comes first, in its own
