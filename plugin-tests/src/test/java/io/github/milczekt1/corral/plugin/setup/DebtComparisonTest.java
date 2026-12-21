@@ -111,6 +111,14 @@ class DebtComparisonTest {
     }
 
     @Test
+    void anEscapedMultiLineViolationIsPaidAsOne() throws IOException {
+        Path head = store("head", RULE, "cycle part one\\\n  part two\nplain\n");
+        Path now = store("now", RULE, "plain\n");
+
+        assertThat(compare(head, now)).containsExactly("corral.x PAID 2 -> 1 moved 0");
+    }
+
+    @Test
     void aDeletedFileAndAnEmptyFileMeanZero() throws IOException {
         Path head = store("head", RULE, "a\nb\n", "corral.y", "c\n");
         Path deleted = store("deleted", RULE, null, "corral.y", "");

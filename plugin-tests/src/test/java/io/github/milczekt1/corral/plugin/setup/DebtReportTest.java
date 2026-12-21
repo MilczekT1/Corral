@@ -37,6 +37,11 @@ class DebtReportTest {
     }
 
     @SuppressWarnings("unchecked")
+    private static List<String> split(String storeFileText) {
+        return (List<String>) SetupProgram.call("Violations", "split", new Class<?>[] {String.class}, storeFileText);
+    }
+
+    @SuppressWarnings("unchecked")
     private static Map<String, Map<String, List<String>>> modules(Object... moduleAndKeys) {
         Map<String, Map<String, List<String>>> byModule = new LinkedHashMap<>();
         for (int i = 0; i < moduleAndKeys.length; i += 3) {
@@ -92,5 +97,16 @@ class DebtReportTest {
                 "file: app com/acme/app/Main.java 1",
                 "file: core com/acme/core/Inventory.java 2",
                 "file: core com/acme/core/Pricing.java 1");
+    }
+
+    @Test
+    void anEscapedMultiLineViolationCountsOnceInOneFile() {
+        List<String> violations = split("Slice pricing calls slice ledger in a cycle:\\\n"
+                + "  Method <com.acme.core.Pricing.m()> calls method <com.acme.core.Ledger.n()> in (Pricing.java:4)\\\n"
+                + "  Method <com.acme.core.Ledger.n()> calls method <com.acme.core.Pricing.m()> in (Ledger.java:9)\n");
+        Map<String, Map<String, List<String>>> byModule = modules("core", "corral.x", violations);
+
+        assertThat(lines(rows(byModule), 0)).first().isEqualTo("debt: corral.x 1 in 1 file (core 1)");
+        assertThat(files(byModule, "corral.x")).containsExactly("file: core com/acme/core/Pricing.java 1");
     }
 }

@@ -287,7 +287,7 @@ class RepoGitTest {
     }
 
     @Test
-    void storeDirsAtHeadAndAtHeadReadFromTheTopLevel() throws IOException {
+    void storeDirsAtHeadAndAtHeadReadFromTheTopLevel() {
         Path repo = temp.resolve("repo");
         Path store = repo.resolve("build root/core/archunit_store");
         FixtureRepo.write(store.resolve("stored.rules"), "rule.a=rule.a\nrule.b=rule.b\n");
@@ -295,9 +295,8 @@ class RepoGitTest {
         FixtureRepo.write(store.resolve("rule.b"), "three\n");
         FixtureRepo.write(repo.resolve("build root/core/Main.java"), "class Main { }\n");
         FixtureRepo.init(repo);
-        try (var walk = Files.walk(store)) {
-            walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> path.toFile().delete());
-        }
+        FixtureRepo.deleteTree(store);
+        assertThat(store).doesNotExist();
         Path top = topLevel(repo);
 
         @SuppressWarnings("unchecked")
@@ -367,6 +366,33 @@ class RepoGitTest {
 
         assertThat(renames).isEqualTo(Map.of("com.acme.Foo", "com.acme.FooTest"));
         assertThat(git(repo, "diff", "--cached", "--name-only")).isEqualTo(staged).isEqualTo("tracked.txt\n");
+    }
+
+    @Test
+    void aCleanTreeHasNoClassRenamesAndIsNotHashed() throws IOException {
+        Path repo = temp.resolve("clean");
+        Path foo = repo.resolve("src/com/acme/Foo.java");
+        FixtureRepo.write(foo, javaClass("com.acme", "Foo"));
+        FixtureRepo.write(repo.resolve(".gitattributes"), "*.java filter=failing\n");
+        // Do not drop this: git status hashes a file modified in the same second as its index was written.
+        Files.setLastModifiedTime(foo, FileTime.fromMillis(Files.getLastModifiedTime(foo).toMillis() - 60_000));
+        FixtureRepo.init(repo);
+        // Git runs a required clean filter whenever it hashes a file, and this one always fails.
+        git(repo, "config", "filter.failing.clean", "false");
+        git(repo, "config", "filter.failing.required", "true");
+
+        assertThat(classRenames(topLevel(repo))).isEmpty();
+    }
+
+    @Test
+    void aModifiedSourceFileIsNoClassRename() {
+        Path repo = temp.resolve("modified");
+        Path foo = repo.resolve("src/com/acme/Foo.java");
+        FixtureRepo.write(foo, javaClass("com.acme", "Foo"));
+        FixtureRepo.init(repo);
+        FixtureRepo.edit(foo, source -> source.replace("return 2;", "return 3;"));
+
+        assertThat(classRenames(topLevel(repo))).isEmpty();
     }
 
     @Test

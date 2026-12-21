@@ -1643,9 +1643,7 @@ final class Build {
             systemProperties.forEach((key, value) -> args.add("-D" + key + "=" + value));
             return mavenQuery(repo, args);
         }
-        return gradleOutput(repo, runGradle(repo.root(), repo.wrapper(),
-                testScript(testClasses, systemProperties) + QUERY_SCRIPT, List.of("--no-build-cache", "--continue"),
-                List.of("test", "corralSetupQuery")));
+        return gradleTestsAndQuery(repo, testClasses, systemProperties);
     }
 
     static ClasspathQuery runAllTestsAndQuery(Repo repo, Map<String, String> systemProperties) {
@@ -1654,8 +1652,13 @@ final class Build {
             systemProperties.forEach((key, value) -> args.add("-D" + key + "=" + value));
             return mavenQuery(repo, args);
         }
+        return gradleTestsAndQuery(repo, List.of(), systemProperties);
+    }
+
+    private static ClasspathQuery gradleTestsAndQuery(Repo repo, List<String> testClasses,
+            Map<String, String> systemProperties) {
         return gradleOutput(repo, runGradle(repo.root(), repo.wrapper(),
-                testScript(List.of(), systemProperties) + QUERY_SCRIPT, List.of("--no-build-cache", "--continue"),
+                testScript(testClasses, systemProperties) + QUERY_SCRIPT, List.of("--no-build-cache", "--continue"),
                 List.of("test", "corralSetupQuery")));
     }
 
@@ -4164,7 +4167,7 @@ final class Detect {
     private static final Set<String> SUREFIRE_PLATFORM = Set.of(JUNIT_PLATFORM_ENGINE,
             "org.junit.platform:junit-platform-commons", "org.junit.jupiter:junit-jupiter-api");
     static final String ARCHUNIT = "com.tngtech.archunit:archunit";
-    private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)", Pattern.MULTILINE);
+    static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)", Pattern.MULTILINE);
     private static final int MIN_JAVA = 17;
     private static final String MIN_ARCHUNIT = "1.5.0";
     private static final String IGNORE_PATTERNS = "archunit_ignore_patterns.txt";
@@ -5393,27 +5396,26 @@ final class DebtComparison {
 
     private static DebtChange compare(String key, List<String> head, List<String> now,
             Map<String, String> classRenames) {
-        Map<String, Integer> renamedHead = new HashMap<>();
-        Map<String, Integer> changedHead = new HashMap<>();
+        List<String> renamed = new ArrayList<>();
+        List<String> changedByRenames = new ArrayList<>();
         for (String violation : head) {
-            String renamed = DebtLines.renamed(violation, classRenames);
-            String normalized = StoreChanges.normalize(renamed);
-            renamedHead.merge(normalized, 1, Integer::sum);
-            if (!renamed.equals(violation)) {
-                changedHead.merge(normalized, 1, Integer::sum);
+            String renamedViolation = DebtLines.renamed(violation, classRenames);
+            renamed.add(renamedViolation);
+            if (!renamedViolation.equals(violation)) {
+                changedByRenames.add(renamedViolation);
             }
         }
-        Map<String, Integer> current = new HashMap<>();
-        now.forEach(violation -> current.merge(StoreChanges.normalize(violation), 1, Integer::sum));
+        Map<String, Long> renamedHead = StoreChanges.multiset(renamed);
+        Map<String, Long> changedHead = StoreChanges.multiset(changedByRenames);
         boolean gained = false;
-        int moved = 0;
-        for (Map.Entry<String, Integer> entry : current.entrySet()) {
-            int held = renamedHead.getOrDefault(entry.getKey(), 0);
+        long moved = 0;
+        for (Map.Entry<String, Long> entry : StoreChanges.multiset(now).entrySet()) {
+            long held = renamedHead.getOrDefault(entry.getKey(), 0L);
             gained |= entry.getValue() > held;
-            moved += Math.min(Math.min(entry.getValue(), held), changedHead.getOrDefault(entry.getKey(), 0));
+            moved += Math.min(Math.min(entry.getValue(), held), changedHead.getOrDefault(entry.getKey(), 0L));
         }
         DebtKind kind = gained ? DebtKind.GAINED : now.size() < head.size() ? DebtKind.PAID : DebtKind.UNCHANGED;
-        return new DebtChange(key, kind, head.size(), now.size(), moved);
+        return new DebtChange(key, kind, head.size(), now.size(), (int) moved);
     }
 }
 
@@ -5551,12 +5553,12 @@ final class Store {
         Map<String, List<String>> stored = new TreeMap<>();
         for (String id : fileNames.stringPropertyNames()) {
             Path file = storeDir.resolve(fileNames.getProperty(id).strip());
-            stored.put(id, Files.isRegularFile(file) ? nonBlankLines(file) : List.of());
+            stored.put(id, Files.isRegularFile(file) ? violationsIn(file) : List.of());
         }
         return Optional.of(stored);
     }
 
-    private static List<String> nonBlankLines(Path file) {
+    private static List<String> violationsIn(Path file) {
         try {
             return Violations.split(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
         } catch (IOException e) {
@@ -6585,7 +6587,7 @@ record StoreSnapshot(Path dir, Map<String, byte[]> files) {
                 .allMatch(entry -> Arrays.equals(entry.getValue(), other.files.get(entry.getKey())));
     }
 
-    /** Every key of the index with its violation lines; a key whose file is missing has none. */
+    /** Every key of the index with its violations; a key whose file is missing has none. */
     Map<String, List<String>> violations() {
         Map<String, List<String>> violations = new TreeMap<>();
         index().forEach((key, file) -> {
@@ -6640,7 +6642,7 @@ final class StoreChanges {
         return INDEX.matcher(withoutLines).replaceAll(Matcher.quoteReplacement("$"));
     }
 
-    private static Map<String, Long> multiset(List<String> violations) {
+    static Map<String, Long> multiset(List<String> violations) {
         return violations.stream().map(StoreChanges::normalize)
                 .collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
     }
@@ -6790,7 +6792,6 @@ final class RepoGit {
 
     private static final int GIT_TIMEOUT_SECONDS = 30;
     private static final List<String> REPOSITORY_OVERRIDES = List.of("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE");
-    private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)", Pattern.MULTILINE);
 
     private RepoGit() {
     }
@@ -6882,7 +6883,7 @@ final class RepoGit {
         return dirs;
     }
 
-    /** The bytes of {@code path} in HEAD, or null when HEAD has no such file. */
+    /** The bytes of {@code path} in HEAD; null when git cannot show them, whether HEAD lacks the file or git failed. */
     static byte[] showAtHead(Path top, String path) {
         Output output = git(top, "show", "HEAD:" + path);
         return output.exitCode() == 0 ? output.bytes() : null;
@@ -6893,6 +6894,9 @@ final class RepoGit {
      * untracked files included; the person's index is left as it is.
      */
     static Map<String, String> classRenames(Path top) {
+        if (changedPaths(top).stream().noneMatch(path -> isSource(path) && deletedSinceHead(top, path))) {
+            return Map.of();
+        }
         Path index = null;
         try {
             index = Files.createTempFile("corral-renames-", ".index").toAbsolutePath();
@@ -6926,11 +6930,14 @@ final class RepoGit {
         return path.endsWith(".java") || path.endsWith(".kt");
     }
 
-    /** The source's package declaration, if any, and the file's base name. */
+    private static boolean deletedSinceHead(Path top, String path) {
+        return !Files.exists(top.resolve(path)) && git(top, "cat-file", "-e", "HEAD:" + path).exitCode() == 0;
+    }
+
     private static String className(String path, String source) {
         String file = path.substring(path.lastIndexOf('/') + 1);
         String simpleName = file.substring(0, file.lastIndexOf('.'));
-        Matcher declaration = PACKAGE.matcher(source);
+        Matcher declaration = Detect.PACKAGE.matcher(source);
         return declaration.find() ? declaration.group(1) + "." + simpleName : simpleName;
     }
 
@@ -7432,9 +7439,18 @@ final class DebtCheck {
             beforeBuild.put(store, now);
             for (DebtChange change : DebtComparison.of(head, now, classRenames)) {
                 String key = change.key();
-                refusal(change.kind()).ifPresent(what -> refused.add("error: " + label + " " + key + ": " + what
-                        + "; run: " + ChangedStore.restoreCommands(top.toString(),
-                                keyFiles(store, key, head, now, changedPaths), knownToGit)));
+                refusal(change.kind()).ifPresent(what -> {
+                    List<String> files = keyFiles(store, key, head, now, changedPaths);
+                    String remedy;
+                    if (!files.isEmpty()) {
+                        remedy = what + "; run: " + ChangedStore.restoreCommands(top.toString(), files, knownToGit);
+                    } else if (change.kind() == DebtKind.GAINED) {
+                        remedy = "the freeze store still names a renamed class; run debt-rename, then the build";
+                    } else {
+                        remedy = what;
+                    }
+                    refused.add("error: " + label + " " + key + ": " + remedy);
+                });
                 if (change.kind() == DebtKind.PAID) {
                     paid.add("paid: " + label + " " + key + " " + change.before() + " -> " + change.after());
                 }

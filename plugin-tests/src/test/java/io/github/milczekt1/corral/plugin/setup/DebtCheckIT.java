@@ -10,7 +10,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -32,6 +31,8 @@ class DebtCheckIT {
     private static final String RESTORE = " restore --staged --worktree -- ";
     private static final String NOTE = "note: solved violations are still stored; run the build with store writes"
             + " allowed, then debt-check again";
+    private static final String RENAMED_CLASS_STORED =
+            ": the freeze store still names a renamed class; run debt-rename, then the build";
     private static final String TEAM_RULE_KEY = "team.no-system-out";
     private static final String TEAM_RULE_TEST = "core/src/test/java/com/acme/core/TeamRulesTest.java";
     private static final String TEAM_RULE = """
@@ -171,14 +172,11 @@ class DebtCheckIT {
     }
 
     @Test
-    void aDeletedStoreDirectoryIsRefused() throws IOException {
+    void aDeletedStoreDirectoryIsRefused() {
         Path repo = seededRepo("maven-shared");
         String file = FixtureRepo.storeFile(repo, CORE_STORE, SYSTEM_OUT);
-        try (Stream<Path> paths = Files.walk(repo.resolve(CORE_STORE))) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                Files.delete(path);
-            }
-        }
+        FixtureRepo.deleteTree(repo.resolve(CORE_STORE));
+        assertThat(repo.resolve(CORE_STORE)).doesNotExist();
 
         Result result = check(repo);
 
@@ -304,7 +302,21 @@ class DebtCheckIT {
     }
 
     @Test
-    void withoutDebtRenameTheMovedLineIsRefused() {
+    void aRenameWithoutDebtRenameOrTheBuildSaysToRunBoth() {
+        Path repo = PricingChecksFixture.seeded();
+        PricingChecksFixture.rename(repo);
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.lines()).as(result.output()).contains(
+                "error: core " + PricingChecksFixture.NO_THREAD_SLEEP + RENAMED_CLASS_STORED,
+                "error: core " + PricingChecksFixture.CLASS_NAMES + RENAMED_CLASS_STORED);
+        assertThat(result.lines()).noneMatch(line -> line.strip().endsWith("run:"));
+    }
+
+    @Test
+    void withoutDebtRenameTheMovedLineFailsTheBuild() {
         Path repo = PricingChecksFixture.seeded();
         PricingChecksFixture.rename(repo);
 

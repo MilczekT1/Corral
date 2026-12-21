@@ -3,11 +3,7 @@ package io.github.milczekt1.corral.plugin.setup;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -22,25 +18,14 @@ class DebtReportIT {
     private static Path repo;
 
     @BeforeAll
-    static void seededRepo() throws IOException {
+    static void seededRepo() {
         FixtureRepo.assertFreshCorralInstalled();
         repo = FixtureRepo.copy("maven-shared", VERSION);
         Result seeded = SetupProgram.runProcess(repo, Map.of(), "seed", repo.toString());
         assertThat(seeded.exitCode()).as(seeded.output()).isZero();
         FixtureRepo.commit(repo);
-        for (Path reports : FixtureRepo.directoriesNamed(repo, "surefire-reports")) {
-            deleteTree(reports);
-        }
-    }
-
-    private static void deleteTree(Path directory) throws IOException {
-        try (Stream<Path> paths = Files.walk(directory)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
-                Files.delete(path);
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        FixtureRepo.directoriesNamed(repo, "surefire-reports").forEach(FixtureRepo::deleteTree);
+        assertThat(FixtureRepo.directoriesNamed(repo, "surefire-reports")).isEmpty();
     }
 
     private static Result report(String... options) {
