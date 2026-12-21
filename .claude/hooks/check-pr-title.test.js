@@ -1,7 +1,11 @@
 const test = require('node:test');
+const { after } = require('node:test');
+const { execFileSync, spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
 const assert = require('node:assert/strict');
 const os = require('node:os');
-const { titleProblems, titleOf, baseOf, touchesPlugin, scopeProblems, changedFiles } = require('./check-pr-title');
+const { titleProblems, titleOf, baseOf, headRefOf, workDir, touchesPlugin, scopeProblems, changedFiles } = require('./check-pr-title');
 
 test('accepts a specific imperative title', () => assert.deepEqual(
   titleProblems('fix!: Print a source location on every violation line'), []));
@@ -48,4 +52,55 @@ test('a capitalised plugin scope is blocked either way', () => {
 });
 test('an unparsable title adds no scope problem', () => assert.deepEqual(scopeProblems('Add X', true), []));
 
-test('changedFiles outside a git repo is null', () => assert.equal(changedFiles(os.tmpdir(), 'main'), null));
+test('changedFiles outside a git repo is null', () => assert.equal(changedFiles(os.tmpdir(), 'main', 'HEAD'), null));
+
+test('a plural plugin scope is blocked', () => assert.match(scopeProblems('feat(plugins): Add X', true).join(), /exactly as `\(plugin\)`/));
+
+test('head defaults to HEAD', () => assert.equal(headRefOf('gh pr create -t "a: B"'), 'HEAD'));
+test('reads --head as its pushed branch', () => assert.equal(headRefOf('gh pr create --head feat/x -t "a: B"'), 'origin/feat/x'));
+test('reads -H', () => assert.equal(headRefOf("gh pr create -H 'feat/x' -t 'a: B'"), 'origin/feat/x'));
+test('cannot read a fork head', () => assert.equal(headRefOf('gh pr create --head me:feat/x -t "a: B"'), null));
+test('cannot read a head from a variable', () => assert.equal(headRefOf('gh pr create --head "$H" -t "a: B"'), null));
+
+test('work dir is the cwd without a cd', () => assert.equal(workDir('gh pr create -t "a: B"', '/r'), '/r'));
+test('work dir follows an absolute cd', () => assert.equal(workDir('cd /w && gh pr create -t "a: B"', '/r'), '/w'));
+test('work dir follows relative cds in order', () => assert.equal(workDir('cd a && pushd "b c" && gh pr create -t "a: B"', '/r'), '/r/a/b c'));
+test('cannot read a cd to a variable, home or back', () => {
+  assert.equal(workDir('cd "$D" && gh pr create -t "a: B"', '/r'), null);
+  assert.equal(workDir('cd ~/w && gh pr create -t "a: B"', '/r'), null);
+  assert.equal(workDir('cd - && gh pr create -t "a: B"', '/r'), null);
+  assert.equal(workDir('cd && gh pr create -t "a: B"', '/r'), null);
+});
+
+const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'check-pr-title-'));
+after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+const pluginBranch = path.join(fixture, 'plugin-branch');
+const mainCheckout = path.join(fixture, 'main');
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...args], { cwd, stdio: 'ignore' });
+fs.mkdirSync(path.join(pluginBranch, 'plugins'), { recursive: true });
+git(pluginBranch, 'init', '-q', '-b', 'main');
+git(pluginBranch, 'commit', '-q', '--no-verify', '--allow-empty', '-m', 'init');
+git(pluginBranch, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+git(pluginBranch, 'checkout', '-q', '-b', 'feat/x');
+fs.writeFileSync(path.join(pluginBranch, 'plugins', 'skill.md'), 'x');
+git(pluginBranch, 'add', '.');
+git(pluginBranch, 'commit', '-q', '--no-verify', '-m', 'plugin');
+git(pluginBranch, 'update-ref', 'refs/remotes/origin/feat/x', 'HEAD');
+git(pluginBranch, 'worktree', 'add', '-q', mainCheckout, 'main');
+
+function runHook(cwd, command) {
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'check-pr-title.js')], { input: JSON.stringify({ cwd, tool_input: { command } }), encoding: 'utf8' });
+  return r.stdout;
+}
+
+test('changedFiles lists the branch changes', () => assert.deepEqual(changedFiles(pluginBranch, 'main', 'HEAD'), ['plugins/skill.md']));
+test('hook asks for the plugin scope on a plugin branch', () => assert.match(
+  runHook(pluginBranch, 'gh pr create --title "feat: Add a reduce-debt skill"'), /type\(plugin\): Subject/));
+test('hook rejects the plugin scope on a branch without plugin files', () => assert.match(
+  runHook(mainCheckout, 'gh pr create --title "feat(plugin): Add a reduce-debt skill"'), /nothing under/));
+test('hook checks the branch a cd moves to', () => assert.equal(
+  runHook(mainCheckout, `cd ${pluginBranch} && gh pr create --title "feat(plugin): Add a reduce-debt skill"`), ''));
+test('hook checks the --head branch', () => assert.equal(
+  runHook(mainCheckout, 'gh pr create --head feat/x --title "feat(plugin): Add a reduce-debt skill"'), ''));
+test('hook skips the scope check when the head cannot be read', () => assert.equal(
+  runHook(mainCheckout, 'gh pr create --head "$H" --title "feat(plugin): Add a reduce-debt skill"'), ''));

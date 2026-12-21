@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Blocks `gh pr create` when the title is not a Conventional Commit or would read badly as a
 // release-notes line. The notes print only the subject, without the type, so the
-// subject alone must say what was delivered or fixed. Also requires the `plugin` scope exactly when the
-// branch changes the Claude Code plugin, since the notes mark those PRs with "Plugin: ".
+// subject alone must say what was delivered or fixed. When the branch changes `plugins/`,
+// `plugin-tests/` or `.claude-plugin/` it also asks for a scope (`plugin` unless another is named), and
+// it rejects `plugin` on a branch that changes none of them.
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -76,8 +77,8 @@ function scopeProblems(title, pluginTouched) {
   const parsed = parseTitle(title);
   if (!parsed) return [];
   const { scope } = parsed;
-  if (scope !== 'plugin' && scope?.trim().toLowerCase() === 'plugin') {
-    return ['Write the scope exactly as `(plugin)`, lowercase, or the release notes will not mark it as plugin work.'];
+  if (scope !== 'plugin' && /^plugins?$/i.test(scope?.trim() ?? '')) {
+    return ['Write the scope exactly as `(plugin)`, singular and lowercase, or the release notes will not mark it as plugin work.'];
   }
   if (pluginTouched && scope === null) {
     return [`The branch changes files under ${PLUGIN_PATHS_TEXT}. Title plugin work \`type(plugin): Subject\`; if the plugin edit only follows a library change, name that change's scope instead, e.g. \`fix(sdk): Subject\`.`];
@@ -88,9 +89,9 @@ function scopeProblems(title, pluginTouched) {
   return [];
 }
 
-function changedFiles(cwd, base) {
+function changedFiles(cwd, base, head) {
   try {
-    const out = execFileSync('git', ['diff', '--name-only', '--no-renames', `origin/${base}...HEAD`], {
+    const out = execFileSync('git', ['diff', '--name-only', '--no-renames', `origin/${base}...${head}`], {
       cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
     });
     return out.split('\n').filter(Boolean);
@@ -117,9 +118,13 @@ const TOKEN = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|]+)`;
 // message mentioning `gh pr create` is not mistaken for one.
 const COMMAND_START = String.raw`(?:^|[;&|(\n]|\b(?:then|do|else)\s)\s*(?:\w+=\S*\s+)*`;
 
+function createStart(command) {
+  return new RegExp(COMMAND_START + String.raw`gh\s+pr\s+create\b`).exec(command)?.index ?? -1;
+}
+
 function createArgs(command) {
-  const start = new RegExp(COMMAND_START + String.raw`gh\s+pr\s+create\b`).exec(command);
-  return start ? command.slice(start.index) : undefined;
+  const start = createStart(command);
+  return start < 0 ? undefined : command.slice(start);
 }
 
 function flagToken(args, long, short) {
@@ -136,12 +141,37 @@ function titleOf(command) {
   return token === null ? null : unquote(token);
 }
 
-// Returns null when the base cannot be read literally.
+// Returns null when the command opens no PR or the base cannot be read literally.
 function baseOf(command) {
   const args = createArgs(command);
   if (args === undefined) return null;
   const token = flagToken(args, 'base', 'B');
   return token === null ? 'main' : unquote(token);
+}
+
+// `gh` does not push a --head branch, so the PR holds its pushed state, not the local branch.
+// Returns null when the command opens no PR or the head cannot be read literally or names a fork.
+function headRefOf(command) {
+  const args = createArgs(command);
+  if (args === undefined) return null;
+  const token = flagToken(args, 'head', 'H');
+  if (token === null) return 'HEAD';
+  const head = unquote(token);
+  return head === null || head.includes(':') ? null : `origin/${head}`;
+}
+
+const CD = new RegExp(COMMAND_START + String.raw`(?:cd|pushd)(?:[ \t]+` + TOKEN + String.raw`)?(?=[ \t]*(?:$|[;&|)\n]))`, 'g');
+
+// Follows each `cd`/`pushd` before `gh pr create`. Returns null when one cannot be read literally.
+function workDir(command, cwd) {
+  const start = createStart(command);
+  let dir = cwd;
+  for (const m of command.slice(0, Math.max(start, 0)).matchAll(CD)) {
+    const target = m[1] === undefined ? null : unquote(m[1]);
+    if (target === null || target === '-' || target.startsWith('~')) return null;
+    dir = path.resolve(dir, target);
+  }
+  return dir;
 }
 
 function deny(reason) {
@@ -163,7 +193,9 @@ if (require.main === module) {
   const parsed = parseTitle(title);
   if (parsed) {
     const base = baseOf(command);
-    const files = base === null ? null : changedFiles(input.cwd, base);
+    const head = headRefOf(command);
+    const dir = workDir(command, input.cwd ?? process.cwd());
+    const files = base === null || head === null || dir === null ? null : changedFiles(dir, base, head);
     if (files !== null) problems.push(...scopeProblems(title, touchesPlugin(files)));
   }
   if (problems.length) {
@@ -176,4 +208,4 @@ if (require.main === module) {
   process.exit(0);
 }
 
-module.exports = { titleProblems, titleOf, baseOf, touchesPlugin, scopeProblems, changedFiles };
+module.exports = { titleProblems, titleOf, baseOf, headRefOf, workDir, touchesPlugin, scopeProblems, changedFiles };
