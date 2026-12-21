@@ -158,9 +158,10 @@ anti-fix text names a dodge the predicate does not actually catch, say so explic
 
 ## Conventions
 
-Conventional Commits, capitalised subject, imperative mood (`feat: Add SpringRules with ...`). Every
-change lands on `main` via a squash-merged PR, so the PR title becomes the commit message. `main`
-requires linear history and resolved conversations.
+Conventional Commits, capitalised subject, imperative mood (`feat: Add SpringRules with ...`); a
+change to the plugin (`plugins/`, `plugin-tests/`, `.claude-plugin/`) takes the `plugin` scope
+(`feat(plugin): ...`). Every change lands on `main` via a squash-merged PR, so the PR title becomes
+the commit message. `main` requires linear history and resolved conversations.
 
 Rule classes end in `Rule` so they never collide with the `*Test` convention their tests follow.
 

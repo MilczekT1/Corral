@@ -1,13 +1,18 @@
 #!/usr/bin/env node
 // Blocks `gh pr create` when the title is not a Conventional Commit or would read badly as a
 // release-notes line. The notes print only the subject, without the type, so the
-// subject alone must say what was delivered or fixed.
+// subject alone must say what was delivered or fixed. Also requires the `plugin` scope exactly when the
+// branch changes the Claude Code plugin, since the notes mark those PRs with "Plugin: ".
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const { parseTitle } = require(path.join(__dirname, '..', '..', '.github', 'scripts', 'pr-text'));
 
 const MAX_SUBJECT = 72;
+
+const PLUGIN_PATHS = ['plugins/', 'plugin-tests/', '.claude-plugin/'];
+const PLUGIN_PATHS_TEXT = '`plugins/`, `plugin-tests/` or `.claude-plugin/`';
 
 const SECTION = {
   feat: 'New Features',
@@ -63,6 +68,37 @@ function titleProblems(title) {
   return problems;
 }
 
+function touchesPlugin(files) {
+  return files.some((f) => PLUGIN_PATHS.some((prefix) => f.startsWith(prefix)));
+}
+
+function scopeProblems(title, pluginTouched) {
+  const parsed = parseTitle(title);
+  if (!parsed) return [];
+  const { scope } = parsed;
+  if (scope !== 'plugin' && scope?.trim().toLowerCase() === 'plugin') {
+    return ['Write the scope exactly as `(plugin)`, lowercase, or the release notes will not mark it as plugin work.'];
+  }
+  if (pluginTouched && scope === null) {
+    return [`The branch changes files under ${PLUGIN_PATHS_TEXT}. Title plugin work \`type(plugin): Subject\`; if the plugin edit only follows a library change, name that change's scope instead, e.g. \`fix(sdk): Subject\`.`];
+  }
+  if (!pluginTouched && scope === 'plugin') {
+    return [`The title says \`(plugin)\`, but nothing under ${PLUGIN_PATHS_TEXT} changed on this branch. Drop the scope.`];
+  }
+  return [];
+}
+
+function changedFiles(cwd, base) {
+  try {
+    const out = execFileSync('git', ['diff', '--name-only', '--no-renames', `origin/${base}...HEAD`], {
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return out.split('\n').filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
 function unquote(token) {
   if (token.startsWith("'")) return token.slice(1, -1);
   if (token.startsWith('"')) {
@@ -81,15 +117,31 @@ const TOKEN = String.raw`("(?:[^"\\]|\\.)*"|'[^']*'|[^\s;&|]+)`;
 // message mentioning `gh pr create` is not mistaken for one.
 const COMMAND_START = String.raw`(?:^|[;&|(\n]|\b(?:then|do|else)\s)\s*(?:\w+=\S*\s+)*`;
 
+function createArgs(command) {
+  const start = new RegExp(COMMAND_START + String.raw`gh\s+pr\s+create\b`).exec(command);
+  return start ? command.slice(start.index) : undefined;
+}
+
+function flagToken(args, long, short) {
+  const m = new RegExp(String.raw`\s--${long}(?:=|\s+)` + TOKEN).exec(args) ?? new RegExp(String.raw`\s-${short}\s+` + TOKEN).exec(args);
+  return m ? m[1] : null;
+}
+
 // Returns undefined when the command opens no PR, null when it does but the title cannot be read
 // literally, and the title otherwise.
 function titleOf(command) {
-  const start = new RegExp(COMMAND_START + String.raw`gh\s+pr\s+create\b`).exec(command);
-  if (!start) return undefined;
-  const rest = command.slice(start.index);
-  const m = new RegExp(String.raw`\s--title(?:=|\s+)` + TOKEN).exec(rest) ?? new RegExp(String.raw`\s-t\s+` + TOKEN).exec(rest);
-  if (!m) return null;
-  return unquote(m[1]);
+  const args = createArgs(command);
+  if (args === undefined) return undefined;
+  const token = flagToken(args, 'title', 't');
+  return token === null ? null : unquote(token);
+}
+
+// Returns null when the base cannot be read literally.
+function baseOf(command) {
+  const args = createArgs(command);
+  if (args === undefined) return null;
+  const token = flagToken(args, 'base', 'B');
+  return token === null ? 'main' : unquote(token);
 }
 
 function deny(reason) {
@@ -100,21 +152,28 @@ function deny(reason) {
 
 if (require.main === module) {
   const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-  const title = titleOf(input.tool_input?.command ?? '');
+  const command = input.tool_input?.command ?? '';
+  const title = titleOf(command);
   if (title === undefined) process.exit(0);
   if (title === null) {
     deny('Blocked: pass the PR title literally with --title "type: Subject" (no --fill, --web or shell expansion) so it can be checked before the PR opens.');
     process.exit(0);
   }
   const problems = titleProblems(title);
+  const parsed = parseTitle(title);
+  if (parsed) {
+    const base = baseOf(command);
+    const files = base === null ? null : changedFiles(input.cwd, base);
+    if (files !== null) problems.push(...scopeProblems(title, touchesPlugin(files)));
+  }
   if (problems.length) {
-    const parsed = parseTitle(title);
+    const label = parsed?.scope === 'plugin' ? `Plugin: ${parsed.subject}` : parsed?.subject;
     const shown = parsed
-      ? `\nIn the release notes it would read: "- ${parsed.subject} #N" under ${parsed.breaking ? 'Breaking Changes (as a heading)' : SECTION[parsed.type] ?? 'Internal'}.`
+      ? `\nIn the release notes it would read: "- ${label} #N" under ${parsed.breaking ? 'Breaking Changes (as a heading)' : SECTION[parsed.type] ?? 'Internal'}.`
       : '';
     deny(`Blocked: PR title "${title}" would not read well in the release notes.\n- ${problems.join('\n- ')}${shown}\nThe subject alone must tell a reader skimming a long list what this PR delivered or fixed.`);
   }
   process.exit(0);
 }
 
-module.exports = { titleProblems, titleOf };
+module.exports = { titleProblems, titleOf, baseOf, touchesPlugin, scopeProblems, changedFiles };
