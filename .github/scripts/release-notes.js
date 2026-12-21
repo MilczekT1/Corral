@@ -15,7 +15,9 @@ function section(heading, body) {
 
 function parsePr(pr) {
   const t = parseTitle(pr.title);
-  return { pr, type: t?.type ?? null, breaking: t?.breaking ?? false, subject: t ? t.subject : pr.title };
+  const subject = t ? t.subject : pr.title;
+  const label = t?.scope === 'plugin' ? `Plugin: ${subject}` : subject;
+  return { pr, type: t?.type ?? null, breaking: t?.breaking ?? false, subject, label };
 }
 
 function bucketOf({ type, subject }, consumerKeys) {
@@ -28,7 +30,7 @@ function breakingBody(breakingPrs, moved, removed) {
   if (!breakingPrs.length && !moved.length && !removed.length) return null;
   const parts = [BREAKING_OPENING];
   for (const p of breakingPrs) {
-    parts.push(`### ${p.subject} (#${p.pr.number})\n\n${upgradeNotes(p.pr.body) ?? NO_NOTES}`);
+    parts.push(`### ${p.label} (#${p.pr.number})\n\n${upgradeNotes(p.pr.body) ?? NO_NOTES}`);
   }
   const moves = [
     ...moved.map((m) => `- \`${m.id}\`: ${placementName(m.from)} → ${placementName(m.to)}${ref(m.pr)}`),
@@ -66,7 +68,7 @@ function renderNotes({ prs, added, moved, removed, deprecations, consumerKeys })
 
   const buckets = { feat: [], fix: [], docs: [], deps: [], internal: [] };
   for (const p of parsed.filter((q) => !q.breaking && !derivedPrs.has(q.pr.number))) {
-    buckets[bucketOf(p, consumerKeys)].push(`- ${p.subject}${ref(p.pr.number)}`);
+    buckets[bucketOf(p, consumerKeys)].push(`- ${p.label}${ref(p.pr.number)}`);
   }
 
   const breaking = breakingBody(parsed.filter((p) => p.breaking), moved, removed);
