@@ -6997,7 +6997,7 @@ final class RepoGit {
     }
 
     private static SetupException notInGit(Path dir) {
-        return new SetupException(dir + " is not in a git repository; upgrade needs one");
+        return new SetupException(dir + " is not in a git repository; this command needs one");
     }
 
     private static SetupException failed(Path dir, Output output, String... arguments) {
@@ -7276,8 +7276,8 @@ final class WholeTestRun {
             }
         }
         if (storeUpdateRefused) {
-            failures.add("note: solved violations are still stored; run the build with store writes allowed,"
-                    + " then debt-check again");
+            failures.add("note: the store needed a write; run the build with store writes allowed. If that adds a"
+                    + " rule to stored.rules, commit it on its own first; otherwise run debt-check again");
         }
         return new ArchitectureTestRun.Outcome(query, failures);
     }

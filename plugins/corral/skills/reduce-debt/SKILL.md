@@ -76,7 +76,8 @@ Run `debt-check`. On a clean tree it runs what CI runs: every module's test phas
 team's own included, with store writes forbidden. It prints:
 
 - `store: <module> <directory>`: each freeze store. Keep these lines;
-- `verified: <module>`: the module's tests passed, so its store matches its code;
+- `verified: <module>`: the whole test build passed with store writes forbidden, so every test that
+  reads this module's store found it matching the code;
 - `log: <path>`.
 
 On exit 2, report the `error:` line and end.
@@ -87,9 +88,10 @@ commit, and end:
 - `failed: <module> <test>: <message>` naming a rule's violation: a violation in the code that the store
   does not hold;
 - a failure saying `Updating frozen violations is disabled`, followed by the
-  `note: solved violations are still stored; ...` line: the store needed a write. Either it holds
-  paid-off debt, a violation the code no longer has, or a wired rule has no line in `stored.rules`
-  because its entry was never committed. Do not follow the message's advice to enable store updates;
+  `note: the store needed a write; ...` line. Either it holds paid-off debt, a violation the code no
+  longer has, or a wired rule has no line in `stored.rules` because its entry was never committed; the
+  note says what the person does in each case. Do not follow ArchUnit's advice to enable store updates
+  in a settings file;
 - `failed: <module> the build wrote to the freeze store <path>; run: <commands>`: a build file turns
   store writes on for the tests, so the check could not forbid them, and the store needed a write: it
   holds paid-off debt, or a wired rule has no line in `stored.rules`. Run the commands first, to leave
@@ -220,8 +222,7 @@ On exit 1, fix what failed or undo the fix that caused it (step 8), and run step
   new in your change, or on a renamed class whose lines `debt-rename` did not carry. For a renamed
   class the build already dropped the old lines: put each `store:` directory back as `HEAD` has it,
   run `debt-rename`, then step 8;
-- `note: solved violations are still stored; ...`: the build of step 8 did not run after the last
-  change;
+- `note: the store needed a write; ...`: the build of step 8 did not run after the last change;
 - `failed: <module> the build wrote to the freeze store <path>; run: <commands>`: a build file turns
   store writes on for the tests. Run the commands as printed. When your change to a build file did it,
   undo that change;

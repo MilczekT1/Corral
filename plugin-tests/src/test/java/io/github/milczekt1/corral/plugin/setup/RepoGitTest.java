@@ -247,7 +247,7 @@ class RepoGitTest {
         Path outside = temp.resolve("plain");
         FixtureRepo.write(outside.resolve("file.txt"), "x\n");
 
-        assertThatThrownBy(() -> topLevel(outside)).hasMessage(outside + " is not in a git repository; upgrade needs one");
+        assertThatThrownBy(() -> topLevel(outside)).hasMessage(outside + " is not in a git repository; this command needs one");
     }
 
     @Test
