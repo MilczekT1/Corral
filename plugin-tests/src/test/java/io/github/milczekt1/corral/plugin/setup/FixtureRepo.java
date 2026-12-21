@@ -1,6 +1,7 @@
 package io.github.milczekt1.corral.plugin.setup;
 
 import java.io.IOException;
+import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -11,6 +12,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.UnaryOperator;
@@ -110,6 +112,21 @@ final class FixtureRepo {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /** The path, relative to {@code top}, of the file {@code store}'s stored.rules names for {@code key}. */
+    static String storeFile(Path top, String store, String key) {
+        Properties index = new Properties();
+        try {
+            index.load(new StringReader(read(top.resolve(store).resolve("stored.rules"))));
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        String file = index.getProperty(key);
+        if (file == null) {
+            throw new AssertionError(key + " is not in " + store + "/stored.rules");
+        }
+        return store + "/" + file.strip();
     }
 
     static void edit(Path file, UnaryOperator<String> change) {

@@ -25,11 +25,11 @@ class RepoGitTest {
     @TempDir
     Path temp;
 
-    private static void git(Path dir, String... args) {
-        git(dir, Map.of(), args);
+    private static String git(Path dir, String... args) {
+        return git(dir, Map.of(), args);
     }
 
-    private static void git(Path dir, Map<String, String> environment, String... args) {
+    private static String git(Path dir, Map<String, String> environment, String... args) {
         List<String> command = new ArrayList<>(List.of("git", "-c", "user.name=t", "-c", "user.email=t@t",
                 "-c", "commit.gpgsign=false"));
         command.addAll(List.of(args));
@@ -41,6 +41,7 @@ class RepoGitTest {
             if (!process.waitFor(2, TimeUnit.MINUTES) || process.exitValue() != 0) {
                 throw new IllegalStateException("git failed: " + command + "\n" + output);
             }
+            return output;
         } catch (IOException e) {
             throw new IllegalStateException(e);
         } catch (InterruptedException e) {
@@ -308,5 +309,84 @@ class RepoGitTest {
         assertThat(SetupProgram.component(snapshot, "index")).isEqualTo(Map.of("rule.a", "rule.a", "rule.b", "rule.b"));
         assertThat(SetupProgram.component(snapshot, "violations"))
                 .isEqualTo(Map.of("rule.a", List.of("one", "two"), "rule.b", List.of("three")));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> classRenames(Path top) {
+        return (Map<String, String>) call("RepoGit", "classRenames", new Class<?>[] {Path.class}, top);
+    }
+
+    private static String javaClass(String packageName, String name) {
+        return """
+                package %s;
+
+                public class %s {
+
+                    int one() {
+                        return 1;
+                    }
+
+                    int two() {
+                        return 2;
+                    }
+                }
+                """.formatted(packageName, name);
+    }
+
+    private static String kotlinClass(String packageName, String name) {
+        return """
+                package %s
+
+                class %s {
+
+                    fun one(): Int {
+                        return 1
+                    }
+
+                    fun two(): Int {
+                        return 2
+                    }
+                }
+                """.formatted(packageName, name);
+    }
+
+    @Test
+    void classRenamesReadAnUntrackedRenameAndLeaveTheIndexAlone() throws IOException {
+        Path repo = temp.resolve("class-rename");
+        Path foo = repo.resolve("src/main/java/com/acme/Foo.java");
+        FixtureRepo.write(foo, javaClass("com.acme", "Foo"));
+        FixtureRepo.write(repo.resolve("tracked.txt"), "one\n");
+        FixtureRepo.init(repo);
+        Files.writeString(repo.resolve("tracked.txt"), "two\n");
+        git(repo, "add", "tracked.txt");
+        Path fooTest = Files.move(foo, foo.resolveSibling("FooTest.java"));
+        FixtureRepo.edit(fooTest, source -> source.replace("class Foo ", "class FooTest "));
+        String staged = git(repo, "diff", "--cached", "--name-only");
+
+        Map<String, String> renames = classRenames(topLevel(repo));
+
+        assertThat(renames).isEqualTo(Map.of("com.acme.Foo", "com.acme.FooTest"));
+        assertThat(git(repo, "diff", "--cached", "--name-only")).isEqualTo(staged).isEqualTo("tracked.txt\n");
+    }
+
+    @Test
+    void aPackageMoveIsOneRenamePerFile() throws IOException {
+        Path repo = temp.resolve("package-move");
+        Path acme = repo.resolve("src/com/acme");
+        FixtureRepo.write(acme.resolve("Foo.java"), javaClass("com.acme", "Foo"));
+        FixtureRepo.write(acme.resolve("Bar.kt"), kotlinClass("com.acme", "Bar"));
+        FixtureRepo.write(acme.resolve("notes.txt"), "one\ntwo\nthree\n");
+        FixtureRepo.init(repo);
+        Path core = Files.createDirectories(acme.resolve("core"));
+        for (String name : List.of("Foo.java", "Bar.kt", "notes.txt")) {
+            Files.move(acme.resolve(name), core.resolve(name));
+        }
+        FixtureRepo.edit(core.resolve("Foo.java"), source -> source.replace("com.acme;", "com.acme.core;"));
+        FixtureRepo.edit(core.resolve("Bar.kt"), source -> source.replace("com.acme\n", "com.acme.core\n"));
+
+        Map<String, String> renames = classRenames(topLevel(repo));
+
+        assertThat(renames)
+                .isEqualTo(Map.of("com.acme.Foo", "com.acme.core.Foo", "com.acme.Bar", "com.acme.core.Bar"));
     }
 }

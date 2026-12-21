@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
 import java.io.IOException;
-import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -14,7 +13,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -73,31 +71,24 @@ class DebtCheckIT {
     }
 
     private static void build(Path repo, String wrapper, String... args) {
+        Result result = runBuild(repo, wrapper, args);
+        assertThat(result.exitCode()).as(result.output()).isZero();
+    }
+
+    private static Result runBuild(Path repo, String wrapper, String... args) {
         List<String> command = new ArrayList<>(List.of(repo.resolve(wrapper).toString()));
         command.addAll(List.of(args));
         try {
             Process process = new ProcessBuilder(command).directory(repo.toFile()).redirectErrorStream(true).start();
             process.getOutputStream().close();
             String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            assertThat(process.waitFor()).as(command + "\n" + output).isZero();
+            return new Result(process.waitFor(), command + "\n" + output);
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(e);
         }
-    }
-
-    private static String storeFile(Path top, String store, String key) {
-        Properties index = new Properties();
-        try {
-            index.load(new StringReader(FixtureRepo.read(top.resolve(store).resolve("stored.rules"))));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-        String file = index.getProperty(key);
-        assertThat(file).as(key + " in " + store + "/stored.rules").isNotNull();
-        return store + "/" + file.strip();
     }
 
     private static void assertRefused(Result result, String label, String key, String path) {
@@ -137,7 +128,7 @@ class DebtCheckIT {
     @Test
     void aFixAfterTheBuildIsPaid() {
         Path repo = seededRepo("maven-shared");
-        long seeded = FixtureRepo.read(repo.resolve(storeFile(repo, CORE_STORE, SYSTEM_OUT))).lines()
+        long seeded = FixtureRepo.read(repo.resolve(FixtureRepo.storeFile(repo, CORE_STORE, SYSTEM_OUT))).lines()
                 .filter(line -> !line.isBlank()).count();
         FixtureRepo.edit(repo.resolve(PRICE_CALCULATOR), source -> source.replace(PRICING_CALL, ""));
         build(repo, "mvnw", "-q", "test");
@@ -163,7 +154,7 @@ class DebtCheckIT {
     @Test
     void aLineAddedByHandIsRefused() {
         Path repo = seededRepo("maven-shared");
-        String file = storeFile(repo, CORE_STORE, SYSTEM_OUT);
+        String file = FixtureRepo.storeFile(repo, CORE_STORE, SYSTEM_OUT);
         FixtureRepo.edit(repo.resolve(file), violations -> violations + "Method <com.acme.core.PriceCalculator"
                 + ".withTax(java.math.BigDecimal)> gets field <java.lang.System.out> in (PriceCalculator.java:42)\n");
 
@@ -182,7 +173,7 @@ class DebtCheckIT {
     @Test
     void aDeletedStoreDirectoryIsRefused() throws IOException {
         Path repo = seededRepo("maven-shared");
-        String file = storeFile(repo, CORE_STORE, SYSTEM_OUT);
+        String file = FixtureRepo.storeFile(repo, CORE_STORE, SYSTEM_OUT);
         try (Stream<Path> paths = Files.walk(repo.resolve(CORE_STORE))) {
             for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {
                 Files.delete(path);
@@ -202,7 +193,7 @@ class DebtCheckIT {
                 "        return net.add(", "        System.out.println(\"again \" + net);\n        return net.add("));
         build(repo, "mvnw", "-q", "test", "-Darchunit.freeze.refreeze=true");
 
-        assertRefused(check(repo), "core", SYSTEM_OUT, storeFile(repo, CORE_STORE, SYSTEM_OUT));
+        assertRefused(check(repo), "core", SYSTEM_OUT, FixtureRepo.storeFile(repo, CORE_STORE, SYSTEM_OUT));
     }
 
     static Stream<Arguments> rulesAndSettings() {
@@ -236,7 +227,7 @@ class DebtCheckIT {
         Result seeded = SetupProgram.runProcess(shop, Map.of(), "seed", shop.toString());
         assertThat(seeded.exitCode()).as(seeded.output()).isZero();
         FixtureRepo.commit(top);
-        String file = storeFile(top, "shared-store", SYSTEM_OUT);
+        String file = FixtureRepo.storeFile(top, "shared-store", SYSTEM_OUT);
         FixtureRepo.edit(top.resolve(file), violations -> violations + "Method <com.acme.core.PriceCalculator"
                 + ".withTax(java.math.BigDecimal)> gets field <java.lang.System.out> in (PriceCalculator.java:42)\n");
 
@@ -286,7 +277,7 @@ class DebtCheckIT {
     @Test
     void aTeamsOwnFrozenTestIsVerified() {
         Path repo = teamRuleFrozen();
-        String file = storeFile(repo, CORE_STORE, TEAM_RULE_KEY);
+        String file = FixtureRepo.storeFile(repo, CORE_STORE, TEAM_RULE_KEY);
         assertThat(FixtureRepo.read(repo.resolve(file))).contains("com.acme.core.Inventory");
         FixtureRepo.write(repo.resolve(file), "");
 
@@ -295,6 +286,36 @@ class DebtCheckIT {
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.lines()).anyMatch(line -> line.startsWith("failed: :core com.acme.core.TeamRulesTest"));
         assertThat(result.lines().get(result.lines().size() - 1)).startsWith("log: ");
+    }
+
+    @Test
+    void aMovedLineIsAccepted() {
+        Path repo = PricingChecksFixture.seeded();
+        PricingChecksFixture.rename(repo);
+        Result renamed = PricingChecksFixture.debtRename(repo);
+        assertThat(renamed.exitCode()).as(renamed.output()).isZero();
+        build(repo, "mvnw", "-q", "test");
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("paid: core " + PricingChecksFixture.CLASS_NAMES + " 1 -> 0",
+                "moved: core " + PricingChecksFixture.NO_THREAD_SLEEP + " 1", "verified: core");
+    }
+
+    @Test
+    void withoutDebtRenameTheMovedLineIsRefused() {
+        Path repo = PricingChecksFixture.seeded();
+        PricingChecksFixture.rename(repo);
+
+        Result built = runBuild(repo, "mvnw", "-q", "test");
+
+        assertThat(built.exitCode()).as(built.output()).isNotZero();
+        assertThat(built.output()).contains(PricingChecksFixture.NO_THREAD_SLEEP, PricingChecksFixture.NEW_CLASS);
+        Result result = check(repo);
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).as(result.output()).anyMatch(line -> line.startsWith("failed: core ")
+                && line.contains(PricingChecksFixture.NO_THREAD_SLEEP));
     }
 
     private static void moveInto(Path top, Path build) throws IOException {

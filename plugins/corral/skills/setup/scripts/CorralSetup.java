@@ -70,6 +70,8 @@ public final class CorralSetup {
             + " --build maven|gradle\n"
             + "  debt-check   prove a paydown: no changed rule or setting, the store only shrank against HEAD,"
             + " the whole test build green with store writes forbidden; --build, --timeout\n"
+            + "  debt-rename  after renaming or moving classes, carry their frozen violations to the new names;"
+            + " --build\n"
             + "  upgrade-check  prove the clean tree green with store writes forbidden before a Corral upgrade;\n"
             + "             --build, --timeout\n"
             + "  upgrade    after the version bump, re-freeze only what the release changed and prove the store;\n"
@@ -122,6 +124,9 @@ public final class CorralSetup {
                 }
                 case "debt-check" -> {
                     return DebtCheck.run(parsed, out);
+                }
+                case "debt-rename" -> {
+                    return DebtRename.run(parsed, out);
                 }
                 case "upgrade-check" -> {
                     return UpgradeCheck.run(parsed, out);
@@ -6785,6 +6790,7 @@ final class RepoGit {
 
     private static final int GIT_TIMEOUT_SECONDS = 30;
     private static final List<String> REPOSITORY_OVERRIDES = List.of("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE");
+    private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)", Pattern.MULTILINE);
 
     private RepoGit() {
     }
@@ -6882,6 +6888,52 @@ final class RepoGit {
         return output.exitCode() == 0 ? output.bytes() : null;
     }
 
+    /**
+     * Old class name to new for each .java or .kt file git's rename detection pairs between HEAD and the working tree,
+     * untracked files included; the person's index is left as it is.
+     */
+    static Map<String, String> classRenames(Path top) {
+        Path index = null;
+        try {
+            index = Files.createTempFile("corral-renames-", ".index").toAbsolutePath();
+            required(top, index, "read-tree", "HEAD");
+            required(top, index, "add", "-A");
+            String[] fields = required(top, index, "diff", "--cached", "-M", "--name-status", "-z", "HEAD").split("\0");
+            Map<String, String> renames = new TreeMap<>();
+            for (int i = 0; i < fields.length; ) {
+                String status = fields[i];
+                if (status.startsWith("R") && i + 2 < fields.length && isSource(fields[i + 1])
+                        && isSource(fields[i + 2])) {
+                    byte[] before = showAtHead(top, fields[i + 1]);
+                    String oldName = className(fields[i + 1],
+                            before == null ? "" : new String(before, StandardCharsets.UTF_8));
+                    String newName = className(fields[i + 2], ModuleScan.read(top.resolve(fields[i + 2])));
+                    if (!oldName.equals(newName)) {
+                        renames.put(oldName, newName);
+                    }
+                }
+                i += status.startsWith("R") || status.startsWith("C") ? 3 : 2;
+            }
+            return renames;
+        } catch (IOException e) {
+            throw new SetupException("cannot create a temporary git index: " + e.getMessage());
+        } finally {
+            deleteQuietly(index);
+        }
+    }
+
+    private static boolean isSource(String path) {
+        return path.endsWith(".java") || path.endsWith(".kt");
+    }
+
+    /** The source's package declaration, if any, and the file's base name. */
+    private static String className(String path, String source) {
+        String file = path.substring(path.lastIndexOf('/') + 1);
+        String simpleName = file.substring(0, file.lastIndexOf('.'));
+        Matcher declaration = PACKAGE.matcher(source);
+        return declaration.find() ? declaration.group(1) + "." + simpleName : simpleName;
+    }
+
     static boolean knownToGit(Path top, String path) {
         return git(top, "ls-files", "--error-unmatch", "--", path).exitCode() == 0
                 || git(top, "cat-file", "-e", "HEAD:" + path).exitCode() == 0;
@@ -6905,7 +6957,11 @@ final class RepoGit {
     }
 
     private static String required(Path dir, String... arguments) {
-        Output output = git(dir, arguments);
+        return required(dir, null, arguments);
+    }
+
+    private static String required(Path dir, Path indexFile, String... arguments) {
+        Output output = git(dir, indexFile, arguments);
         if (output.exitCode() != 0) {
             throw failed(dir, output, arguments);
         }
@@ -6922,6 +6978,11 @@ final class RepoGit {
     }
 
     private static Output git(Path dir, String... arguments) {
+        return git(dir, null, arguments);
+    }
+
+    /** {@code indexFile}, when not null, is the index git reads and writes in place of the repository's own. */
+    private static Output git(Path dir, Path indexFile, String... arguments) {
         List<String> command = new ArrayList<>(List.of("git", "-c", "core.quotePath=false"));
         command.addAll(List.of(arguments));
         Path output = null;
@@ -6932,6 +6993,9 @@ final class RepoGit {
             ProcessBuilder builder = new ProcessBuilder(command).directory(dir.toFile())
                     .redirectOutput(output.toFile()).redirectError(errors.toFile());
             builder.environment().keySet().removeAll(REPOSITORY_OVERRIDES);
+            if (indexFile != null) {
+                builder.environment().put("GIT_INDEX_FILE", indexFile.toString());
+            }
             Process process = builder.start();
             if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
@@ -7288,19 +7352,52 @@ final class DebtReport {
     }
 }
 
-final class DebtCheck {
+/** {@code path} is relative to the git top level; {@code owner} is null for a directory outside every module. */
+record StoreDir(String path, Module owner) {
 
-    /** {@code path} is relative to the top level; {@code owner} is null for a directory outside every module. */
-    private record StoreDir(String path, Module owner) {
-
-        String label() {
-            return owner == null ? path : owner.name();
-        }
-
-        String file(String name) {
-            return path.equals(".") ? name : path + "/" + name;
-        }
+    String label() {
+        return owner == null ? path : owner.name();
     }
+
+    String file(String name) {
+        return path.equals(".") ? name : path + "/" + name;
+    }
+
+    /**
+     * Every store directory in a module or in HEAD. Its owner is the module whose {@link FreezeStores#find} returns
+     * it, else the deepest module containing it, else none.
+     */
+    static List<StoreDir> all(Repo repo, Path top) {
+        Map<String, Module> owners = new LinkedHashMap<>();
+        for (Module module : repo.modules()) {
+            for (Path dir : FreezeStores.find(repo, module)) {
+                owners.putIfAbsent(RepoGit.relative(top, dir), module);
+            }
+        }
+        List<StoreDir> dirs = new ArrayList<>();
+        owners.forEach((path, owner) -> dirs.add(new StoreDir(path, owner)));
+        for (Path dir : RepoGit.storeDirsAtHead(top)) {
+            String path = RepoGit.relative(top, dir);
+            if (!owners.containsKey(path)) {
+                dirs.add(new StoreDir(path, repo.modules().stream()
+                        .filter(module -> contains(RepoGit.relative(top, module.dir()), path))
+                        .max(Comparator.comparingInt(module -> depth(RepoGit.relative(top, module.dir()))))
+                        .orElse(null)));
+            }
+        }
+        return dirs;
+    }
+
+    private static boolean contains(String dir, String path) {
+        return dir.equals(".") || path.equals(dir) || path.startsWith(dir + "/");
+    }
+
+    private static int depth(String dir) {
+        return dir.equals(".") ? 0 : dir.split("/").length;
+    }
+}
+
+final class DebtCheck {
 
     private DebtCheck() {
     }
@@ -7322,7 +7419,8 @@ final class DebtCheck {
             return Upgrade.finish(forbidden, List.of(), 2, out);
         }
         Set<String> changedPaths = changed.stream().map(ChangedFile::path).collect(Collectors.toSet());
-        List<StoreDir> dirs = storeDirs(repo, top);
+        List<StoreDir> dirs = StoreDir.all(repo, top);
+        Map<String, String> classRenames = RepoGit.classRenames(top);
         Map<StoreDir, StoreSnapshot> beforeBuild = new LinkedHashMap<>();
         List<String> paid = new ArrayList<>();
         List<String> moved = new ArrayList<>();
@@ -7332,7 +7430,7 @@ final class DebtCheck {
             StoreSnapshot head = StoreSnapshot.atHead(top, top.resolve(store.path()).normalize());
             StoreSnapshot now = StoreSnapshot.of(head.dir());
             beforeBuild.put(store, now);
-            for (DebtChange change : DebtComparison.of(head, now, Map.of())) {
+            for (DebtChange change : DebtComparison.of(head, now, classRenames)) {
                 String key = change.key();
                 refusal(change.kind()).ifPresent(what -> refused.add("error: " + label + " " + key + ": " + what
                         + "; run: " + ChangedStore.restoreCommands(top.toString(),
@@ -7383,39 +7481,6 @@ final class DebtCheck {
     }
 
     /**
-     * Every store directory in a module or in HEAD. Its owner is the module whose {@link FreezeStores#find} returns
-     * it, else the deepest module containing it, else none.
-     */
-    private static List<StoreDir> storeDirs(Repo repo, Path top) {
-        Map<String, Module> owners = new LinkedHashMap<>();
-        for (Module module : repo.modules()) {
-            for (Path dir : FreezeStores.find(repo, module)) {
-                owners.putIfAbsent(RepoGit.relative(top, dir), module);
-            }
-        }
-        List<StoreDir> dirs = new ArrayList<>();
-        owners.forEach((path, owner) -> dirs.add(new StoreDir(path, owner)));
-        for (Path dir : RepoGit.storeDirsAtHead(top)) {
-            String path = RepoGit.relative(top, dir);
-            if (!owners.containsKey(path)) {
-                dirs.add(new StoreDir(path, repo.modules().stream()
-                        .filter(module -> contains(RepoGit.relative(top, module.dir()), path))
-                        .max(Comparator.comparingInt(module -> depth(RepoGit.relative(top, module.dir()))))
-                        .orElse(null)));
-            }
-        }
-        return dirs;
-    }
-
-    private static boolean contains(String dir, String path) {
-        return dir.equals(".") || path.equals(dir) || path.startsWith(dir + "/");
-    }
-
-    private static int depth(String dir) {
-        return dir.equals(".") ? 0 : dir.split("/").length;
-    }
-
-    /**
      * The changed paths among {@code key}'s file in HEAD and now, plus stored.rules when its entry changed; with the
      * directory gone, among every file HEAD's store held.
      */
@@ -7443,6 +7508,66 @@ final class DebtCheck {
         names.addAll(after.keySet());
         return names.stream().filter(name -> !Arrays.equals(before.get(name), after.get(name))).map(store::file)
                 .toList();
+    }
+}
+
+final class DebtRename {
+
+    private DebtRename() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        Marker.refuseLeftovers(args.repo());
+        Path top = RepoGit.topLevel(args.repo().toAbsolutePath().normalize());
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        Map<String, String> classRenames = RepoGit.classRenames(top);
+        if (classRenames.isEmpty()) {
+            out.println("renamed: none");
+            return 0;
+        }
+        List<String> moved = new ArrayList<>();
+        for (StoreDir store : StoreDir.all(repo, top)) {
+            Path dir = top.resolve(store.path()).normalize();
+            Path index = dir.resolve(FreezeStores.INDEX);
+            if (Files.isRegularFile(index)) {
+                StoreSnapshot.parseIndex(ModuleScan.read(index)).forEach((key, name) -> {
+                    int changed = rename(dir.resolve(name), classRenames);
+                    if (changed > 0) {
+                        moved.add("moved: " + store.label() + " " + key + " " + changed);
+                    }
+                });
+            }
+        }
+        classRenames.forEach((from, to) -> out.println("renamed: " + from + " -> " + to));
+        moved.forEach(out::println);
+        return 0;
+    }
+
+    /** The number of violations the renames change; writes {@code file} only then, keeping its line ending. */
+    private static int rename(Path file, Map<String, String> classRenames) {
+        if (!Files.isRegularFile(file)) {
+            return 0;
+        }
+        String text = ModuleScan.readToRewrite(file);
+        List<String> violations = Violations.split(text);
+        List<String> renamed = violations.stream().map(violation -> DebtLines.renamed(violation, classRenames))
+                .toList();
+        int changed = 0;
+        for (int i = 0; i < violations.size(); i++) {
+            if (!violations.get(i).equals(renamed.get(i))) {
+                changed++;
+            }
+        }
+        if (changed > 0) {
+            String joined = String.join("\n", renamed) + (text.endsWith("\n") ? "\n" : "");
+            try {
+                Files.writeString(file, text.contains("\r\n") ? joined.replace("\n", "\r\n") : joined,
+                        StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                throw new SetupException("cannot write " + file + ": " + e.getMessage());
+            }
+        }
+        return changed;
     }
 }
 
