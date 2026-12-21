@@ -45,7 +45,9 @@ Two kinds of change then need a local build and a store commit before they merge
 
 - **A dependency bump that adds rules**, such as Dependabot raising Corral. It cannot merge unattended.
 - **A fix for recorded debt.** ArchUnit drops solved violations from the store. Left uncommitted, CI's
-  checkout keeps the fixed violation recorded, and reintroducing it passes.
+  checkout keeps the fixed violation recorded, and reintroducing it passes. The Corral plugin's
+  `reduce-debt` skill makes such a fix and proves the store only shrank: see
+  [Using Corral with a coding agent](../README.md#using-corral-with-a-coding-agent).
 
 ### Failing on a changed store instead
 
