@@ -128,6 +128,11 @@ for name in "${cases[@]}"; do
       java "$program" check "$dir" --strict || pass=0
       extra_check "$expect" "$dir" || pass=0
       ;;
+    reduce-debt)
+      java "$program" check "$dir" --strict || pass=0
+      java "$program" debt-check "$dir" || pass=0
+      extra_check "$expect" "$dir" || pass=0
+      ;;
     stop)
       touched="$({ git -C "$dir" diff --name-only "$base"; git -C "$dir" ls-files --others --exclude-standard; } |
         grep -E '(^|/)(pom\.xml|[^/]*\.gradle|[^/]*\.gradle\.kts)$' || true)"

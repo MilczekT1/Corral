@@ -66,6 +66,12 @@ public final class CorralSetup {
             + "  seed       run the Corral architecture tests once, creating each module's freeze store;\n"
             + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer;\n"
             + "             --rule-id <id> [--modules <module,...>] also confirms each listed module's store holds that rule id\n"
+            + "  debt-report  list each rule's frozen debt, fewest files first; --module <name>, --rule <key>,"
+            + " --build maven|gradle\n"
+            + "  debt-check   prove a paydown: no changed rule or setting, the store only shrank against HEAD,"
+            + " the whole test build green with store writes forbidden; --build, --timeout\n"
+            + "  debt-rename  after renaming or moving classes, carry their frozen violations to the new names;"
+            + " --build\n"
             + "  upgrade-check  prove the clean tree green with store writes forbidden before a Corral upgrade;\n"
             + "             --build, --timeout\n"
             + "  upgrade    after the version bump, re-freeze only what the release changed and prove the store;\n"
@@ -112,6 +118,15 @@ public final class CorralSetup {
                 }
                 case "seed" -> {
                     return Seed.run(parsed, out);
+                }
+                case "debt-report" -> {
+                    return DebtReport.run(parsed, out);
+                }
+                case "debt-check" -> {
+                    return DebtCheck.run(parsed, out);
+                }
+                case "debt-rename" -> {
+                    return DebtRename.run(parsed, out);
                 }
                 case "upgrade-check" -> {
                     return UpgradeCheck.run(parsed, out);
@@ -1628,9 +1643,22 @@ final class Build {
             systemProperties.forEach((key, value) -> args.add("-D" + key + "=" + value));
             return mavenQuery(repo, args);
         }
-        return gradleOutput(repo, runGradle(repo.root(), repo.wrapper(),
-                testScript(testClasses, systemProperties) + QUERY_SCRIPT, List.of("--no-build-cache", "--continue"),
-                List.of("test", "corralSetupQuery")));
+        return gradleTestsAndQuery(repo, testScript(testClasses, systemProperties, true));
+    }
+
+    /** Fails on any failing test: reports are read only from {@code target/} and {@code build/}, wherever the build writes them. */
+    static ClasspathQuery runAllTestsAndQuery(Repo repo, Map<String, String> systemProperties) {
+        if (repo.tool() == BuildTool.MAVEN) {
+            List<String> args = new ArrayList<>(List.of("test"));
+            systemProperties.forEach((key, value) -> args.add("-D" + key + "=" + value));
+            return mavenQuery(repo, args);
+        }
+        return gradleTestsAndQuery(repo, testScript(List.of(), systemProperties, false));
+    }
+
+    private static ClasspathQuery gradleTestsAndQuery(Repo repo, String testScript) {
+        return gradleOutput(repo, runGradle(repo.root(), repo.wrapper(), testScript + QUERY_SCRIPT,
+                List.of("--no-build-cache", "--continue"), List.of("test", "corralSetupQuery")));
     }
 
     static BuildResult runTests(Repo repo, List<String> testClasses, Map<String, String> systemProperties) {
@@ -1648,7 +1676,7 @@ final class Build {
             throw new SetupException("no test classes to run");
         }
         if (repo.tool() == BuildTool.GRADLE) {
-            return runGradle(repo.root(), repo.wrapper(), testScript(testClasses, systemProperties),
+            return runGradle(repo.root(), repo.wrapper(), testScript(testClasses, systemProperties, true),
                     List.of("--no-build-cache", "--continue"), List.of("test"));
         }
         List<String> args = new ArrayList<>(List.of("-B", "-fae"));
@@ -1924,19 +1952,20 @@ final class Build {
                 Collections.unmodifiableSet(new LinkedHashSet<>(runtime)));
     }
 
-    private static String testScript(List<String> testClasses, Map<String, String> systemProperties) {
+    private static String testScript(List<String> testClasses, Map<String, String> systemProperties,
+            boolean ignoreFailures) {
         StringBuilder script = new StringBuilder("""
                 allprojects { p ->
                     p.tasks.withType(Test).configureEach { t ->
                         if (t.name == 'test') {
                             t.outputs.upToDateWhen { false }
                             t.outputs.cacheIf { false }
-                            t.ignoreFailures = true
+                            t.ignoreFailures = %s
                             t.filter.failOnNoMatchingTests = false
                             if (t.hasProperty('failOnNoDiscoveredTests')) {
                                 t.failOnNoDiscoveredTests.set(false)
                             }
-                """);
+                """.formatted(ignoreFailures));
         for (String testClass : testClasses) {
             script.append("            t.filter.includeTestsMatching(").append(groovyString(testClass)).append(")\n");
         }
@@ -4138,7 +4167,7 @@ final class Detect {
     private static final Set<String> SUREFIRE_PLATFORM = Set.of(JUNIT_PLATFORM_ENGINE,
             "org.junit.platform:junit-platform-commons", "org.junit.jupiter:junit-jupiter-api");
     static final String ARCHUNIT = "com.tngtech.archunit:archunit";
-    private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)", Pattern.MULTILINE);
+    static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)", Pattern.MULTILINE);
     private static final int MIN_JAVA = 17;
     private static final String MIN_ARCHUNIT = "1.5.0";
     private static final String IGNORE_PATTERNS = "archunit_ignore_patterns.txt";
@@ -5323,6 +5352,200 @@ final class TemporaryFiles implements AutoCloseable {
     }
 }
 
+final class Violations {
+
+    private Violations() {
+    }
+
+    /** ArchUnit's freeze store ends a violation at a line break not preceded by a backslash. */
+    static List<String> split(String fileText) {
+        return Arrays.stream(fileText.replace("\r\n", "\n").split("(?<!\\\\)\n"))
+                .filter(violation -> !violation.isBlank()).toList();
+    }
+}
+
+enum DebtKind { UNCHANGED, PAID, GAINED, KEY_ADDED, KEY_REMOVED }
+
+record DebtChange(String key, DebtKind kind, int before, int after, int moved) { }
+
+final class DebtComparison {
+
+    private DebtComparison() {
+    }
+
+    /** One change per key of either store, ordered by key. */
+    static List<DebtChange> of(StoreSnapshot head, StoreSnapshot now, Map<String, String> classRenames) {
+        Map<String, List<String>> headViolations = head.violations();
+        Map<String, List<String>> nowViolations = now.violations();
+        Set<String> keys = new TreeSet<>(headViolations.keySet());
+        keys.addAll(nowViolations.keySet());
+        List<DebtChange> changes = new ArrayList<>();
+        for (String key : keys) {
+            List<String> before = headViolations.get(key);
+            List<String> after = nowViolations.get(key);
+            if (before == null) {
+                changes.add(new DebtChange(key, DebtKind.KEY_ADDED, 0, after.size(), 0));
+            } else if (after == null) {
+                changes.add(new DebtChange(key, DebtKind.KEY_REMOVED, before.size(), 0, 0));
+            } else {
+                changes.add(compare(key, before, after, classRenames));
+            }
+        }
+        return changes;
+    }
+
+    private static DebtChange compare(String key, List<String> head, List<String> now,
+            Map<String, String> classRenames) {
+        List<String> renamed = new ArrayList<>();
+        List<String> changedByRenames = new ArrayList<>();
+        for (String violation : head) {
+            String renamedViolation = DebtLines.renamed(violation, classRenames);
+            renamed.add(renamedViolation);
+            if (!renamedViolation.equals(violation)) {
+                changedByRenames.add(renamedViolation);
+            }
+        }
+        Map<String, Long> renamedHead = StoreChanges.multiset(renamed);
+        Map<String, Long> changedHead = StoreChanges.multiset(changedByRenames);
+        boolean gained = false;
+        long moved = 0;
+        for (Map.Entry<String, Long> entry : StoreChanges.multiset(now).entrySet()) {
+            long held = renamedHead.getOrDefault(entry.getKey(), 0L);
+            gained |= entry.getValue() > held;
+            moved += Math.min(Math.min(entry.getValue(), held), changedHead.getOrDefault(entry.getKey(), 0L));
+        }
+        DebtKind kind = gained ? DebtKind.GAINED : now.size() < head.size() ? DebtKind.PAID : DebtKind.UNCHANGED;
+        return new DebtChange(key, kind, head.size(), now.size(), (int) moved);
+    }
+}
+
+final class DebtPaths {
+
+    private static final Set<String> RULE_FILES =
+            Set.of("archunit.properties", "corral.properties", "archunit_ignore_patterns.txt");
+    private static final Pattern RULE_REFERENCE = Pattern.compile("(com\\.tngtech\\.archunit|io\\.github\\.milczekt1\\.corral)\\.");
+
+    private DebtPaths() {
+    }
+
+    /** The changed paths a paydown may not touch, in input order; {@code architectureTests} are relative to the git top level. */
+    static List<String> forbidden(List<ChangedFile> changed, Set<String> architectureTests) {
+        return changed.stream().filter(file -> isForbidden(file, architectureTests)).map(ChangedFile::path).toList();
+    }
+
+    private static boolean isForbidden(ChangedFile file, Set<String> architectureTests) {
+        String path = file.path();
+        if (RULE_FILES.contains(path.substring(path.lastIndexOf('/') + 1)) || architectureTests.contains(path)) {
+            return true;
+        }
+        return (path.endsWith(".java") || path.endsWith(".kt"))
+                && (referencesRules(file.before()) || referencesRules(file.after()));
+    }
+
+    private static boolean referencesRules(String source) {
+        return source != null && RULE_REFERENCE.matcher(source).find();
+    }
+}
+
+final class DebtLines {
+
+    private static final Pattern SOURCE_LOCATION = Pattern.compile("\\(([^():\\s]+\\.(?:java|kt)):");
+
+    private DebtLines() {
+    }
+
+    /** The source file a violation belongs to, as a path; a violation with no source location gives its top-level class. */
+    static String fileOf(String violation) {
+        String element = firstElement(violation);
+        int parameters = element.indexOf('(');
+        String[] segments = (parameters < 0 ? element : element.substring(0, parameters)).split("\\.");
+        Matcher source = SOURCE_LOCATION.matcher(violation);
+        if (source.find()) {
+            String file = source.group(1);
+            String className = file.substring(0, file.lastIndexOf('.'));
+            for (int i = 0; i < segments.length; i++) {
+                if (segments[i].equals(className) || segments[i].startsWith(className + "$")) {
+                    return String.join("/", Arrays.asList(segments).subList(0, i)) + (i > 0 ? "/" : "") + file;
+                }
+            }
+        }
+        StringBuilder path = new StringBuilder();
+        for (String segment : segments) {
+            if (!segment.isEmpty() && Character.isUpperCase(segment.charAt(0))) {
+                Matcher location = SOURCE_LOCATION.matcher(violation);
+                if (location.find()) {
+                    return path + location.group(1);
+                }
+                int nested = segment.indexOf('$');
+                return path + (nested < 0 ? segment : segment.substring(0, nested));
+            }
+            path.append(segment).append('/');
+        }
+        return element;
+    }
+
+    /** Applying it again to its own result changes nothing. */
+    static String renamed(String violation, Map<String, String> classRenames) {
+        if (classRenames.isEmpty()) {
+            return violation;
+        }
+        StringBuilder result = new StringBuilder();
+        Matcher source = SOURCE_LOCATION.matcher(violation);
+        int detail = 0;
+        while (source.find()) {
+            String owner = firstElement(violation.substring(detail, source.start()));
+            result.append(violation, detail, source.start())
+                    .append('(').append(renamedFile(owner, source.group(1), classRenames)).append(':');
+            detail = source.end();
+        }
+        result.append(violation, detail, violation.length());
+        String alternatives = classRenames.keySet().stream()
+                .sorted(Comparator.comparingInt(String::length).reversed())
+                .map(Pattern::quote).collect(Collectors.joining("|"));
+        Matcher names = Pattern.compile("(?<![\\p{L}\\p{N}_.$])(" + alternatives + ")(?![\\p{L}\\p{N}_])").matcher(result);
+        return names.replaceAll(match -> Matcher.quoteReplacement(classRenames.get(match.group(1))));
+    }
+
+    /** A source location belongs to the first element of its own detail, the text since the previous location. */
+    private static String renamedFile(String owner, String file, Map<String, String> classRenames) {
+        String extension = file.substring(file.lastIndexOf('.'));
+        for (Map.Entry<String, String> rename : classRenames.entrySet()) {
+            if (isClassOrNestedIn(owner, rename.getKey()) && file.equals(simpleName(rename.getKey()) + extension)) {
+                return simpleName(rename.getValue()) + extension;
+            }
+        }
+        return file;
+    }
+
+    private static boolean isClassOrNestedIn(String element, String className) {
+        if (!element.startsWith(className)) {
+            return false;
+        }
+        return element.length() == className.length() || "$.(".indexOf(element.charAt(className.length())) >= 0;
+    }
+
+    private static String simpleName(String className) {
+        return className.substring(className.lastIndexOf('.') + 1);
+    }
+
+    private static String firstElement(String violation) {
+        int start = violation.indexOf('<');
+        if (start < 0) {
+            return "";
+        }
+        int depth = 0;
+        for (int i = start; i < violation.length(); i++) {
+            char c = violation.charAt(i);
+            if (c == '<') {
+                depth++;
+            } else if (c == '>' && --depth == 0) {
+                return violation.substring(start + 1, i);
+            }
+        }
+        return violation.substring(start + 1);
+    }
+}
+
 final class Store {
 
     private Store() {
@@ -5351,15 +5574,14 @@ final class Store {
         Map<String, List<String>> stored = new TreeMap<>();
         for (String id : fileNames.stringPropertyNames()) {
             Path file = storeDir.resolve(fileNames.getProperty(id).strip());
-            stored.put(id, Files.isRegularFile(file) ? nonBlankLines(file) : List.of());
+            stored.put(id, Files.isRegularFile(file) ? violationsIn(file) : List.of());
         }
         return Optional.of(stored);
     }
 
-    private static List<String> nonBlankLines(Path file) {
+    private static List<String> violationsIn(Path file) {
         try {
-            return new String(Files.readAllBytes(file), StandardCharsets.UTF_8).lines()
-                    .filter(line -> !line.isBlank()).toList();
+            return Violations.split(new String(Files.readAllBytes(file), StandardCharsets.UTF_8));
         } catch (IOException e) {
             throw new SetupException("cannot read " + file + ": " + e.getMessage());
         }
@@ -5430,7 +5652,30 @@ final class Reports {
     }
 
     static void delete(Repo repo, Module module, String testClass) {
-        for (Path report : reports(repo, module, testClass)) {
+        deleteFiles(repo, reports(repo, module, testClass));
+    }
+
+    static void deleteAll(Repo repo, Module module) {
+        deleteFiles(repo, allReports(repo, module));
+    }
+
+    /** Each failure is named by its suite, then its test case: {@code <suite> > <test case>}. */
+    static List<Failure> allFailures(Repo repo, Module module) {
+        List<Failure> failures = new ArrayList<>();
+        for (Path report : allReports(repo, module)) {
+            NodeList testcases = Xml.parse(report).getElementsByTagName("testcase");
+            for (int i = 0; i < testcases.getLength(); i++) {
+                Element testcase = (Element) testcases.item(i);
+                TestCase testCase = testCase(testcase);
+                String name = suite(testcase) + " > " + testCase.name();
+                testCase.messages().forEach(message -> failures.add(new Failure(name, message)));
+            }
+        }
+        return failures;
+    }
+
+    private static void deleteFiles(Repo repo, List<Path> reports) {
+        for (Path report : reports) {
             try {
                 Files.deleteIfExists(report);
             } catch (IOException e) {
@@ -5439,23 +5684,31 @@ final class Reports {
         }
     }
 
+    private static List<Path> reports(Repo repo, Module module, String testClass) {
+        String name = "TEST-" + testClass + ".xml";
+        return reportFiles(repo, module, name::equals, "the report of " + testClass);
+    }
+
+    private static List<Path> allReports(Repo repo, Module module) {
+        return reportFiles(repo, module, name -> name.startsWith("TEST-") && name.endsWith(".xml"), "test reports");
+    }
+
     /**
      * Surefire's {@code reportsDirectory} and Gradle's {@code reports.junitXml.outputLocation} move the report out of
      * its default folder. Search only the build directory: across the whole module, {@link #delete} would remove
      * committed files.
      */
-    private static List<Path> reports(Repo repo, Module module, String testClass) {
+    private static List<Path> reportFiles(Repo repo, Module module, Predicate<String> fileName, String sought) {
         Path buildDirectory = module.dir().resolve(repo.tool() == BuildTool.MAVEN ? "target" : "build");
         if (!Files.isDirectory(buildDirectory)) {
             return List.of();
         }
-        String name = "TEST-" + testClass + ".xml";
         try (Stream<Path> files = Files.walk(buildDirectory)) {
-            return files.filter(file -> file.getFileName().toString().equals(name) && Files.isRegularFile(file))
+            return files.filter(file -> fileName.test(file.getFileName().toString()) && Files.isRegularFile(file))
                     .sorted().toList();
         } catch (IOException | UncheckedIOException e) {
-            throw new SetupException("cannot search " + repo.relative(buildDirectory) + " for the report of "
-                    + testClass + ": " + e.getMessage());
+            throw new SetupException("cannot search " + repo.relative(buildDirectory) + " for " + sought + ": "
+                    + e.getMessage());
         }
     }
 
@@ -5479,8 +5732,11 @@ final class Reports {
      * rules class, not the test class, for a skipped {@code ArchTests} field. Only the suite carries the test class.
      */
     private static boolean belongs(Element testcase, String testClass) {
-        String suite = testcase.getParentNode() instanceof Element parent ? parent.getAttribute("name") : "";
-        return isClass(suite, testClass) || isClass(testcase.getAttribute("classname"), testClass);
+        return isClass(suite(testcase), testClass) || isClass(testcase.getAttribute("classname"), testClass);
+    }
+
+    private static String suite(Element testcase) {
+        return testcase.getParentNode() instanceof Element parent ? parent.getAttribute("name") : "";
     }
 
     private static boolean isClass(String name, String className) {
@@ -6308,6 +6564,24 @@ record StoreSnapshot(Path dir, Map<String, byte[]> files) {
         return new StoreSnapshot(dir, files);
     }
 
+    /** HEAD's store in {@code dir}; empty when HEAD has no stored.rules there, whatever the working tree holds. */
+    static StoreSnapshot atHead(Path top, Path dir) {
+        String prefix = RepoGit.relative(top, dir);
+        prefix = prefix.equals(".") ? "" : prefix + "/";
+        Map<String, byte[]> files = new TreeMap<>();
+        byte[] index = RepoGit.showAtHead(top, prefix + FreezeStores.INDEX);
+        if (index != null) {
+            files.put(FreezeStores.INDEX, index);
+            for (String name : new StoreSnapshot(dir, files).index().values()) {
+                byte[] content = RepoGit.showAtHead(top, prefix + name);
+                if (content != null) {
+                    files.put(name, content);
+                }
+            }
+        }
+        return new StoreSnapshot(dir, files);
+    }
+
     Map<String, String> index() {
         byte[] stored = files.get(FreezeStores.INDEX);
         return stored == null ? new TreeMap<>() : parseIndex(new String(stored, StandardCharsets.ISO_8859_1));
@@ -6334,13 +6608,13 @@ record StoreSnapshot(Path dir, Map<String, byte[]> files) {
                 .allMatch(entry -> Arrays.equals(entry.getValue(), other.files.get(entry.getKey())));
     }
 
-    /** Every key of the index with its violation lines; a key whose file is missing has none. */
+    /** Every key of the index with its violations; a key whose file is missing has none. */
     Map<String, List<String>> violations() {
         Map<String, List<String>> violations = new TreeMap<>();
         index().forEach((key, file) -> {
             byte[] content = files.get(file);
             violations.put(key, content == null ? List.of()
-                    : new String(content, StandardCharsets.UTF_8).lines().filter(line -> !line.isBlank()).toList());
+                    : Violations.split(new String(content, StandardCharsets.UTF_8)));
         });
         return violations;
     }
@@ -6389,7 +6663,7 @@ final class StoreChanges {
         return INDEX.matcher(withoutLines).replaceAll(Matcher.quoteReplacement("$"));
     }
 
-    private static Map<String, Long> multiset(List<String> violations) {
+    static Map<String, Long> multiset(List<String> violations) {
         return violations.stream().map(StoreChanges::normalize)
                 .collect(Collectors.groupingBy(Function.identity(), Collectors.counting()));
     }
@@ -6619,6 +6893,75 @@ final class RepoGit {
         return stores;
     }
 
+    /** The directories of every stored.rules that HEAD tracks. */
+    static Set<Path> storeDirsAtHead(Path top) {
+        Set<Path> dirs = new TreeSet<>();
+        for (String path : required(top, "ls-tree", "-r", "-z", "--name-only", "HEAD").split("\0")) {
+            if (path.equals(FreezeStores.INDEX) || path.endsWith("/" + FreezeStores.INDEX)) {
+                dirs.add(top.resolve(path).getParent().normalize());
+            }
+        }
+        return dirs;
+    }
+
+    /** The bytes of {@code path} in HEAD; null when git cannot show them, whether HEAD lacks the file or git failed. */
+    static byte[] showAtHead(Path top, String path) {
+        Output output = git(top, "show", "HEAD:" + path);
+        return output.exitCode() == 0 ? output.bytes() : null;
+    }
+
+    /**
+     * Old class name to new for each .java or .kt file git's rename detection pairs between HEAD and the working tree,
+     * untracked files included; the person's index is left as it is.
+     */
+    static Map<String, String> classRenames(Path top) {
+        if (changedPaths(top).stream().noneMatch(path -> isSource(path) && deletedSinceHead(top, path))) {
+            return Map.of();
+        }
+        Path index = null;
+        try {
+            index = Files.createTempFile("corral-renames-", ".index").toAbsolutePath();
+            required(top, index, "read-tree", "HEAD");
+            required(top, index, "add", "-A");
+            String[] fields = required(top, index, "diff", "--cached", "-M", "--name-status", "-z", "HEAD").split("\0");
+            Map<String, String> renames = new TreeMap<>();
+            for (int i = 0; i < fields.length; ) {
+                String status = fields[i];
+                if (status.startsWith("R") && i + 2 < fields.length && isSource(fields[i + 1])
+                        && isSource(fields[i + 2])) {
+                    byte[] before = showAtHead(top, fields[i + 1]);
+                    String oldName = className(fields[i + 1],
+                            before == null ? "" : new String(before, StandardCharsets.UTF_8));
+                    String newName = className(fields[i + 2], ModuleScan.read(top.resolve(fields[i + 2])));
+                    if (!oldName.equals(newName)) {
+                        renames.put(oldName, newName);
+                    }
+                }
+                i += status.startsWith("R") || status.startsWith("C") ? 3 : 2;
+            }
+            return renames;
+        } catch (IOException e) {
+            throw new SetupException("cannot create a temporary git index: " + e.getMessage());
+        } finally {
+            deleteQuietly(index);
+        }
+    }
+
+    private static boolean isSource(String path) {
+        return path.endsWith(".java") || path.endsWith(".kt");
+    }
+
+    private static boolean deletedSinceHead(Path top, String path) {
+        return !Files.exists(top.resolve(path)) && git(top, "cat-file", "-e", "HEAD:" + path).exitCode() == 0;
+    }
+
+    private static String className(String path, String source) {
+        String file = path.substring(path.lastIndexOf('/') + 1);
+        String simpleName = file.substring(0, file.lastIndexOf('.'));
+        Matcher declaration = Detect.PACKAGE.matcher(source);
+        return declaration.find() ? declaration.group(1) + "." + simpleName : simpleName;
+    }
+
     static boolean knownToGit(Path top, String path) {
         return git(top, "ls-files", "--error-unmatch", "--", path).exitCode() == 0
                 || git(top, "cat-file", "-e", "HEAD:" + path).exitCode() == 0;
@@ -6642,7 +6985,11 @@ final class RepoGit {
     }
 
     private static String required(Path dir, String... arguments) {
-        Output output = git(dir, arguments);
+        return required(dir, null, arguments);
+    }
+
+    private static String required(Path dir, Path indexFile, String... arguments) {
+        Output output = git(dir, indexFile, arguments);
         if (output.exitCode() != 0) {
             throw failed(dir, output, arguments);
         }
@@ -6659,6 +7006,11 @@ final class RepoGit {
     }
 
     private static Output git(Path dir, String... arguments) {
+        return git(dir, null, arguments);
+    }
+
+    /** {@code indexFile}, when not null, is the index git reads and writes in place of the repository's own. */
+    private static Output git(Path dir, Path indexFile, String... arguments) {
         List<String> command = new ArrayList<>(List.of("git", "-c", "core.quotePath=false"));
         command.addAll(List.of(arguments));
         Path output = null;
@@ -6669,6 +7021,9 @@ final class RepoGit {
             ProcessBuilder builder = new ProcessBuilder(command).directory(dir.toFile())
                     .redirectOutput(output.toFile()).redirectError(errors.toFile());
             builder.environment().keySet().removeAll(REPOSITORY_OVERRIDES);
+            if (indexFile != null) {
+                builder.environment().put("GIT_INDEX_FILE", indexFile.toString());
+            }
             Process process = builder.start();
             if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 process.destroyForcibly();
@@ -6716,8 +7071,14 @@ final class ChangedStore {
             int slash = path.lastIndexOf('/');
             stores.add(slash < 0 ? FreezeStores.INDEX : path.substring(0, slash));
         }
+        return String.join(", ", stores) + ": the freeze store changed since HEAD; if an upgrade was interrupted,"
+                + " run: " + restoreCommands(top, storePaths, knownToGit);
+    }
+
+    /** The git commands that put {@code paths}, relative to {@code top}, back as HEAD has them. */
+    static String restoreCommands(String top, List<String> paths, Predicate<String> knownToGit) {
         String git = "git -C " + quoted(top);
-        Map<Boolean, List<String>> byKnown = storePaths.stream().collect(Collectors.partitioningBy(knownToGit));
+        Map<Boolean, List<String>> byKnown = paths.stream().collect(Collectors.partitioningBy(knownToGit));
         List<String> commands = new ArrayList<>();
         if (!byKnown.get(true).isEmpty()) {
             commands.add(git + " restore --staged --worktree -- " + quoted(byKnown.get(true)));
@@ -6725,8 +7086,7 @@ final class ChangedStore {
         if (!byKnown.get(false).isEmpty()) {
             commands.add(git + " clean -fq -- " + quoted(byKnown.get(false)));
         }
-        return String.join(", ", stores) + ": the freeze store changed since HEAD; if an upgrade was interrupted,"
-                + " run: " + String.join("; ", commands);
+        return String.join("; ", commands);
     }
 
     private static String quoted(Collection<String> paths) {
@@ -6861,16 +7221,403 @@ final class ArchitectureTestRun {
         for (ArchitectureTest test : tests) {
             Module module = test.module();
             if (query.dropsArchTestFields(module) && dropping.add(module)) {
-                failures.add("failed: " + module.name() + " maven-surefire-plugin "
-                        + ClasspathQuery.SUREFIRE_DROPPING_FIELD_TESTS
-                        + " drops Corral's test results; use another version");
+                failures.add(droppedResults(module));
             }
             Reports.notRun(repo, test).ifPresentOrElse(
-                    reason -> failures.add("not-run: " + module.name() + " " + test.className() + " (" + reason + ")"),
+                    reason -> failures.add(notRun(test, reason)),
                     () -> Reports.failures(repo, module, test.className()).forEach(failure -> failures.add(
-                            "failed: " + module.name() + " " + failure.testName() + ": " + failure.firstLine())));
+                            failed(module, failure))));
         }
         return new Outcome(query, failures);
+    }
+
+    static String droppedResults(Module module) {
+        return "failed: " + module.name() + " maven-surefire-plugin " + ClasspathQuery.SUREFIRE_DROPPING_FIELD_TESTS
+                + " drops Corral's test results; use another version";
+    }
+
+    static String notRun(ArchitectureTest test, String reason) {
+        return "not-run: " + test.module().name() + " " + test.className() + " (" + reason + ")";
+    }
+
+    static String failed(Module module, Reports.Failure failure) {
+        return "failed: " + module.name() + " " + failure.testName() + ": " + failure.firstLine();
+    }
+}
+
+final class WholeTestRun {
+
+    private static final String STORE_UPDATE_DISABLED = "Updating frozen violations is disabled";
+
+    private WholeTestRun() {
+    }
+
+    /** A failure that refused a store write adds a {@code note:} after the failures. */
+    static ArchitectureTestRun.Outcome run(Repo repo, List<ArchitectureTest> tests,
+            Map<String, String> systemProperties) {
+        for (Module module : repo.modules()) {
+            Reports.deleteAll(repo, module);
+        }
+        ClasspathQuery query = Build.runAllTestsAndQuery(repo, systemProperties);
+        List<String> failures = new ArrayList<>();
+        query.result().failure().ifPresent(failure -> failures.add("failed: " + failure));
+        Set<Module> dropping = new LinkedHashSet<>();
+        for (ArchitectureTest test : tests) {
+            if (query.dropsArchTestFields(test.module()) && dropping.add(test.module())) {
+                failures.add(ArchitectureTestRun.droppedResults(test.module()));
+            }
+            Reports.notRun(repo, test).ifPresent(reason -> failures.add(ArchitectureTestRun.notRun(test, reason)));
+        }
+        boolean storeUpdateRefused = false;
+        for (Module module : repo.modules()) {
+            for (Reports.Failure failure : Reports.allFailures(repo, module)) {
+                failures.add(ArchitectureTestRun.failed(module, failure));
+                storeUpdateRefused |= failure.message().contains(STORE_UPDATE_DISABLED);
+            }
+        }
+        if (storeUpdateRefused) {
+            failures.add("note: solved violations are still stored; run the build with store writes allowed,"
+                    + " then debt-check again");
+        }
+        return new ArchitectureTestRun.Outcome(query, failures);
+    }
+}
+
+record DebtRow(String key, int violations, int files, Map<String, Integer> byModule) {
+}
+
+final class DebtReport {
+
+    private DebtReport() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        Marker.refuseLeftovers(args.repo());
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        String moduleName = args.option("module");
+        List<Module> scope = repo.modules();
+        if (moduleName != null) {
+            scope = repo.modules().stream().filter(module -> module.name().equals(moduleName)).toList();
+            if (scope.isEmpty()) {
+                throw new SetupException("unknown module '" + moduleName + "'; modules: "
+                        + repo.modules().stream().map(Module::name).collect(Collectors.joining(", ")));
+            }
+        }
+        Map<String, Map<String, List<String>>> byModule = new TreeMap<>();
+        Set<String> keys = new TreeSet<>();
+        for (Module module : scope) {
+            Map<String, List<String>> violations = new TreeMap<>();
+            for (Path dir : FreezeStores.find(repo, module)) {
+                StoreSnapshot.of(dir).violations().forEach((key, found) -> {
+                    keys.add(key);
+                    violations.computeIfAbsent(key, k -> new ArrayList<>()).addAll(found);
+                });
+            }
+            byModule.put(module.name(), violations);
+        }
+        String rule = args.option("rule");
+        if (rule != null) {
+            List<String> files = files(byModule, rule);
+            if (files.isEmpty()) {
+                throw new SetupException("no debt for " + rule + (moduleName == null ? "" : " in module " + moduleName)
+                        + "; run debt-report to list the rules with debt");
+            }
+            files.forEach(out::println);
+            return 0;
+        }
+        List<DebtRow> rows = rows(byModule);
+        Set<String> withDebt = rows.stream().map(DebtRow::key).collect(Collectors.toSet());
+        lines(rows, (int) keys.stream().filter(key -> !withDebt.contains(key)).count()).forEach(out::println);
+        return 0;
+    }
+
+    static List<DebtRow> rows(Map<String, Map<String, List<String>>> byModule) {
+        Map<String, Map<String, List<String>>> byKey = new TreeMap<>();
+        byModule.forEach((module, keys) -> keys.forEach((key, violations) -> {
+            if (!violations.isEmpty()) {
+                byKey.computeIfAbsent(key, k -> new TreeMap<>()).put(module, violations);
+            }
+        }));
+        List<DebtRow> rows = new ArrayList<>();
+        byKey.forEach((key, modules) -> {
+            Map<String, Integer> counts = new HashMap<>();
+            Set<String> files = new LinkedHashSet<>();
+            modules.forEach((module, violations) -> {
+                counts.put(module, violations.size());
+                violations.forEach(violation -> files.add(module + " " + DebtLines.fileOf(violation)));
+            });
+            Map<String, Integer> ordered = new LinkedHashMap<>();
+            counts.entrySet().stream()
+                    .sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                    .forEach(entry -> ordered.put(entry.getKey(), entry.getValue()));
+            rows.add(new DebtRow(key, counts.values().stream().mapToInt(Integer::intValue).sum(), files.size(), ordered));
+        });
+        rows.sort(Comparator.comparingInt(DebtRow::files).thenComparingInt(DebtRow::violations)
+                .thenComparing(DebtRow::key));
+        return rows;
+    }
+
+    static List<String> lines(List<DebtRow> rows, int clean) {
+        if (rows.isEmpty()) {
+            return List.of("debt: none");
+        }
+        List<String> lines = new ArrayList<>();
+        for (DebtRow row : rows) {
+            String modules = row.byModule().entrySet().stream()
+                    .map(entry -> entry.getKey() + " " + entry.getValue()).collect(Collectors.joining(", "));
+            lines.add("debt: " + row.key() + " " + row.violations() + " in " + row.files()
+                    + (row.files() == 1 ? " file (" : " files (") + modules + ")");
+        }
+        lines.add("clean: " + clean + (clean == 1 ? " rule" : " rules"));
+        return lines;
+    }
+
+    static List<String> files(Map<String, Map<String, List<String>>> byModule, String key) {
+        Map<String, Integer> counts = new TreeMap<>();
+        byModule.forEach((module, keys) -> keys.getOrDefault(key, List.of())
+                .forEach(violation -> counts.merge(module + " " + DebtLines.fileOf(violation), 1, Integer::sum)));
+        return counts.entrySet().stream().map(entry -> "file: " + entry.getKey() + " " + entry.getValue()).toList();
+    }
+}
+
+/** {@code path} is relative to the git top level; {@code owner} is null for a directory outside every module. */
+record StoreDir(String path, Module owner) {
+
+    String label() {
+        return owner == null ? path : owner.name();
+    }
+
+    String file(String name) {
+        return path.equals(".") ? name : path + "/" + name;
+    }
+
+    /**
+     * Every store directory in a module or in HEAD. Its owner is the module whose {@link FreezeStores#find} returns
+     * it, else the deepest module containing it, else none.
+     */
+    static List<StoreDir> all(Repo repo, Path top) {
+        Map<String, Module> owners = new LinkedHashMap<>();
+        for (Module module : repo.modules()) {
+            for (Path dir : FreezeStores.find(repo, module)) {
+                owners.putIfAbsent(RepoGit.relative(top, dir), module);
+            }
+        }
+        List<StoreDir> dirs = new ArrayList<>();
+        owners.forEach((path, owner) -> dirs.add(new StoreDir(path, owner)));
+        for (Path dir : RepoGit.storeDirsAtHead(top)) {
+            String path = RepoGit.relative(top, dir);
+            if (!owners.containsKey(path)) {
+                dirs.add(new StoreDir(path, repo.modules().stream()
+                        .filter(module -> contains(RepoGit.relative(top, module.dir()), path))
+                        .max(Comparator.comparingInt(module -> depth(RepoGit.relative(top, module.dir()))))
+                        .orElse(null)));
+            }
+        }
+        return dirs;
+    }
+
+    private static boolean contains(String dir, String path) {
+        return dir.equals(".") || path.equals(dir) || path.startsWith(dir + "/");
+    }
+
+    private static int depth(String dir) {
+        return dir.equals(".") ? 0 : dir.split("/").length;
+    }
+}
+
+final class DebtCheck {
+
+    private DebtCheck() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        Marker.refuseLeftovers(args.repo());
+        Path top = RepoGit.topLevel(args.repo().toAbsolutePath().normalize());
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        List<ArchitectureTest> tests = UpgradeCheck.wiredTests(repo);
+        Predicate<String> knownToGit = path -> RepoGit.knownToGit(top, path);
+        List<ChangedFile> changed = RepoGit.changedFiles(top);
+        Set<String> architectureTests = tests.stream().map(test -> RepoGit.relative(top, test.source()))
+                .collect(Collectors.toSet());
+        List<String> forbidden = DebtPaths.forbidden(changed, architectureTests).stream()
+                .map(path -> "error: " + path + " changed since HEAD; a paydown changes no rule or setting; run: "
+                        + ChangedStore.restoreCommands(top.toString(), List.of(path), knownToGit))
+                .toList();
+        if (!forbidden.isEmpty()) {
+            return Upgrade.finish(forbidden, List.of(), 2, out);
+        }
+        Set<String> changedPaths = changed.stream().map(ChangedFile::path).collect(Collectors.toSet());
+        List<StoreDir> dirs = StoreDir.all(repo, top);
+        Map<String, String> classRenames = RepoGit.classRenames(top);
+        Map<StoreDir, StoreSnapshot> beforeBuild = new LinkedHashMap<>();
+        List<String> paid = new ArrayList<>();
+        List<String> moved = new ArrayList<>();
+        List<String> refused = new ArrayList<>();
+        for (StoreDir store : dirs) {
+            String label = store.label();
+            StoreSnapshot head = StoreSnapshot.atHead(top, top.resolve(store.path()).normalize());
+            StoreSnapshot now = StoreSnapshot.of(head.dir());
+            beforeBuild.put(store, now);
+            for (DebtChange change : DebtComparison.of(head, now, classRenames)) {
+                String key = change.key();
+                refusal(change.kind()).ifPresent(what -> {
+                    List<String> files = keyFiles(store, key, head, now, changedPaths);
+                    String remedy;
+                    if (!files.isEmpty()) {
+                        remedy = what + "; run: " + ChangedStore.restoreCommands(top.toString(), files, knownToGit);
+                    } else if (change.kind() == DebtKind.GAINED) {
+                        remedy = "the freeze store still names a renamed class; run debt-rename, then the build";
+                    } else {
+                        remedy = what;
+                    }
+                    refused.add("error: " + label + " " + key + ": " + remedy);
+                });
+                if (change.kind() == DebtKind.PAID) {
+                    paid.add("paid: " + label + " " + key + " " + change.before() + " -> " + change.after());
+                }
+                if (change.moved() > 0) {
+                    moved.add("moved: " + label + " " + key + " " + change.moved());
+                }
+            }
+        }
+        if (!refused.isEmpty()) {
+            return Upgrade.finish(refused, List.of(), 2, out);
+        }
+        ArchitectureTestRun.Outcome outcome = WholeTestRun.run(repo, tests, ArchitectureTestRun.WRITES_FORBIDDEN);
+        List<String> logs = List.of("log: " + outcome.query().result().log());
+        List<String> failures = new ArrayList<>(outcome.failures());
+        // A build file's own test task settings override WRITES_FORBIDDEN, so the build can still write a store.
+        beforeBuild.forEach((store, snapshot) -> {
+            List<String> written = writtenFiles(store, snapshot);
+            if (!written.isEmpty()) {
+                failures.add("failed: " + store.label() + " the build wrote to the freeze store " + store.path()
+                        + "; run: " + ChangedStore.restoreCommands(top.toString(), written, knownToGit));
+            }
+        });
+        if (!failures.isEmpty()) {
+            return Upgrade.finish(failures, logs, 1, out);
+        }
+        List<String> report = new ArrayList<>();
+        dirs.forEach(store -> report.add("store: " + store.label() + " " + store.path()));
+        report.addAll(paid);
+        report.addAll(moved);
+        Set<Module> verified = dirs.stream().map(StoreDir::owner).filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        tests.forEach(test -> verified.add(test.module()));
+        repo.modules().stream().filter(verified::contains).forEach(module -> report.add("verified: " + module.name()));
+        return Upgrade.finish(report, logs, 0, out);
+    }
+
+    private static Optional<String> refusal(DebtKind kind) {
+        return switch (kind) {
+            case GAINED -> Optional.of("a violation was added to the freeze store since HEAD");
+            case KEY_ADDED -> Optional.of("the key was added to the freeze store since HEAD");
+            case KEY_REMOVED -> Optional.of("the key was removed from the freeze store since HEAD");
+            case UNCHANGED, PAID -> Optional.empty();
+        };
+    }
+
+    /**
+     * The changed paths among {@code key}'s file in HEAD and now, plus stored.rules when its entry changed; with the
+     * directory gone, among every file HEAD's store held.
+     */
+    private static List<String> keyFiles(StoreDir store, String key, StoreSnapshot head, StoreSnapshot now,
+            Set<String> changedPaths) {
+        Set<String> names = new TreeSet<>();
+        if (Files.isDirectory(now.dir())) {
+            String before = head.index().get(key);
+            String after = now.index().get(key);
+            if (!Objects.equals(before, after)) {
+                names.add(FreezeStores.INDEX);
+            }
+            Stream.of(before, after).filter(Objects::nonNull).forEach(names::add);
+        } else {
+            names.add(FreezeStores.INDEX);
+            names.addAll(head.index().values());
+        }
+        return names.stream().map(store::file).filter(changedPaths::contains).toList();
+    }
+
+    private static List<String> writtenFiles(StoreDir store, StoreSnapshot beforeBuild) {
+        Map<String, byte[]> before = beforeBuild.files();
+        Map<String, byte[]> after = StoreSnapshot.of(beforeBuild.dir()).files();
+        Set<String> names = new TreeSet<>(before.keySet());
+        names.addAll(after.keySet());
+        return names.stream().filter(name -> !Arrays.equals(before.get(name), after.get(name))).map(store::file)
+                .toList();
+    }
+}
+
+final class DebtRename {
+
+    private DebtRename() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        Marker.refuseLeftovers(args.repo());
+        Path top = RepoGit.topLevel(args.repo().toAbsolutePath().normalize());
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        Map<String, String> classRenames = RepoGit.classRenames(top);
+        if (classRenames.isEmpty()) {
+            out.println("renamed: none");
+            return 0;
+        }
+        Optional<String> chain = chain(classRenames);
+        if (chain.isPresent()) {
+            throw new SetupException(chain.get() + ": a second run would rename the moved lines again;"
+                    + " rename these classes in separate paydowns");
+        }
+        List<String> moved = new ArrayList<>();
+        for (StoreDir store : StoreDir.all(repo, top)) {
+            Path dir = top.resolve(store.path()).normalize();
+            Path index = dir.resolve(FreezeStores.INDEX);
+            if (Files.isRegularFile(index)) {
+                StoreSnapshot.parseIndex(ModuleScan.read(index)).forEach((key, name) -> {
+                    int changed = rename(dir.resolve(name), classRenames);
+                    if (changed > 0) {
+                        moved.add("moved: " + store.label() + " " + key + " " + changed);
+                    }
+                });
+            }
+        }
+        classRenames.forEach((from, to) -> out.println("renamed: " + from + " -> " + to));
+        moved.forEach(out::println);
+        return 0;
+    }
+
+    static Optional<String> chain(Map<String, String> classRenames) {
+        return new TreeMap<>(classRenames).entrySet().stream()
+                .filter(rename -> classRenames.containsKey(rename.getValue()))
+                .map(rename -> rename.getKey() + " -> " + rename.getValue() + " and " + rename.getValue() + " -> "
+                        + classRenames.get(rename.getValue()))
+                .findFirst();
+    }
+
+    /** The number of violations the renames change; writes {@code file} only then, keeping its line ending. */
+    private static int rename(Path file, Map<String, String> classRenames) {
+        if (!Files.isRegularFile(file)) {
+            return 0;
+        }
+        String text = ModuleScan.readToRewrite(file);
+        List<String> violations = Violations.split(text);
+        List<String> renamed = violations.stream().map(violation -> DebtLines.renamed(violation, classRenames))
+                .toList();
+        int changed = 0;
+        for (int i = 0; i < violations.size(); i++) {
+            if (!violations.get(i).equals(renamed.get(i))) {
+                changed++;
+            }
+        }
+        if (changed > 0) {
+            String joined = String.join("\n", renamed) + (text.endsWith("\n") ? "\n" : "");
+            try {
+                Files.writeString(file, text.contains("\r\n") ? joined.replace("\n", "\r\n") : joined,
+                        StandardCharsets.UTF_8);
+            } catch (IOException e) {
+                throw new SetupException("cannot write " + file + ": " + e.getMessage());
+            }
+        }
+        return changed;
     }
 }
 

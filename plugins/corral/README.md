@@ -14,6 +14,16 @@ deletes the entries of retired rule ids, reports each rule the release moved out
 wiring, and proves the store again. When the commit holds re-frozen rules or removed entries, the
 commit check below asks about it; that is expected.
 
+Its `reduce-debt` skill pays down one rule's frozen debt, in one module or in all of them. The program
+lists each rule's debt, fewest files first, and the person confirms a plan, with a reason for every
+violation left frozen, before any code changes. After the fix and a local build, the program proves
+that the store only lost violations, or moved them along with a renamed class, that no Corral setting
+file, Corral architecture test, or Java or Kotlin file referring to ArchUnit or Corral changed, and that
+the tests of every module's standard test phase pass with freeze-store writes forbidden. Tests bound to
+a later phase, such as Maven Failsafe's integration tests, are not part of that proof. The
+code and store changes are left uncommitted, for one commit. When it holds lines a renamed class
+moved, the commit check below asks about them; that is expected.
+
 How to install the plugin and run the skills is described in the plugin section of the
 [root README](../../README.md).
 

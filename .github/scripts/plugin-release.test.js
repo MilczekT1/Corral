@@ -58,7 +58,7 @@ test('marketplace pins the plugin tag of plugins/corral', () => {
     plugins: [
       {
         name: 'corral',
-        description: 'Adopt Corral in a Maven or Gradle repository and prove the setup enforces its rules.',
+        description: "Adopt Corral in a Maven or Gradle repository, turn a team's ideas into rules, upgrade it, reduce its frozen debt, and prove each.",
         source: {
           source: 'git-subdir',
           url: 'https://github.com/MilczekT1/Corral.git',

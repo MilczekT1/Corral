@@ -22,6 +22,8 @@ class PluginManifestTest {
     private static final Path SETUP_SKILL = Path.of("..", "plugins", "corral", "skills", "setup", "SKILL.md");
     private static final Path ENFORCE_SKILL = Path.of("..", "plugins", "corral", "skills", "enforce", "SKILL.md");
     private static final Path UPGRADE_SKILL = Path.of("..", "plugins", "corral", "skills", "upgrade", "SKILL.md");
+    private static final Path REDUCE_DEBT_SKILL =
+            Path.of("..", "plugins", "corral", "skills", "reduce-debt", "SKILL.md");
     private static final Path AGENT = Path.of("..", "plugins", "corral", "agents", "review-rule.md");
 
     private static final String VERSION = System.getProperty("corral.version");
@@ -136,6 +138,31 @@ class PluginManifestTest {
     }
 
     @Test
+    void reduceDebtSkillFrontmatterNamesTheSkill() throws IOException {
+        assertThat(Files.readString(REDUCE_DEBT_SKILL)).startsWith("---\nname: reduce-debt\ndescription: Use when ");
+    }
+
+    @Test
+    void reduceDebtSkillRunsSetupsProgram() throws IOException {
+        String program = "../setup/scripts/CorralSetup.java";
+
+        assertThat(Files.readString(REDUCE_DEBT_SKILL)).contains(program);
+        assertThat(REDUCE_DEBT_SKILL.getParent().resolve(program).normalize())
+                .isEqualTo(SetupProgram.SOURCE.normalize()).isRegularFile();
+    }
+
+    @Test
+    void reduceDebtSkillUsesOnlyCommandsTheProgramHas() throws IOException {
+        String skill = Files.readString(REDUCE_DEBT_SKILL);
+        String usage = SetupProgram.run("frobnicate").output();
+
+        for (String command : new String[] {"version", "detect", "debt-report", "debt-check", "debt-rename"}) {
+            assertThat(skill).as("the skill names " + command).contains(command);
+            assertThat(usage).as("the program's usage names " + command).contains(command);
+        }
+    }
+
+    @Test
     void agentFrontmatterNamesTheReviewRuleAgent() throws IOException {
         assertThat(Files.readString(AGENT)).startsWith("---\nname: review-rule\ndescription: ");
     }
@@ -146,7 +173,7 @@ class PluginManifestTest {
     }
 
     static Stream<Path> instructionFiles() {
-        return Stream.of(SETUP_SKILL, ENFORCE_SKILL, UPGRADE_SKILL, AGENT);
+        return Stream.of(SETUP_SKILL, ENFORCE_SKILL, UPGRADE_SKILL, REDUCE_DEBT_SKILL, AGENT);
     }
 
     @ParameterizedTest
