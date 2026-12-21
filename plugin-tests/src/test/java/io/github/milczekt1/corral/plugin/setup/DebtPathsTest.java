@@ -67,6 +67,13 @@ class DebtPathsTest {
     }
 
     @Test
+    void aFullyQualifiedArchUnitReferenceWithoutAnImportIsRefused() {
+        assertThat(forbidden(changed("A.java", null,
+                "class A { static final com.tngtech.archunit.lang.ArchRule RULE = null; }\n")))
+                .containsExactly("A.java");
+    }
+
+    @Test
     void productionCodeAndBuildFilesAreNotRefused() {
         assertThat(forbidden(changed("src/main/java/Service.java", "class A { }\n", "class B { }\n"),
                 changed("pom.xml", "<a/>", "<b/>"))).isEmpty();

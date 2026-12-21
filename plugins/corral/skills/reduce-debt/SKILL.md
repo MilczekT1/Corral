@@ -65,6 +65,11 @@ Run `git status --porcelain` from the repository's top level. When it lists anyt
 included, ask the person to commit or stash those changes first, and end. The paydown's commit holds
 nothing else.
 
+Then run `git grep -n allowStoreUpdate -- '*archunit.properties'`. When a committed
+`archunit.properties` sets `freeze.store.default.allowStoreUpdate=false`, the build in step 8 cannot
+drop paid-off lines, so every fix would fail. Tell the person the paydown cannot run while that line
+is committed: Corral's documented setup passes it on the CI build's command line instead. Then end.
+
 ## 3. Check
 
 Run `debt-check`. On a clean tree it runs what CI runs: every module's test phase, all tests, the
@@ -162,8 +167,8 @@ renamed file, and run `debt-rename` again. A second run changes nothing more.
 A fix changes the code a rule sees, never which code it sees. Never edit:
 
 - the freeze store by hand;
-- a rule class, the architecture test wiring, or any other `.java` or `.kt` file that imports from
-  `com.tngtech.archunit.` or `io.github.milczekt1.corral.`;
+- a rule class, the architecture test wiring, or any other `.java` or `.kt` file that refers to
+  `com.tngtech.archunit.` or `io.github.milczekt1.corral.`, by an import or a full name;
 - `archunit.properties`, `corral.properties` or `archunit_ignore_patterns.txt`;
 - any setting that turns store writes on, or makes the build skip or redirect tests or the store.
   `debt-check` refuses no build-file change.

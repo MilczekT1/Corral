@@ -1643,23 +1643,22 @@ final class Build {
             systemProperties.forEach((key, value) -> args.add("-D" + key + "=" + value));
             return mavenQuery(repo, args);
         }
-        return gradleTestsAndQuery(repo, testClasses, systemProperties);
+        return gradleTestsAndQuery(repo, testScript(testClasses, systemProperties, true));
     }
 
+    /** Fails on any failing test: reports are read only from {@code target/} and {@code build/}, wherever the build writes them. */
     static ClasspathQuery runAllTestsAndQuery(Repo repo, Map<String, String> systemProperties) {
         if (repo.tool() == BuildTool.MAVEN) {
-            List<String> args = new ArrayList<>(List.of("test", "-Dmaven.test.failure.ignore=true"));
+            List<String> args = new ArrayList<>(List.of("test"));
             systemProperties.forEach((key, value) -> args.add("-D" + key + "=" + value));
             return mavenQuery(repo, args);
         }
-        return gradleTestsAndQuery(repo, List.of(), systemProperties);
+        return gradleTestsAndQuery(repo, testScript(List.of(), systemProperties, false));
     }
 
-    private static ClasspathQuery gradleTestsAndQuery(Repo repo, List<String> testClasses,
-            Map<String, String> systemProperties) {
-        return gradleOutput(repo, runGradle(repo.root(), repo.wrapper(),
-                testScript(testClasses, systemProperties) + QUERY_SCRIPT, List.of("--no-build-cache", "--continue"),
-                List.of("test", "corralSetupQuery")));
+    private static ClasspathQuery gradleTestsAndQuery(Repo repo, String testScript) {
+        return gradleOutput(repo, runGradle(repo.root(), repo.wrapper(), testScript + QUERY_SCRIPT,
+                List.of("--no-build-cache", "--continue"), List.of("test", "corralSetupQuery")));
     }
 
     static BuildResult runTests(Repo repo, List<String> testClasses, Map<String, String> systemProperties) {
@@ -1677,7 +1676,7 @@ final class Build {
             throw new SetupException("no test classes to run");
         }
         if (repo.tool() == BuildTool.GRADLE) {
-            return runGradle(repo.root(), repo.wrapper(), testScript(testClasses, systemProperties),
+            return runGradle(repo.root(), repo.wrapper(), testScript(testClasses, systemProperties, true),
                     List.of("--no-build-cache", "--continue"), List.of("test"));
         }
         List<String> args = new ArrayList<>(List.of("-B", "-fae"));
@@ -1953,19 +1952,20 @@ final class Build {
                 Collections.unmodifiableSet(new LinkedHashSet<>(runtime)));
     }
 
-    private static String testScript(List<String> testClasses, Map<String, String> systemProperties) {
+    private static String testScript(List<String> testClasses, Map<String, String> systemProperties,
+            boolean ignoreFailures) {
         StringBuilder script = new StringBuilder("""
                 allprojects { p ->
                     p.tasks.withType(Test).configureEach { t ->
                         if (t.name == 'test') {
                             t.outputs.upToDateWhen { false }
                             t.outputs.cacheIf { false }
-                            t.ignoreFailures = true
+                            t.ignoreFailures = %s
                             t.filter.failOnNoMatchingTests = false
                             if (t.hasProperty('failOnNoDiscoveredTests')) {
                                 t.failOnNoDiscoveredTests.set(false)
                             }
-                """);
+                """.formatted(ignoreFailures));
         for (String testClass : testClasses) {
             script.append("            t.filter.includeTestsMatching(").append(groovyString(testClass)).append(")\n");
         }
@@ -5423,8 +5423,7 @@ final class DebtPaths {
 
     private static final Set<String> RULE_FILES =
             Set.of("archunit.properties", "corral.properties", "archunit_ignore_patterns.txt");
-    private static final Pattern RULE_IMPORT = Pattern.compile(
-            "(?m)^\\s*import\\s+(static\\s+)?(com\\.tngtech\\.archunit|io\\.github\\.milczekt1\\.corral)\\.");
+    private static final Pattern RULE_REFERENCE = Pattern.compile("(com\\.tngtech\\.archunit|io\\.github\\.milczekt1\\.corral)\\.");
 
     private DebtPaths() {
     }
@@ -5440,11 +5439,11 @@ final class DebtPaths {
             return true;
         }
         return (path.endsWith(".java") || path.endsWith(".kt"))
-                && (importsRules(file.before()) || importsRules(file.after()));
+                && (referencesRules(file.before()) || referencesRules(file.after()));
     }
 
-    private static boolean importsRules(String source) {
-        return source != null && RULE_IMPORT.matcher(source).find();
+    private static boolean referencesRules(String source) {
+        return source != null && RULE_REFERENCE.matcher(source).find();
     }
 }
 
@@ -5460,6 +5459,16 @@ final class DebtLines {
         String element = firstElement(violation);
         int parameters = element.indexOf('(');
         String[] segments = (parameters < 0 ? element : element.substring(0, parameters)).split("\\.");
+        Matcher source = SOURCE_LOCATION.matcher(violation);
+        if (source.find()) {
+            String file = source.group(1);
+            String className = file.substring(0, file.lastIndexOf('.'));
+            for (int i = 0; i < segments.length; i++) {
+                if (segments[i].equals(className) || segments[i].startsWith(className + "$")) {
+                    return String.join("/", Arrays.asList(segments).subList(0, i)) + (i > 0 ? "/" : "") + file;
+                }
+            }
+        }
         StringBuilder path = new StringBuilder();
         for (String segment : segments) {
             if (!segment.isEmpty() && Character.isUpperCase(segment.charAt(0))) {
@@ -5480,20 +5489,32 @@ final class DebtLines {
         if (classRenames.isEmpty()) {
             return violation;
         }
-        String element = firstElement(violation);
-        String result = violation;
-        for (Map.Entry<String, String> rename : classRenames.entrySet()) {
-            if (isClassOrNestedIn(element, rename.getKey())) {
-                result = result.replaceAll(
-                        "\\(" + Pattern.quote(simpleName(rename.getKey())) + "\\.(java|kt):",
-                        Matcher.quoteReplacement("(" + simpleName(rename.getValue())) + ".$1:");
-            }
+        StringBuilder result = new StringBuilder();
+        Matcher source = SOURCE_LOCATION.matcher(violation);
+        int detail = 0;
+        while (source.find()) {
+            String owner = firstElement(violation.substring(detail, source.start()));
+            result.append(violation, detail, source.start())
+                    .append('(').append(renamedFile(owner, source.group(1), classRenames)).append(':');
+            detail = source.end();
         }
+        result.append(violation, detail, violation.length());
         String alternatives = classRenames.keySet().stream()
                 .sorted(Comparator.comparingInt(String::length).reversed())
                 .map(Pattern::quote).collect(Collectors.joining("|"));
         Matcher names = Pattern.compile("(?<![\\p{L}\\p{N}_.$])(" + alternatives + ")(?![\\p{L}\\p{N}_])").matcher(result);
         return names.replaceAll(match -> Matcher.quoteReplacement(classRenames.get(match.group(1))));
+    }
+
+    /** A source location belongs to the first element of its own detail, the text since the previous location. */
+    private static String renamedFile(String owner, String file, Map<String, String> classRenames) {
+        String extension = file.substring(file.lastIndexOf('.'));
+        for (Map.Entry<String, String> rename : classRenames.entrySet()) {
+            if (isClassOrNestedIn(owner, rename.getKey()) && file.equals(simpleName(rename.getKey()) + extension)) {
+                return simpleName(rename.getValue()) + extension;
+            }
+        }
+        return file;
     }
 
     private static boolean isClassOrNestedIn(String element, String className) {
@@ -7541,6 +7562,11 @@ final class DebtRename {
             out.println("renamed: none");
             return 0;
         }
+        Optional<String> chain = chain(classRenames);
+        if (chain.isPresent()) {
+            throw new SetupException(chain.get() + ": a second run would rename the moved lines again;"
+                    + " rename these classes in separate paydowns");
+        }
         List<String> moved = new ArrayList<>();
         for (StoreDir store : StoreDir.all(repo, top)) {
             Path dir = top.resolve(store.path()).normalize();
@@ -7557,6 +7583,14 @@ final class DebtRename {
         classRenames.forEach((from, to) -> out.println("renamed: " + from + " -> " + to));
         moved.forEach(out::println);
         return 0;
+    }
+
+    static Optional<String> chain(Map<String, String> classRenames) {
+        return new TreeMap<>(classRenames).entrySet().stream()
+                .filter(rename -> classRenames.containsKey(rename.getValue()))
+                .map(rename -> rename.getKey() + " -> " + rename.getValue() + " and " + rename.getValue() + " -> "
+                        + classRenames.get(rename.getValue()))
+                .findFirst();
     }
 
     /** The number of violations the renames change; writes {@code file} only then, keeping its line ending. */

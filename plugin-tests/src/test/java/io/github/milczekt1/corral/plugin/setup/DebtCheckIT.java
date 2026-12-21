@@ -127,6 +127,44 @@ class DebtCheckIT {
     }
 
     @Test
+    void aFailingTestInAModuleWithItsOwnBuildDirectoryFails() {
+        Path repo = seededRepo("maven-shared");
+        FixtureRepo.edit(repo.resolve("architecture-rules/pom.xml"), pom -> pom.replace("  <dependencies>", """
+                  <build>
+                    <directory>out</directory>
+                  </build>
+
+                  <dependencies>
+                    <dependency>
+                      <groupId>org.junit.jupiter</groupId>
+                      <artifactId>junit-jupiter</artifactId>
+                      <scope>test</scope>
+                    </dependency>
+                """));
+        FixtureRepo.write(repo.resolve("architecture-rules/src/test/java/com/acme/architecture/BrokenTest.java"), """
+                package com.acme.architecture;
+
+                import org.junit.jupiter.api.Assertions;
+                import org.junit.jupiter.api.Test;
+
+                class BrokenTest {
+
+                    @Test
+                    void fails() {
+                        Assertions.fail("broken");
+                    }
+                }
+                """);
+        FixtureRepo.edit(repo.resolve(".gitignore"), ignored -> ignored + "out/\n");
+        FixtureRepo.commit(repo);
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).anyMatch(line -> line.startsWith("failed: the build exited"));
+    }
+
+    @Test
     void aFixAfterTheBuildIsPaid() {
         Path repo = seededRepo("maven-shared");
         long seeded = FixtureRepo.read(repo.resolve(FixtureRepo.storeFile(repo, CORE_STORE, SYSTEM_OUT))).lines()

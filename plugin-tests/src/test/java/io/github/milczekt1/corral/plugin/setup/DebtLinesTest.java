@@ -52,6 +52,28 @@ class DebtLinesTest {
     }
 
     @Test
+    void aPackageWithAnUpperCaseSegment() {
+        assertThat(fileOf("Class <com.Acme.order.Shipment> is bad in (Shipment.java:0)"))
+                .isEqualTo("com/Acme/order/Shipment.java");
+        assertThat(fileOf("Method <com.Acme.order.Shipment$Line.ship()> is bad in (Shipment.java:4)"))
+                .isEqualTo("com/Acme/order/Shipment.java");
+    }
+
+    @Test
+    void eachLocationOfAMultiLineViolationFollowsItsOwnDetail() {
+        String cycle = "Cycle detected: Slice core -> Slice core\\\n"
+                + "    - Method <com.acme.core.Pricing.x()> calls method <com.acme.core.Ledger.y()> in (Pricing.java:5)\\\n"
+                + "    - Method <com.acme.core.Ledger.y()> calls method <com.acme.core.Pricing.x()> in (Ledger.java:9)";
+
+        assertThat(renamed(cycle, Map.of("com.acme.core.Ledger", "com.acme.core.LedgerService")))
+                .isEqualTo("Cycle detected: Slice core -> Slice core\\\n"
+                        + "    - Method <com.acme.core.Pricing.x()> calls method <com.acme.core.LedgerService.y()>"
+                        + " in (Pricing.java:5)\\\n"
+                        + "    - Method <com.acme.core.LedgerService.y()> calls method <com.acme.core.Pricing.x()>"
+                        + " in (LedgerService.java:9)");
+    }
+
+    @Test
     void renamesTheClassItsNestedClassesAndConstructor() {
         String violation = "Method <com.acme.Foo.bar()> calls constructor <com.acme.Foo.<init>()> "
                 + "and class <com.acme.Foo$Inner> in (Foo.java:12)";
