@@ -124,8 +124,13 @@ for name in "${cases[@]}"; do
       fi
       extra_check "$expect" "$dir" || pass=0
       ;;
-    upgrade|reduce-debt)
+    upgrade)
       java "$program" check "$dir" --strict || pass=0
+      extra_check "$expect" "$dir" || pass=0
+      ;;
+    reduce-debt)
+      java "$program" check "$dir" --strict || pass=0
+      java "$program" debt-check "$dir" || pass=0
       extra_check "$expect" "$dir" || pass=0
       ;;
     stop)
