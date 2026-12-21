@@ -1,7 +1,7 @@
 ---
 name: reduce-debt
 description: Use when a team wants one Corral rule's frozen debt paid down, in one module or in all of them, with the freeze store proven to have only shrunk.
-argument-hint: [rule] [module] [cap]
+argument-hint: "[rule] [module] [cap]"
 ---
 
 # Corral reduce-debt
@@ -205,12 +205,16 @@ On exit 2, an `error:` line that names a file or a store key the paydown may not
 - `<module> <key>: ...` saying a violation or the key was added to the freeze store, or the key was
   removed from it: a re-freeze or a hand edit did it, or `debt-rename` carried lines for a rename git
   no longer pairs (step 7). Undo the cause, and run steps 8 and 9 again;
+- `<module> <key>: the freeze store still names a renamed class; ...`: run `debt-rename` (step 7),
+  then steps 8 and 9 again;
 - any other `error:` line: report it and end.
 
 On exit 1, fix what failed or undo the fix that caused it (step 8), and run steps 8 and 9 again:
 
 - `failed: <module> <test>: <message>` naming a rule's violation: a violation the store does not hold,
-  new in your change, or on a renamed class whose lines `debt-rename` did not carry;
+  new in your change, or on a renamed class whose lines `debt-rename` did not carry. For a renamed
+  class the build already dropped the old lines: put each `store:` directory back as `HEAD` has it,
+  run `debt-rename`, then step 8;
 - `note: solved violations are still stored; ...`: the build of step 8 did not run after the last
   change;
 - `failed: <module> the build wrote to the freeze store <path>; run: <commands>`: a build file turns
