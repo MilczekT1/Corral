@@ -56,7 +56,8 @@ The repository's Corral version is `corral=<version>` on the `module:` lines, th
 differ. Its docs are at `https://github.com/MilczekT1/Corral/blob/v<version>/`, or
 `https://github.com/MilczekT1/Corral/blob/main/` for a `-SNAPSHOT`. A Corral rule's fix guidance is its
 entry in that `docs/rules.md` and its violation message. A team's own rule, whose key does not start
-with `corral.`, carries its guidance in the `RuleDoc` in its source.
+with `corral.`, carries its guidance in the `RuleDoc` in its source when it has one, otherwise in its
+violation message.
 
 ## 2. Clean start
 
@@ -85,16 +86,17 @@ commit, and end:
   paid-off debt, a violation the code no longer has, or a wired rule has no line in `stored.rules`
   because its entry was never committed. Do not follow the message's advice to enable store updates;
 - `failed: <module> the build wrote to the freeze store <path>; run: <commands>`: a build file turns
-  store writes on for the tests, so the check could not forbid them, and the store held violations the
-  code no longer has. Run the commands first, to leave the tree as you found it;
+  store writes on for the tests, so the check could not forbid them, and the store needed a write: it
+  holds paid-off debt, or a wired rule has no line in `stored.rules`. Run the commands first, to leave
+  the tree as you found it;
 - `not-run: <module> <class> (<reason>)`: the architecture test did not run, or skipped tests;
 - any other `failed:` line, such as a team's test or the build itself: read the log.
 
 ## 4. Report
 
 With a rule from the arguments, go straight to `debt-report --rule <key>` below. When it is refused,
-the rule has no debt in that scope or the module does not exist: say so, and fall back to the full
-report.
+say so, and fall back to the full report. When `--module` names no module, the `error:` line lists
+the ones that exist: tell the person, and run `debt-report` without it.
 
 Otherwise run `debt-report`, with `--module <name>` when the person named a module. It reads the
 stores and prints, fewest files first, then fewest violations:
@@ -107,7 +109,8 @@ stores and prints, fewest files first, then fewest violations:
 Show the lines to the person, who picks one rule and the scope: one module, or all.
 
 Run `debt-report --rule <key>`, with `--module <name>` for a one-module scope. It prints
-`file: <module> <path> <n>`: each file that holds the rule's violations, with how many.
+`file: <module> <path> <n>`: each file that holds the rule's violations, with how many. `<path>` is
+the package path and file name, such as `com/acme/core/Inventory.java`, not a repository path.
 
 ## 5. Plan
 
@@ -156,7 +159,7 @@ and prints:
 When a class you renamed is on no `renamed:` line, git did not pair the files: change less in the
 renamed file, and run `debt-rename` again. A second run changes nothing more.
 
-A fix changes the code a rule sees, never what it sees. Never edit:
+A fix changes the code a rule sees, never which code it sees. Never edit:
 
 - the freeze store by hand;
 - a rule class, the architecture test wiring, or any other `.java` or `.kt` file that imports from
@@ -165,6 +168,10 @@ A fix changes the code a rule sees, never what it sees. Never edit:
 - any setting that turns store writes on, or makes the build skip or redirect tests or the store.
   `debt-check` refuses no build-file change.
 
+Never move or rename code to where the rule does not look: a module whose `corral.exclude.*` excludes
+it, a `corral.generated-sources` directory, a package or source set the architecture test does not
+import, or a name an ignore pattern matches. `debt-check` cannot see such a move.
+
 ## 8. Build
 
 Run the project's full build, every module with its tests, such as `mvn verify` or `gradle build`,
@@ -172,13 +179,14 @@ through the repository's wrapper when it has one. Pass no freeze setting: store 
 default, and the build drops each solved violation from the store. It must pass, the team's own tests
 included.
 
-When a fix breaks a test, correct the fix, or undo it and leave its file's violations frozen, with the
-reason. To undo a fix, put its file back as `HEAD` has it (`git restore -- <file>`; for a renamed class,
-also delete the new file). The build already dropped that file's violations, so put each `store:`
-directory back too (`git restore -- <directory>`, from the top level), then build again.
+When a fix breaks a test, correct the fix, or undo it and leave its file's violations frozen as a
+redesign: keeping that test green needs a decision from the person. To undo a fix, put its file back
+as `HEAD` has it (`git restore -- <file>`; for a renamed class, also delete the new file). The build
+already dropped that file's violations, so put each `store:` directory back too
+(`git restore -- <directory>`, from the top level), then build again.
 
-Whenever store files were put back as `HEAD` has them, run `debt-rename` again before the build when
-the fix renamed a class.
+Whenever store files were put back as `HEAD` has them, run `debt-rename` again before the build; with
+no rename it changes nothing.
 
 ## 9. Prove
 
@@ -189,16 +197,15 @@ and `log:` lines, and:
 - `paid: <module> <key> <before> -> <after>`: a rule whose violations went down, with the counts;
 - `moved: <module> <key> <n>`: violations a class rename carried to the new name.
 
-On exit 2, each `error:` line names a file or a store key the paydown may not change, and ends with
-`run: <commands>`. Run them as printed: they undo it. Then:
+On exit 2, an `error:` line that names a file or a store key the paydown may not change ends with
+`run: <commands>`. Run them as printed: they undo it. For each line:
 
 - `<path> changed since HEAD; a paydown changes no rule or setting`: make the fix without that file
-  (step 7);
+  (step 7), and run steps 8 and 9 again;
 - `<module> <key>: ...` saying a violation or the key was added to the freeze store, or the key was
   removed from it: a re-freeze or a hand edit did it, or `debt-rename` carried lines for a rename git
-  no longer pairs (step 7). Undo the cause.
-
-Then run steps 8 and 9 again.
+  no longer pairs (step 7). Undo the cause, and run steps 8 and 9 again;
+- any other `error:` line: report it and end.
 
 On exit 1, fix what failed or undo the fix that caused it (step 8), and run steps 8 and 9 again:
 
