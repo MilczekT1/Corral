@@ -207,7 +207,11 @@ feat: Add SpringRules with spring.no-field-injection
 fix: Resolve Sonar findings and add SonarCloud badges
 docs: Split the contributing guide out of the README
 build: Target Java 17 across the whole project
+feat(plugin): Add an upgrade skill that re-freezes only what the release changed
 ```
+
+Changes to the Claude Code plugin (`plugins/`, `plugin-tests/`, `.claude-plugin/`) take the `plugin`
+scope, which the release notes print as a `Plugin: ` prefix.
 
 Every change lands on `main` through a squash-merged pull request, so the PR title becomes the
 commit message. Write the title accordingly.

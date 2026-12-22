@@ -110,11 +110,11 @@ if (require.main === module) {
   if (problems.length) {
     const parsed = parseTitle(title);
     const shown = parsed
-      ? `\nIn the release notes it would read: "- ${parsed.subject} #N" under ${parsed.breaking ? 'Breaking Changes (as a heading)' : SECTION[parsed.type] ?? 'Internal'}.`
+      ? `\nIn the release notes it would read: "- ${parsed.scope === 'plugin' ? 'Plugin: ' : ''}${parsed.subject} #N" under ${parsed.breaking ? 'Breaking Changes (as a heading)' : SECTION[parsed.type] ?? 'Internal'}.`
       : '';
     deny(`Blocked: PR title "${title}" would not read well in the release notes.\n- ${problems.join('\n- ')}${shown}\nThe subject alone must tell a reader skimming a long list what this PR delivered or fixed.`);
   }
   process.exit(0);
 }
 
-module.exports = { titleProblems, titleOf };
+module.exports = { titleProblems, titleOf, COMMAND_START };

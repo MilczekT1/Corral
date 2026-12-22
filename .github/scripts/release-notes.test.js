@@ -128,3 +128,23 @@ test('a move to or from standalone names it standalone, not its wiring', () => {
   assert.ok(out.includes('- `corral.a.no-x`: `OldRulesGroup` → standalone #9\n'));
   assert.ok(out.includes('- `corral.a.no-y`: standalone → `NewRulesGroup`\n'));
 });
+
+test('plugin-scoped feat is prefixed under New Features', () => {
+  const out = renderNotes(input({ prs: [pr(1, 'feat(plugin): Upgrade Corral'), pr(2, 'feat: Warn about X')] }));
+  assert.ok(out.includes('## ✨ New Features\n\n- Plugin: Upgrade Corral #1\n- Warn about X #2\n'));
+});
+
+test('plugin-scoped refactor is prefixed under Internal', () => {
+  const out = renderNotes(input({ prs: [pr(3, 'refactor(plugin): Split setup')] }));
+  assert.ok(out.includes('- Plugin: Split setup #3'));
+});
+
+test('breaking plugin PR heading is prefixed', () => {
+  const out = renderNotes(input({ prs: [pr(4, 'feat(plugin)!: Drop old flag')] }));
+  assert.ok(out.includes('### Plugin: Drop old flag (#4)'));
+});
+
+test('another scope renders the subject alone', () => {
+  const out = renderNotes(input({ prs: [pr(5, 'fix(sdk): Keep ids')] }));
+  assert.ok(out.includes('- Keep ids #5'));
+});

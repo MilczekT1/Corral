@@ -13,6 +13,27 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(gh pr create *)",
+            "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/check-pr-scope.js",
+            "timeout": 30,
+            "statusMessage": "Checking the PR's plugin scope"
+          },
+          {
+            "type": "command",
+            "if": "Bash(gh pr edit *)",
+            "command": "node \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/check-pr-scope.js",
+            "timeout": 30,
+            "statusMessage": "Checking the PR's plugin scope"
+          }
+        ]
+      }
     ]
   }
 }

@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const path = require('node:path');
 const { titleProblems, titleOf } = require('./check-pr-title');
 
 test('accepts a specific imperative title', () => assert.deepEqual(
@@ -23,3 +25,10 @@ test('ignores a retitle', () => assert.equal(titleOf('gh pr edit 5 --title "fix:
 test('ignores gh pr create inside a grep', () => assert.equal(titleOf('grep -rn "gh pr create --title" .'), undefined));
 test('ignores gh pr create inside a commit message', () => assert.equal(
   titleOf('git commit -m "docs: Explain gh pr create --title usage"'), undefined));
+
+test('a blocked plugin title previews its Plugin: notes line', () => {
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'check-pr-title.js')], {
+    input: JSON.stringify({ tool_input: { command: 'gh pr create --title "feat(plugin): Fix bug"' } }), encoding: 'utf8',
+  });
+  assert.match(JSON.parse(r.stdout).hookSpecificOutput.permissionDecisionReason, /"- Plugin: Fix bug #N"/);
+});
