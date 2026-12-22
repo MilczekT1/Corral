@@ -50,3 +50,5 @@ docs/superpowers/
 .claude/hooks/*
 !.claude/hooks/check-pr-title.js
 !.claude/hooks/check-pr-title.test.js
+!.claude/hooks/check-pr-scope.js
+!.claude/hooks/check-pr-scope.test.js
