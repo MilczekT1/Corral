@@ -130,6 +130,22 @@ final class FixtureRepo {
         return store + "/" + file.strip();
     }
 
+    /** Moves everything but {@code .git} from {@code top} into {@code build}, a directory below it, and commits. */
+    static void moveInto(Path top, Path build) {
+        Path first = top.relativize(build).getName(0);
+        try (Stream<Path> entries = Files.list(top)) {
+            List<Path> moved = entries.filter(entry -> !entry.getFileName().toString().equals(".git")
+                    && !entry.getFileName().equals(first)).toList();
+            Files.createDirectories(build);
+            for (Path entry : moved) {
+                Files.move(entry, build.resolve(entry.getFileName()));
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        commit(top);
+    }
+
     static void deleteTree(Path root) {
         try (Stream<Path> paths = Files.walk(root)) {
             for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {

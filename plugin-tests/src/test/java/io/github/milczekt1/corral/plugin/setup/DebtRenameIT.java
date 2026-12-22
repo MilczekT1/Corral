@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 
 class DebtRenameIT {
 
+    private static final String SYSTEM_OUT = "corral.logging.no-system-out";
     private static final String RENAMED = "renamed: " + OLD_CLASS + " -> " + NEW_CLASS;
 
     @BeforeAll
@@ -99,5 +100,28 @@ class DebtRenameIT {
         String stored = FixtureRepo.read(file);
         assertThat(stored).contains("(PricingChecksTest.java:").endsWith("\r\n");
         assertThat(stored.replace("\r\n", "")).doesNotContain("\n", "\r");
+    }
+
+    @Test
+    void carriesARenameIntoAStoreOutsideEveryModule() throws IOException {
+        Path top = FixtureRepo.copy("maven-shared");
+        Path shop = top.resolve("shop");
+        FixtureRepo.moveInto(top, shop);
+        FixtureRepo.edit(shop.resolve("core/src/test/resources/archunit.properties"), text -> text.replace(
+                "freeze.store.default.path=archunit_store", "freeze.store.default.path=../../shared-store"));
+        Result seeded = SetupProgram.runProcess(shop, Map.of(), "seed", shop.toString());
+        assertThat(seeded.exitCode()).as(seeded.output()).isZero();
+        FixtureRepo.commit(top);
+        Path calculator = shop.resolve("core/src/main/java/com/acme/core/PriceCalculator.java");
+        FixtureRepo.edit(Files.move(calculator, calculator.resolveSibling("Pricing.java")),
+                source -> source.replace("class PriceCalculator ", "class Pricing "));
+
+        Result result = debtRename(shop);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("renamed: com.acme.core.PriceCalculator -> com.acme.core.Pricing")
+                .anyMatch(line -> line.startsWith("moved: shared-store " + SYSTEM_OUT + " "));
+        assertThat(FixtureRepo.read(top.resolve(FixtureRepo.storeFile(top, "shared-store", SYSTEM_OUT))))
+                .contains("<com.acme.core.Pricing.", "(Pricing.java:").doesNotContain("PriceCalculator");
     }
 }

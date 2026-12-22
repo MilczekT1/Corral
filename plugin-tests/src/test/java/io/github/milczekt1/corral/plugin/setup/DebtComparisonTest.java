@@ -147,6 +147,16 @@ class DebtComparisonTest {
     }
 
     @Test
+    void aRenameAndAPaymentInOneKey() throws IOException {
+        Path head = store("head", RULE, "Method <com.acme.Foo.a()> calls x in (Foo.java:1)\n"
+                + "Method <com.acme.Foo.b()> calls x in (Foo.java:2)\n");
+        Path now = store("now", RULE, "Method <com.acme.FooTest.a()> calls x in (FooTest.java:1)\n");
+
+        assertThat(compare(head, now, Map.of("com.acme.Foo", "com.acme.FooTest")))
+                .containsExactly("corral.x PAID 2 -> 1 moved 1");
+    }
+
+    @Test
     void aNewLineInTheRenamedClassIsGained() throws IOException {
         Path head = store("head", RULE, "Method <com.acme.Foo.bar()> calls x in (Foo.java:1)\n");
         Path now = store("now", RULE, "Method <com.acme.FooTest.bar()> calls x in (FooTest.java:1)\n"

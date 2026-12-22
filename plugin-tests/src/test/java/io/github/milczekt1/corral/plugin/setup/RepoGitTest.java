@@ -17,6 +17,8 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -247,7 +249,8 @@ class RepoGitTest {
         Path outside = temp.resolve("plain");
         FixtureRepo.write(outside.resolve("file.txt"), "x\n");
 
-        assertThatThrownBy(() -> topLevel(outside)).hasMessage(outside + " is not in a git repository; this command needs one");
+        assertThatThrownBy(() -> topLevel(outside))
+                .hasMessage(outside + " is not in a git repository; this command needs one");
     }
 
     @Test
@@ -255,7 +258,8 @@ class RepoGitTest {
         Path file = temp.resolve("plain.txt");
         FixtureRepo.write(file, "x\n");
 
-        assertThatThrownBy(() -> topLevel(file)).hasMessage(file + " is not in a git repository; this command needs one");
+        assertThatThrownBy(() -> topLevel(file))
+                .hasMessage(file + " is not in a git repository; this command needs one");
     }
 
     @Test
@@ -316,6 +320,28 @@ class RepoGitTest {
         assertThat(SetupProgram.component(snapshot, "index")).isEqualTo(Map.of("rule.a", "rule.a", "rule.b", "rule.b"));
         assertThat(SetupProgram.component(snapshot, "violations"))
                 .isEqualTo(Map.of("rule.a", List.of("one", "two"), "rule.b", List.of("three")));
+    }
+
+    @Test
+    void headWithoutAStoreThereGivesAnEmptySnapshot() {
+        Path top = topLevel(repository("no store"));
+
+        Object snapshot = call("StoreSnapshot", "atHead", new Class<?>[] {Path.class, Path.class}, top,
+                top.resolve("core/archunit_store"));
+
+        assertThat(SetupProgram.component(snapshot, "index")).isEqualTo(Map.of());
+        assertThat(SetupProgram.component(snapshot, "violations")).isEqualTo(Map.of());
+    }
+
+    @Test
+    void aStoreAtTheTopLevelIsAStoreDirectoryAtHead() {
+        Path repo = temp.resolve("top store");
+        FixtureRepo.write(repo.resolve("stored.rules"), "rule.a=rule.a\n");
+        FixtureRepo.write(repo.resolve("rule.a"), "one\n");
+        FixtureRepo.init(repo);
+        Path top = topLevel(repo);
+
+        assertThat(call("RepoGit", "storeDirsAtHead", new Class<?>[] {Path.class}, top)).isEqualTo(Set.of(top));
     }
 
     @SuppressWarnings("unchecked")
@@ -422,5 +448,70 @@ class RepoGitTest {
 
         assertThat(renames)
                 .isEqualTo(Map.of("com.acme.Foo", "com.acme.core.Foo", "com.acme.Bar", "com.acme.core.Bar"));
+    }
+
+    private Path renamed(String name, String from, String to) throws IOException {
+        Path repo = temp.resolve(name);
+        Path source = repo.resolve(from);
+        FixtureRepo.write(source, javaClass("com.acme", "Foo"));
+        FixtureRepo.init(repo);
+        Path target = repo.resolve(to);
+        Files.createDirectories(target.getParent());
+        Files.move(source, target);
+        return repo;
+    }
+
+    @Test
+    void aClassWithoutAPackageIsNamedByItsFileAlone() throws IOException {
+        Path repo = temp.resolve("default package");
+        Path foo = repo.resolve("src/Foo.java");
+        FixtureRepo.write(foo, javaClass("x", "Foo").replace("package x;\n\n", ""));
+        FixtureRepo.init(repo);
+        Path fooTest = Files.move(foo, foo.resolveSibling("FooTest.java"));
+        FixtureRepo.edit(fooTest, source -> source.replace("class Foo ", "class FooTest "));
+
+        assertThat(classRenames(topLevel(repo))).isEqualTo(Map.of("Foo", "FooTest"));
+    }
+
+    @Test
+    void aMoveThatKeepsTheClassNameIsNoRename() throws IOException {
+        Path repo = renamed("same name", "src/main/java/com/acme/Foo.java", "src/test/java/com/acme/Foo.java");
+
+        assertThat(classRenames(topLevel(repo))).isEmpty();
+    }
+
+    @Test
+    void oneClassNameRenamedTwoWaysIsRefused() throws IOException {
+        Path repo = temp.resolve("two ways");
+        Path main = repo.resolve("src/main/java/com/acme/Foo.java");
+        Path fixtures = repo.resolve("src/testFixtures/java/com/acme/Foo.java");
+        FixtureRepo.write(main, javaClass("com.acme", "Foo"));
+        FixtureRepo.write(fixtures, javaClass("com.acme", "Foo").replace("return 2;", "return 22;"));
+        FixtureRepo.init(repo);
+        FixtureRepo.edit(Files.move(main, main.resolveSibling("Bar.java")),
+                source -> source.replace("class Foo ", "class Bar "));
+        FixtureRepo.edit(Files.move(fixtures, fixtures.resolveSibling("Baz.java")),
+                source -> source.replace("class Foo ", "class Baz "));
+
+        assertThatThrownBy(() -> classRenames(topLevel(repo)))
+                .hasMessageContaining("com.acme.Foo was renamed to both com.acme.Bar and com.acme.Baz");
+    }
+
+    private static Set<String> temporaryIndexes() throws IOException {
+        try (Stream<Path> files = Files.list(Path.of(System.getProperty("java.io.tmpdir")))) {
+            return files.map(file -> file.getFileName().toString()).filter(name -> name.startsWith("corral-renames-"))
+                    .collect(Collectors.toSet());
+        }
+    }
+
+    @Test
+    void theTemporaryIndexIsDeleted() throws IOException {
+        Path repo = renamed("temporary index", "src/com/acme/Foo.java", "src/com/acme/core/Foo.java");
+        FixtureRepo.edit(repo.resolve("src/com/acme/core/Foo.java"),
+                source -> source.replace("com.acme;", "com.acme.core;"));
+        Set<String> before = temporaryIndexes();
+
+        assertThat(classRenames(topLevel(repo))).isEqualTo(Map.of("com.acme.Foo", "com.acme.core.Foo"));
+        assertThat(temporaryIndexes()).isSubsetOf(before);
     }
 }

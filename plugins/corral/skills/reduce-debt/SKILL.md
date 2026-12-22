@@ -166,6 +166,10 @@ and prints:
 When a class you renamed is on no `renamed:` line, git did not pair the files: change less in the
 renamed file, and run `debt-rename` again. A second run changes nothing more.
 
+On exit 2, the `error:` line names renames one paydown cannot carry: a class renamed to another renamed
+class's old name, or one class name renamed two ways. Undo one of those renames, leave that file's
+violations frozen as a redesign, and run `debt-rename` again.
+
 A fix changes the code a rule sees, never which code it sees. Never edit:
 
 - the freeze store by hand;
@@ -213,6 +217,10 @@ On exit 2, an `error:` line that names a file or a store key the paydown may not
   removed from it: a re-freeze or a hand edit did it, or `debt-rename` carried lines for a rename git
   no longer pairs (step 7). Undo the cause, and run steps 8 and 9 again;
 - `<module> <key>: the freeze store still names a renamed class; ...`: run `debt-rename` (step 7),
+  then steps 8 and 9 again;
+- `<module>: the freeze store <path> was deleted since HEAD; run: <commands>`: run the commands to put
+  it back, and run steps 8 and 9 again;
+- `<class> was renamed to both <class> and <class>; ...`: undo one of those renames as step 7 says,
   then steps 8 and 9 again;
 - any other `error:` line: report it and end.
 
