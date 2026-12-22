@@ -76,7 +76,7 @@ Run `debt-check`. On a clean tree it runs what CI runs: every module's test phas
 team's own included, with store writes forbidden. It prints:
 
 - `store: <module> <directory>`: each freeze store. Keep these lines;
-- `verified: <module>`: the whole test build passed with store writes forbidden, so every test that
+- `verified: <module>`: the whole test build passed and left the store unchanged, so every test that
   reads this module's store found it matching the code;
 - `log: <path>`.
 

@@ -251,6 +251,14 @@ class RepoGitTest {
     }
 
     @Test
+    void aFileInsteadOfADirectoryIsRefused() {
+        Path file = temp.resolve("plain.txt");
+        FixtureRepo.write(file, "x\n");
+
+        assertThatThrownBy(() -> topLevel(file)).hasMessage(file + " is not in a git repository; this command needs one");
+    }
+
+    @Test
     void theProofRoundTripsAndCleanDeletesIt() throws ReflectiveOperationException, IOException {
         Path repo = repository("proof");
         Path gitDir = gitDir(topLevel(repo));

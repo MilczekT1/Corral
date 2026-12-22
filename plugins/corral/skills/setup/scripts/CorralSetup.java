@@ -7277,7 +7277,8 @@ final class WholeTestRun {
         }
         if (storeUpdateRefused) {
             failures.add("note: the store needed a write; run the build with store writes allowed. If that adds a"
-                    + " rule to stored.rules, commit it on its own first; otherwise run debt-check again");
+                    + " rule to stored.rules, commit that entry and its store file on their own first; otherwise run"
+                    + " debt-check again");
         }
         return new ArchitectureTestRun.Outcome(query, failures);
     }

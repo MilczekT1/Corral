@@ -30,7 +30,8 @@ class DebtCheckIT {
     private static final String SYSTEM_OUT = "corral.logging.no-system-out";
     private static final String RESTORE = " restore --staged --worktree -- ";
     private static final String NOTE = "note: the store needed a write; run the build with store writes allowed. If that"
-            + " adds a rule to stored.rules, commit it on its own first; otherwise run debt-check again";
+            + " adds a rule to stored.rules, commit that entry and its store file on their own first; otherwise run"
+            + " debt-check again";
     private static final String RENAMED_CLASS_STORED =
             ": the freeze store still names a renamed class; run debt-rename, then the build";
     private static final String TEAM_RULE_KEY = "team.no-system-out";
