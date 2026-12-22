@@ -33,25 +33,28 @@ function scopeProblems(title, pluginTouched) {
   return [];
 }
 
-// Returns the PR URL the command printed when it opened or retitled a PR, null otherwise.
-function prUrlOf(command, output) {
-  const create = new RegExp(COMMAND_START + String.raw`gh\s+pr\s+create\b`).test(command);
-  const retitle = new RegExp(COMMAND_START + String.raw`gh\s+pr\s+edit\b.*\s(?:--title|-t)\b`).test(command);
-  if (!create && !retitle) return null;
-  return [...output.matchAll(PR_URL)].at(-1)?.[0] ?? null;
+// Returns each PR URL the command printed when it opened or retitled a PR.
+function prUrlsOf(command, output) {
+  const joined = command.replace(/\\\r?\n/g, ' ');
+  const create = new RegExp(COMMAND_START + String.raw`gh\s+pr\s+create\b`).test(joined);
+  const retitle = new RegExp(COMMAND_START + String.raw`gh\s+pr\s+edit\b.*\s(?:--title|-t)\b`).test(joined);
+  if (!create && !retitle) return [];
+  return [...new Set([...output.matchAll(PR_URL)].map((m) => m[0]))];
 }
 
 function gh(...args) {
   return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 });
 }
 
+// Returns null when GitHub cannot answer or lists fewer files than the PR changes (it stops at 3000).
 function prState(url) {
   const [, repo, number] = new RegExp(PR_URL.source).exec(url);
   try {
-    const title = gh('api', `repos/${repo}/pulls/${number}`, '--jq', '.title').replace(/\n$/, '');
-    const files = gh('api', '--paginate', `repos/${repo}/pulls/${number}/files`, '--jq', '.[] | .filename, (.previous_filename // empty)')
-      .split('\n').filter(Boolean);
-    return { number, title, files };
+    const [title, changed] = JSON.parse(gh('api', `repos/${repo}/pulls/${number}`, '--jq', '[.title, .changed_files] | @json'));
+    const listed = gh('api', '--paginate', `repos/${repo}/pulls/${number}/files`, '--jq', '.[] | [.filename, .previous_filename] | @json')
+      .split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    if (listed.length < changed) return null;
+    return { title, files: listed.flat().filter(Boolean) };
   } catch {
     return null;
   }
@@ -59,17 +62,18 @@ function prState(url) {
 
 if (require.main === module) {
   const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-  const url = prUrlOf(input.tool_input?.command ?? '', JSON.stringify(input.tool_response ?? ''));
-  const pr = url && prState(url);
-  if (!pr) process.exit(0);
-  const problems = scopeProblems(pr.title, touchesPlugin(pr.files));
-  if (problems.length) {
-    process.stdout.write(JSON.stringify({
-      decision: 'block',
-      reason: `PR ${url} is titled "${pr.title}".\n- ${problems.join('\n- ')}\nRetitle it with \`gh pr edit ${pr.number} --title "…"\`: the release notes mark plugin PRs by this scope.`,
-    }));
+  const reasons = [];
+  for (const url of prUrlsOf(input.tool_input?.command ?? '', JSON.stringify(input.tool_response ?? ''))) {
+    const pr = prState(url);
+    const problems = pr ? scopeProblems(pr.title, touchesPlugin(pr.files)) : [];
+    if (problems.length) {
+      reasons.push(`PR ${url} is titled "${pr.title}".\n- ${problems.join('\n- ')}\nRetitle it with \`gh pr edit ${url} --title "…"\`.`);
+    }
+  }
+  if (reasons.length) {
+    process.stdout.write(JSON.stringify({ decision: 'block', reason: `${reasons.join('\n\n')}\nThe release notes mark plugin PRs by this scope.` }));
   }
   process.exit(0);
 }
 
-module.exports = { touchesPlugin, scopeProblems, prUrlOf };
+module.exports = { touchesPlugin, scopeProblems, prUrlsOf };
