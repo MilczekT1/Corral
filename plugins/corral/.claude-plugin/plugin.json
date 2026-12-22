@@ -1,6 +1,6 @@
 {
   "name": "corral",
-  "version": "0.7.3",
+  "version": "0.7.4-SNAPSHOT",
   "description": "Adopt Corral's ArchUnit rules in a Maven or Gradle repository, turn a team's ideas into enforced rules, upgrade Corral without freezing new debt, reduce frozen debt, and prove all four.",
   "author": { "name": "MilczekT1", "url": "https://github.com/MilczekT1" },
   "homepage": "https://github.com/MilczekT1/Corral",

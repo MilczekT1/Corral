@@ -7,7 +7,7 @@
   <parent>
     <groupId>io.github.milczekt1</groupId>
     <artifactId>corral-parent</artifactId>
-    <version>0.7.3</version>
+    <version>0.7.4-SNAPSHOT</version>
     <relativePath>../pom.xml</relativePath>
   </parent>
 
