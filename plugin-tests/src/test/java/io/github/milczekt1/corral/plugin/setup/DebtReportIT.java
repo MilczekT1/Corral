@@ -6,6 +6,8 @@ import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -72,6 +74,25 @@ class DebtReportIT {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
         assertThat(result.output()).contains("error: unknown module 'nope'; modules: ").contains("core").contains("app");
+    }
+
+    private static Set<String> storedKeys() {
+        Set<String> keys = new TreeSet<>();
+        for (String store : List.of("core/archunit_store", "app/archunit_store")) {
+            FixtureRepo.read(repo.resolve(store).resolve("stored.rules")).lines()
+                    .filter(line -> !line.isBlank() && !line.startsWith("#"))
+                    .forEach(line -> keys.add(line.substring(0, line.indexOf('=')).strip()));
+        }
+        return keys;
+    }
+
+    @Test
+    void cleanCountsTheKeysWithNoViolationInAnyModule() {
+        Result result = report();
+        int clean = storedKeys().size() - debtLines(result).size();
+
+        assertThat(clean).isPositive();
+        assertThat(result.lines()).contains("clean: " + clean + (clean == 1 ? " rule" : " rules"));
     }
 
     @Test

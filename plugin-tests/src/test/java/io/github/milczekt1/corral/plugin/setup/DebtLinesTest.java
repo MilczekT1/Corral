@@ -47,6 +47,11 @@ class DebtLinesTest {
     }
 
     @Test
+    void aLineWithNoLocationAndNoCapitalisedNameIsStillAPath() {
+        assertThat(fileOf("Class <com.acme.lowercase> is bad")).isEqualTo("com/acme/lowercase");
+    }
+
+    @Test
     void aKotlinLocation() {
         assertThat(fileOf("Method <com.acme.Foo.bar()> is bad in (Foo.kt:3)")).isEqualTo("com/acme/Foo.kt");
     }

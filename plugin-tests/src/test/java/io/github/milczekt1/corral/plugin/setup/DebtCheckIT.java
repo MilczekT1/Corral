@@ -28,9 +28,11 @@ class DebtCheckIT {
             "        System.out.println(\"receiving \" + quantity + \" of \" + sku);\n";
     private static final String CORE_STORE = "core/archunit_store";
     private static final String SYSTEM_OUT = "corral.logging.no-system-out";
+    private static final String SUREFIRE_DROPPING_FIELD_RESULTS = "3.5.3";
     private static final String RESTORE = " restore --staged --worktree -- ";
-    private static final String NOTE = "note: solved violations are still stored; run the build with store writes"
-            + " allowed, then debt-check again";
+    private static final String NOTE = "note: the store needed a write; run the build with store writes allowed. If that"
+            + " adds a rule to stored.rules, commit that entry and its store file on their own first; otherwise run"
+            + " debt-check again";
     private static final String RENAMED_CLASS_STORED =
             ": the freeze store still names a renamed class; run debt-rename, then the build";
     private static final String TEAM_RULE_KEY = "team.no-system-out";
@@ -218,8 +220,12 @@ class DebtCheckIT {
 
         Result result = check(repo);
 
-        assertRefused(result, "core", SYSTEM_OUT, file);
-        assertRefused(result, "core", SYSTEM_OUT, CORE_STORE + "/stored.rules");
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.lines()).as(result.output()).filteredOn(line -> line.startsWith("error: core"))
+                .singleElement().satisfies(line -> assertThat(line)
+                        .startsWith("error: core: the freeze store " + CORE_STORE + " was deleted since HEAD; run: ")
+                        .contains(RESTORE, "'" + file + "'", "'" + CORE_STORE + "/stored.rules'"));
+        assertThat(result.lines()).noneMatch(line -> line.startsWith("log:"));
     }
 
     @Test
@@ -254,10 +260,10 @@ class DebtCheckIT {
     }
 
     @Test
-    void aStoreOutsideEveryModuleIsCompared() throws IOException {
+    void aStoreOutsideEveryModuleIsCompared() {
         Path top = FixtureRepo.copy("maven-shared");
         Path shop = top.resolve("shop");
-        moveInto(top, shop);
+        FixtureRepo.moveInto(top, shop);
         FixtureRepo.edit(shop.resolve("core/src/test/resources/archunit.properties"), text -> text.replace(
                 "freeze.store.default.path=archunit_store", "freeze.store.default.path=../../shared-store"));
         Result seeded = SetupProgram.runProcess(shop, Map.of(), "seed", shop.toString());
@@ -285,6 +291,37 @@ class DebtCheckIT {
         assertThat(result.lines()).as(result.output()).anyMatch(line -> line.startsWith(
                 "failed: :core the build wrote to the freeze store " + CORE_STORE + "; run: ")
                 && line.contains(RESTORE));
+    }
+
+    @Test
+    void aBuildThatDeletesTheStoreFails() {
+        Path repo = seededRepo("gradle-kts-per-module");
+        FixtureRepo.edit(repo.resolve("core/build.gradle.kts"), script -> script.replace("    useJUnitPlatform()\n",
+                "    useJUnitPlatform()\n    doLast { project.delete(\"archunit_store\") }\n"));
+        FixtureRepo.commit(repo);
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).as(result.output()).anyMatch(line -> line.startsWith(
+                "failed: :core the build wrote to the freeze store " + CORE_STORE + "; run: ")
+                && line.contains(RESTORE));
+    }
+
+    @Test
+    void aStoreOwningModuleOnTheSurefireThatDropsFieldResultsFails() {
+        Path repo = seededRepo("maven-shared");
+        FixtureRepo.edit(repo.resolve("pom.xml"), pom -> pom.replace("<version>3.6.0</version>",
+                "<version>" + SUREFIRE_DROPPING_FIELD_RESULTS + "</version>"));
+        FixtureRepo.deleteTree(repo.resolve("app/src/test/java/com/acme/app/architecture"));
+        FixtureRepo.commit(repo);
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).as(result.output())
+                .contains("failed: app maven-surefire-plugin " + SUREFIRE_DROPPING_FIELD_RESULTS
+                        + " drops Corral's test results; use another version");
     }
 
     private static Path teamRuleFrozen() {
@@ -366,17 +403,5 @@ class DebtCheckIT {
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.lines()).as(result.output()).anyMatch(line -> line.startsWith("failed: core ")
                 && line.contains(PricingChecksFixture.NO_THREAD_SLEEP));
-    }
-
-    private static void moveInto(Path top, Path build) throws IOException {
-        Files.createDirectories(build);
-        try (Stream<Path> entries = Files.list(top)) {
-            for (Path entry : entries.toList()) {
-                if (!entry.getFileName().toString().equals(".git") && !entry.equals(build)) {
-                    Files.move(entry, build.resolve(entry.getFileName().toString()));
-                }
-            }
-        }
-        FixtureRepo.commit(top);
     }
 }

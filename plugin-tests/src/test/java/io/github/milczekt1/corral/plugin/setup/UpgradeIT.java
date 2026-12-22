@@ -103,7 +103,7 @@ class UpgradeIT {
     void namesPathsFromTheTopLevelForABuildInASubdirectory() throws IOException {
         Path top = FixtureRepo.copy("maven-shared", "0.5.0");
         Path build = top.resolve("services/shop");
-        moveInto(top, build);
+        FixtureRepo.moveInto(top, build);
         succeeds(build, "seed");
         FixtureRepo.commit(top);
 
@@ -232,20 +232,6 @@ class UpgradeIT {
                 + ": the freeze store changed since HEAD") && line.endsWith(" restore --staged --worktree -- '"
                 + systemOut + "'"));
         assertThat(result.lines()).noneMatch(line -> line.startsWith("log:"));
-    }
-
-    private static void moveInto(Path top, Path build) throws IOException {
-        Files.createDirectories(build);
-        Path first = top.relativize(build).getName(0);
-        try (Stream<Path> entries = Files.list(top)) {
-            for (Path entry : entries.toList()) {
-                Path name = entry.getFileName();
-                if (!name.toString().equals(".git") && !name.equals(first)) {
-                    Files.move(entry, build.resolve(name));
-                }
-            }
-        }
-        FixtureRepo.commit(top);
     }
 
     private static String storeFile(Path repo, String store, String ruleId) {

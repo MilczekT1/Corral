@@ -5481,7 +5481,7 @@ final class DebtLines {
             }
             path.append(segment).append('/');
         }
-        return element;
+        return String.join("/", segments);
     }
 
     /** Applying it again to its own result changes nothing. */
@@ -6933,8 +6933,11 @@ final class RepoGit {
                     String oldName = className(fields[i + 1],
                             before == null ? "" : new String(before, StandardCharsets.UTF_8));
                     String newName = className(fields[i + 2], ModuleScan.read(top.resolve(fields[i + 2])));
-                    if (!oldName.equals(newName)) {
-                        renames.put(oldName, newName);
+                    String other = oldName.equals(newName) ? null : renames.putIfAbsent(oldName, newName);
+                    if (other != null && !other.equals(newName)) {
+                        Set<String> both = new TreeSet<>(List.of(other, newName));
+                        throw new SetupException(oldName + " was renamed to both " + String.join(" and ", both)
+                                + "; rename one of them in a separate paydown");
                     }
                 }
                 i += status.startsWith("R") || status.startsWith("C") ? 3 : 2;
@@ -6997,7 +7000,7 @@ final class RepoGit {
     }
 
     private static SetupException notInGit(Path dir) {
-        return new SetupException(dir + " is not in a git repository; upgrade needs one");
+        return new SetupException(dir + " is not in a git repository; this command needs one");
     }
 
     private static SetupException failed(Path dir, Output output, String... arguments) {
@@ -7268,6 +7271,12 @@ final class WholeTestRun {
             }
             Reports.notRun(repo, test).ifPresent(reason -> failures.add(ArchitectureTestRun.notRun(test, reason)));
         }
+        for (Module module : repo.modules()) {
+            if (!FreezeStores.find(repo, module).isEmpty() && query.dropsArchTestFields(module)
+                    && dropping.add(module)) {
+                failures.add(ArchitectureTestRun.droppedResults(module));
+            }
+        }
         boolean storeUpdateRefused = false;
         for (Module module : repo.modules()) {
             for (Reports.Failure failure : Reports.allFailures(repo, module)) {
@@ -7276,8 +7285,9 @@ final class WholeTestRun {
             }
         }
         if (storeUpdateRefused) {
-            failures.add("note: solved violations are still stored; run the build with store writes allowed,"
-                    + " then debt-check again");
+            failures.add("note: the store needed a write; run the build with store writes allowed. If that adds a"
+                    + " rule to stored.rules, commit that entry and its store file on their own first; otherwise run"
+                    + " debt-check again");
         }
         return new ArchitectureTestRun.Outcome(query, failures);
     }
@@ -7458,6 +7468,13 @@ final class DebtCheck {
             StoreSnapshot head = StoreSnapshot.atHead(top, top.resolve(store.path()).normalize());
             StoreSnapshot now = StoreSnapshot.of(head.dir());
             beforeBuild.put(store, now);
+            if (!head.index().isEmpty() && !Files.isDirectory(now.dir())) {
+                List<String> files = Stream.concat(Stream.of(FreezeStores.INDEX), head.index().values().stream())
+                        .sorted().distinct().map(store::file).filter(changedPaths::contains).toList();
+                refused.add("error: " + label + ": the freeze store " + store.path() + " was deleted since HEAD; run: "
+                        + ChangedStore.restoreCommands(top.toString(), files, knownToGit));
+                continue;
+            }
             for (DebtChange change : DebtComparison.of(head, now, classRenames)) {
                 String key = change.key();
                 refusal(change.kind()).ifPresent(what -> {
@@ -7517,24 +7534,16 @@ final class DebtCheck {
         };
     }
 
-    /**
-     * The changed paths among {@code key}'s file in HEAD and now, plus stored.rules when its entry changed; with the
-     * directory gone, among every file HEAD's store held.
-     */
+    /** The changed paths among {@code key}'s file in HEAD and now, plus stored.rules when its entry changed. */
     private static List<String> keyFiles(StoreDir store, String key, StoreSnapshot head, StoreSnapshot now,
             Set<String> changedPaths) {
         Set<String> names = new TreeSet<>();
-        if (Files.isDirectory(now.dir())) {
-            String before = head.index().get(key);
-            String after = now.index().get(key);
-            if (!Objects.equals(before, after)) {
-                names.add(FreezeStores.INDEX);
-            }
-            Stream.of(before, after).filter(Objects::nonNull).forEach(names::add);
-        } else {
+        String before = head.index().get(key);
+        String after = now.index().get(key);
+        if (!Objects.equals(before, after)) {
             names.add(FreezeStores.INDEX);
-            names.addAll(head.index().values());
         }
+        Stream.of(before, after).filter(Objects::nonNull).forEach(names::add);
         return names.stream().map(store::file).filter(changedPaths::contains).toList();
     }
 

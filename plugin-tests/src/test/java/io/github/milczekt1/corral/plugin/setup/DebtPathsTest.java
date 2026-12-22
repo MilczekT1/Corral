@@ -29,9 +29,10 @@ class DebtPathsTest {
         assertThat(forbidden(
                 changed("core/src/test/resources/archunit.properties", "a", "b"),
                 changed("corral.properties", null, "b"),
+                changed("core/src/test/resources/corral.properties", "a", "b"),
                 changed("deep/er/archunit_ignore_patterns.txt", "a", null)))
                 .containsExactly("core/src/test/resources/archunit.properties", "corral.properties",
-                        "deep/er/archunit_ignore_patterns.txt");
+                        "core/src/test/resources/corral.properties", "deep/er/archunit_ignore_patterns.txt");
     }
 
     @Test

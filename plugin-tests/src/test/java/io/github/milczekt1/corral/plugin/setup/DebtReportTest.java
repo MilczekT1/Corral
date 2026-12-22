@@ -67,6 +67,22 @@ class DebtReportTest {
     }
 
     @Test
+    void equalFilesOrderByViolationsThenKeyAndModulesWithEqualCountsByName() {
+        Map<String, Map<String, List<String>>> byModule = modules(
+                "core", "corral.b", violationsIn("com.acme.core", 1, 3),
+                "core", "corral.c", violationsIn("com.acme.core", 1, 2),
+                "core", "corral.a", violationsIn("com.acme.core", 1, 2),
+                "zeta", "corral.d", violationsIn("com.acme.zeta", 1, 1),
+                "alpha", "corral.d", violationsIn("com.acme.alpha", 1, 1));
+
+        assertThat(lines(rows(byModule), 0)).startsWith(
+                "debt: corral.a 2 in 1 file (core 2)",
+                "debt: corral.c 2 in 1 file (core 2)",
+                "debt: corral.b 3 in 1 file (core 3)",
+                "debt: corral.d 2 in 2 files (alpha 1, zeta 1)");
+    }
+
+    @Test
     void noDebtPrintsNone() {
         Map<String, Map<String, List<String>>> byModule = modules("core", "corral.x", List.of());
 
