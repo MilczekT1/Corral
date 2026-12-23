@@ -121,6 +121,19 @@ class ConfigureIT {
     }
 
     @Test
+    void entryWhoseLibraryNoModuleHasIsRefusedBeforeAnythingIsWritten() {
+        Path repo = strippedCopy();
+
+        Result result = configure(repo, "--select", "SpringRulesGroup");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("error: SpringRulesGroup checks code that uses "
+                + "org.springframework:spring-beans, which no module's build has; select another entry");
+        assertThat(repo.resolve(CORE_TEST)).doesNotExist();
+        assertThat(repo.resolve(CORE_PROPERTIES)).doesNotExist();
+    }
+
+    @Test
     void configuredRepositoryPassesTheLinesWithoutTheArchitectureTests() {
         for (boolean shared : new boolean[] {true, false}) {
             Path repo = strippedCopy();
@@ -196,6 +209,13 @@ class ConfigureIT {
     @Test
     void prefixRuleWritesCorralProperties() {
         Path repo = strippedCopy();
+        FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("  </dependencies>", """
+                    <dependency>
+                      <groupId>org.springframework.boot</groupId>
+                      <artifactId>spring-boot</artifactId>
+                      <version>4.2.0</version>
+                    </dependency>
+                  </dependencies>"""));
         FixtureRepo.write(repo.resolve("core/src/test/resources/corral.properties"), "corral.base-package=com.acme\n");
 
         Result result = configure(repo, "--select", "ConfigurationPropertiesMustUseProjectPrefixRule", "--shared",

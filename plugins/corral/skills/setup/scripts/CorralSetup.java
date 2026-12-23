@@ -238,6 +238,13 @@ record CanaryFile(String path, String content) {
 }
 
 record Canary(String ruleId, SourceSet sourceSet, List<String> requires, List<CanaryFile> files) {
+
+    List<String> missing(ModuleClasspath classpath) {
+        return requires.stream()
+                .filter(key -> sourceSet == SourceSet.MAIN ? !classpath.mainCompileHas(key)
+                        : !classpath.testCompileHas(key))
+                .toList();
+    }
 }
 
 record CatalogEntry(Kind kind, String className, String nestedIn, List<String> ruleIds,
@@ -3875,10 +3882,7 @@ final class BuildChecks {
         if (!Files.isDirectory(module.dir().resolve(canary.sourceSet().javaDir()))) {
             return Optional.of("Kotlin-only sources");
         }
-        List<String> missing = canary.requires().stream()
-                .filter(key -> canary.sourceSet() == SourceSet.MAIN ? !classpath.mainCompileHas(key)
-                        : !classpath.testCompileHas(key))
-                .toList();
+        List<String> missing = canary.missing(classpath);
         if (!missing.isEmpty()) {
             return Optional.of("missing " + String.join(", ", missing));
         }
@@ -4594,6 +4598,10 @@ final class Configure {
                     + " cannot read each module's archunit.properties; run detect for the errors, see "
                     + query.result().log());
         });
+        List<String> unusable = entriesWithoutTheirLibraries(selection, modules, query);
+        if (!unusable.isEmpty()) {
+            throw new SetupException(String.join("\nerror: ", unusable));
+        }
         EffectiveConfigs configs = EffectiveConfigs.of(query);
         Changes changes = new Changes();
         List<String> errors = new ArrayList<>();
@@ -4626,6 +4634,24 @@ final class Configure {
         changes.moves().forEach(move -> out.println("moved: " + move.module().name() + " "
                 + repo.relative(move.from()) + " -> " + repo.relative(move.to())));
         return 0;
+    }
+
+    private static List<String> entriesWithoutTheirLibraries(List<CatalogEntry> selection, List<Module> modules,
+            ClasspathQuery query) {
+        List<String> refusals = new ArrayList<>();
+        for (CatalogEntry entry : selection) {
+            Canary canary = entry.canary();
+            if (canary == null || canary.requires().isEmpty()) {
+                continue;
+            }
+            boolean noModuleHasThem = modules.stream().allMatch(module -> !canary.missing(
+                    query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY)).isEmpty());
+            if (noModuleHasThem) {
+                refusals.add(entry.simpleName() + " checks code that uses " + String.join(", ", canary.requires())
+                        + ", which no module's build has; select another entry");
+            }
+        }
+        return refusals;
     }
 
     private static <T> PerModule<T> perModule(Args args, Repo repo, String option, Function<String, T> parse) {
