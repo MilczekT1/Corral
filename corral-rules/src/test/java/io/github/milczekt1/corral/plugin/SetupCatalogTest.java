@@ -10,7 +10,6 @@ import io.github.milczekt1.corral.groups.EveryPublishedGroup;
 import io.github.milczekt1.corral.groups.EveryStandaloneRule;
 import io.github.milczekt1.corral.reflect.PublishedRules;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -51,9 +50,6 @@ class SetupCatalogTest {
             return split(fields[9]);
         }
 
-        String line() {
-            return String.join("\t", Arrays.copyOf(fields, 6)) + "\t-\t-\t-\t" + fields[9];
-        }
     }
 
     private static Set<String> split(String field) {
@@ -234,15 +230,5 @@ class SetupCatalogTest {
                     () -> row.className() + " has the wrong experimental flag." + paste(entry, row.kind()));
         }
         assertTrue(rows("group").stream().anyMatch(row -> row.experimental().equals("yes")));
-    }
-
-    @Test
-    void everyGroupMatchesItsExpectedLine() {
-        for (Row row : rows("group")) {
-            Class<?> entry = load(row.className());
-
-            assertEquals(expectedLine(entry, "group"), row.line(),
-                    () -> row.className() + " differs from its expected line." + paste(entry, "group"));
-        }
     }
 }

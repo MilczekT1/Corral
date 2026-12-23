@@ -4654,7 +4654,7 @@ final class Configure {
                 String libraries = missingEverywhere.isEmpty()
                         ? String.join(" and ", canary.requires()) + " together"
                         : String.join(", ", missingEverywhere);
-                refusals.add(entry.simpleName() + " checks code that uses " + libraries
+                refusals.add(entry.simpleName() + " cannot be proven here: its check plants code that uses " + libraries
                         + ", which no module's build has; select another entry");
             }
         }
@@ -4957,11 +4957,14 @@ final class Configure {
         for (String value : args.options("select")) {
             for (String name : value.split(",")) {
                 if (!name.isBlank()) {
-                    names.add(name.strip());
+                    names.add(standaloneById(name.strip()));
                 }
             }
         }
         if (names.isEmpty()) {
+            if (!args.options("select").isEmpty()) {
+                throw new SetupException("--select names nothing; leave it out to wire " + Catalog.FIRST_ENTRY);
+            }
             return List.of(Catalog.named(Catalog.FIRST_ENTRY));
         }
         for (String name : names) {
@@ -4985,6 +4988,15 @@ final class Configure {
             }
         }
         return selected;
+    }
+
+    /** A standalone rule's id names its entry; any other name is returned as it is. */
+    private static String standaloneById(String name) {
+        return Catalog.entries().stream()
+                .filter(entry -> entry.kind() == Kind.STANDALONE && entry.ruleIds().contains(name))
+                .map(CatalogEntry::simpleName)
+                .findFirst()
+                .orElse(name);
     }
 
     private static String prefix(Args args, List<CatalogEntry> selection) {
@@ -5581,20 +5593,6 @@ final class Reports {
                 .toList();
     }
 
-    /** {@code leading} reasons come first, then why the test left no store, then the build failure. */
-    static String noStoreReason(Repo repo, Module module, String testClass, String testLabel, BuildResult result,
-            List<Failure> failures, List<String> leading) {
-        List<String> reasons = new ArrayList<>(leading);
-        if (read(repo, module, testClass).isEmpty()) {
-            reasons.add("the " + testLabel + " did not run");
-        } else {
-            reasons.add(failures.isEmpty() ? "the " + testLabel + " wrote no store"
-                    : "failed: " + failures.get(0).firstLine());
-        }
-        result.failure().ifPresent(reasons::add);
-        return String.join("; ", reasons);
-    }
-
     static Optional<String> notRun(Repo repo, ArchitectureTest test) {
         Optional<TestClassResult> report = Reports.read(repo, test.module(), test.className());
         if (report.isEmpty() || report.get().tests() < 1) {
@@ -5842,7 +5840,7 @@ final class Trial {
                 + "}\n";
     }
 
-    static Map<String, String> throwawayStore(String storePath) {
+    private static Map<String, String> throwawayStore(String storePath) {
         Map<String, String> properties = new LinkedHashMap<>();
         properties.put("archunit.freeze.store.default.path", storePath);
         properties.put("archunit.freeze.store.default.allowStoreCreation", "true");
@@ -5860,7 +5858,7 @@ final class Trial {
         try {
             try (TemporaryFiles files = new TemporaryFiles(repo)) {
                 for (Module module : modules) {
-                    discard(repo, module, storePath, TEST_CLASS);
+                    discard(repo, module, storePath);
                     files.write(module, SourceSet.TEST, TEST_CLASS.replace('.', '/') + ".java", testSource(rule));
                     for (Example example : examples.getOrDefault(module, List.of())) {
                         files.write(module, example.set(), example.path(), example.content());
@@ -5875,20 +5873,30 @@ final class Trial {
                 if (store.isPresent()) {
                     stores.put(module, withoutTrialTest(store.get()));
                 } else {
-                    noStore.put(module, Reports.noStoreReason(repo, module, TEST_CLASS, "trial test", result, own,
-                            List.of()));
+                    noStore.put(module, noStoreReason(repo, module, result, own));
                 }
             }
         } finally {
             for (Module module : modules) {
-                discard(repo, module, storePath, TEST_CLASS);
+                discard(repo, module, storePath);
             }
         }
         return new Outcome(result, stores, noStore, failures);
     }
 
-    static void discard(Repo repo, Module module, String storePath, String testClass) {
-        Reports.delete(repo, module, testClass);
+    private static String noStoreReason(Repo repo, Module module, BuildResult result, List<Reports.Failure> own) {
+        List<String> reasons = new ArrayList<>();
+        if (Reports.read(repo, module, TEST_CLASS).isEmpty()) {
+            reasons.add("the trial test did not run");
+        } else {
+            reasons.add(own.isEmpty() ? "the trial test wrote no store" : "failed: " + own.get(0).firstLine());
+        }
+        result.failure().ifPresent(reasons::add);
+        return String.join("; ", reasons);
+    }
+
+    private static void discard(Repo repo, Module module, String storePath) {
+        Reports.delete(repo, module, TEST_CLASS);
         Path store = module.dir().resolve(storePath);
         if (!Files.exists(store)) {
             return;

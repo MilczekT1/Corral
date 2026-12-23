@@ -35,6 +35,22 @@ class ConfigureTest {
     }
 
     @Test
+    void emptySelectionIsRefused() {
+        Result result = configure(strippedCopy(), "--select", "");
+
+        assertThat(result.exitCode()).isEqualTo(2);
+        assertThat(result.output()).contains("--select names nothing; leave it out to wire LoggingRulesGroup");
+    }
+
+    @Test
+    void aStandaloneRuleIdSelectsItsRule() {
+        Result result = configure(strippedCopy(), "--select", "corral.spring.configuration-properties-must-use-project-prefix");
+
+        assertThat(result.exitCode()).isEqualTo(2);
+        assertThat(result.output()).contains("the selection needs corral.property-prefix");
+    }
+
+    @Test
     void unknownSelectionIsRefused() {
         Result result = configure(strippedCopy(), "--select", "NoSuchRule");
 

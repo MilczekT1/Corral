@@ -127,8 +127,8 @@ class ConfigureIT {
         Result result = configure(repo, "--select", "SpringRulesGroup");
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
-        assertThat(result.output()).contains("error: SpringRulesGroup checks code that uses "
-                + "org.springframework:spring-beans, which no module's build has; select another entry");
+        assertThat(result.output()).contains("error: SpringRulesGroup cannot be proven here: its check plants code "
+                + "that uses org.springframework:spring-beans, which no module's build has; select another entry");
         assertThat(repo.resolve(CORE_TEST)).doesNotExist();
         assertThat(repo.resolve(CORE_PROPERTIES)).doesNotExist();
     }
@@ -220,8 +220,8 @@ class ConfigureIT {
         Result result = configure(repo, "--select", "NoTransactionalInControllerRule");
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
-        assertThat(result.output()).contains("error: NoTransactionalInControllerRule checks code that uses "
-                + "org.springframework:spring-tx, which no module's build has; select another entry");
+        assertThat(result.output()).contains("error: NoTransactionalInControllerRule cannot be proven here: its check "
+                + "plants code that uses org.springframework:spring-tx, which no module's build has; select another entry");
     }
 
     @Test

@@ -38,9 +38,13 @@ extra_check() { # expect dir -> 1 when the case's extra-check fails
 first_entry_check() { # expect dir -> 1 when a store holds Corral ids other than the chosen entry's
   local entry ids found store failed=0 stores=0
   entry="$(prop "$1" first-entry)"
-  entry="${entry:-LoggingRulesGroup}"
-  ids="$(java "$program" catalog | awk -F'\t' -v entry=".$entry" \
-    'substr($2, length($2) - length(entry) + 1) == entry { print $5 }' | tr , '\n' | sort)"
+  entry="${entry:-$(java "$program" version | sed -n 's/^first-entry: //p')}"
+  ids="$(java "$program" catalog | awk -F'\t' -v entry=".$entry" '
+    substr($2, length($2) - length(entry) + 1) == entry {
+      n = split($5, live, ","); split($10, gone, ",")
+      for (i in gone) retired[gone[i]] = 1
+      for (i = 1; i <= n; i++) if (!(live[i] in retired)) print live[i]
+    }' | sort)"
   while IFS= read -r -d '' store; do
     stores=$((stores + 1))
     found="$(cut -d= -f1 "$store" | grep '^corral\.' | sort -u || true)"

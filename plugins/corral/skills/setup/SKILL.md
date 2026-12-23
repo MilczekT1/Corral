@@ -90,6 +90,9 @@ adds more. Never show the catalog as a list.
 - A rule that sits in a group is wired only through its group. When the person names one, tell them the
   group `docs/rules.md` puts it in and how many rules that group has, and ask: that group, or another
   entry. `configure` refuses a grouped rule's id and names the smallest group that holds it.
+- Before you pass an entry other than the `first-entry:`, find its line in `catalog`: when its
+  experimental field is `yes`, tell the person the entry is experimental, so its rules are not yet
+  settled, and ask whether to keep it.
 - One entry applies to every module.
 - If `ConfigurationPropertiesMustUseProjectPrefixRule` is chosen, ask for the property prefix. Give the
   Kubernetes caveat in one sentence: no Service in the namespace may be named after the prefix, or start
@@ -111,7 +114,8 @@ adds more. Never show the catalog as a list.
 ## 5. Configure
 
 Run `configure`, adding `--select <Name>` only when the person chose an entry other than the
-`first-entry:`, plus:
+`first-entry:`. `<Name>` is the entry's class name, such as `SecurityRulesGroup`, or a standalone rule's
+id. Add:
 
 - `--property-prefix <prefix>` when the prefix rule is chosen;
 - `--store-path <path>` for every module, or `--store-path <module>=<path>` for one, with the store path the
@@ -129,15 +133,15 @@ Run `configure`, adding `--select <Name>` only when the person chose an entry ot
 `configure` runs the build up to test-compile to find the file each module reads. On exit 2, read every
 `error:` line. When one says the project does not build, run `detect` for the errors and make the project
 build first. When one asks for `--package <module>=<package>`, ask the person for the package and run
-`configure` again. When one says the entry checks code that uses libraries no module's build has, nothing
-was written: tell the person the entry would find nothing here, ask for another, as in step 4, and run
-`configure` again. When one says a module already has a freeze store, or reads an inherited
-`archunit.properties`, ask the person as in step 4 and pass `--store-path` or `--inherited-config`. When
-one says configure cannot move a store, keep it as the error says: for a store outside the module, leave
-that module out of `--store-path`, giving only the modules to move `--store-path <module>=<path>`; for
-one another module reads, pass the `--store-path` it names. Or tell the person to move it by hand. When
-one refuses to overwrite a file, or says a module's own `archunit.properties` exists but the test run
-does not read it, show the person the file and ask.
+`configure` again. When one says an entry cannot be proven here, nothing was written: tell the person
+setup wires only an entry it can prove fires in this repository, and that the `enforce` skill can wire
+this one later; ask for another, as in step 4, and run `configure` again. When one says a module already
+has a freeze store, or reads an inherited `archunit.properties`, ask the person as in step 4 and pass
+`--store-path` or `--inherited-config`. When one says configure cannot move a store, keep it as the error
+says: for a store outside the module, leave that module out of `--store-path`, giving only the modules to
+move `--store-path <module>=<path>`; for one another module reads, pass the `--store-path` it names. Or
+tell the person to move it by hand. When one refuses to overwrite a file, or says a module's own
+`archunit.properties` exists but the test run does not read it, show the person the file and ask.
 
 It keeps a store-write switch set to `false`, such as `freeze.store.default.allowStoreCreation=false`, and
 removes one set to anything else. Keep the `wrote:`, `updated:`, `removed:`, `shadows:` and `moved:` lines
