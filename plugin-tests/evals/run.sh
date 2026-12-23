@@ -35,6 +35,27 @@ extra_check() { # expect dir -> 1 when the case's extra-check fails
   fi
 }
 
+first_entry_check() { # expect dir -> 1 when a store holds Corral ids other than the chosen entry's
+  local entry ids found store failed=0 stores=0
+  entry="$(prop "$1" first-entry)"
+  entry="${entry:-LoggingRulesGroup}"
+  ids="$(java "$program" catalog | awk -F'\t' -v entry=".$entry" \
+    'substr($2, length($2) - length(entry) + 1) == entry { print $5 }' | tr , '\n' | sort)"
+  while IFS= read -r -d '' store; do
+    stores=$((stores + 1))
+    found="$(cut -d= -f1 "$store" | grep '^corral\.' | sort -u || true)"
+    if [ "$found" != "$ids" ]; then
+      echo "store of ${store#"$2"/}: corral ids $(echo $found), expected $(echo $ids)"
+      failed=1
+    fi
+  done < <(find "$2" -name stored.rules -not -path '*/target/*' -not -path '*/build/*' -not -path '*/.git/*' -print0)
+  if [ $stores -eq 0 ]; then
+    echo "no stored.rules found"
+    failed=1
+  fi
+  return $failed
+}
+
 commit() { # dir message
   git -C "$1" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m "$2"
 }
@@ -113,6 +134,7 @@ for name in "${cases[@]}"; do
   case "$(prop "$expect" outcome)" in
     setup)
       java "$program" check "$dir" --strict || pass=0
+      first_entry_check "$expect" "$dir" || pass=0
       keeps="$(prop "$expect" keeps-line)"
       if [ -n "$keeps" ]; then
         file="${keeps%%|*}"
