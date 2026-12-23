@@ -173,6 +173,25 @@ class PluginManifestTest {
         assertThat(frontmatter(AGENT)).doesNotContainPattern("(?m)^model:");
     }
 
+    @Test
+    void setupSkillNamesNoRemovedCommand() throws IOException {
+        String skill = Files.readString(SETUP_SKILL);
+
+        assertThat(skill).doesNotContainPattern("(?<!rule-)dry-run").doesNotContain("preselect");
+    }
+
+    @ParameterizedTest
+    @MethodSource("instructionFiles")
+    void stepReferencesIntoTheSetupSkillExist(Path file) throws IOException {
+        String setup = Files.readString(SETUP_SKILL);
+        Matcher reference = Pattern.compile("`\\.\\./setup/SKILL\\.md` steps? (\\d+)").matcher(Files.readString(file));
+
+        while (reference.find()) {
+            assertThat(setup).as(file + " refers to setup step " + reference.group(1))
+                    .containsPattern("(?m)^## " + reference.group(1) + "\\. ");
+        }
+    }
+
     static Stream<Path> instructionFiles() {
         return Stream.of(SETUP_SKILL, ENFORCE_SKILL, UPGRADE_SKILL, REDUCE_DEBT_SKILL, AGENT);
     }

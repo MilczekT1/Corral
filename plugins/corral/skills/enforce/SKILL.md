@@ -91,10 +91,17 @@ on; the proposal's Catalog field says why.
 - **One module, or a single-module repository: a module rule.** It lives in that module's test
   sources, only that module's architecture test wires it, and it has no committed examples.
 - **Several modules, or all: a shared rule**, in the rules module's main sources.
-- **Several modules and no rules module:** offer to add one that holds only the new rule, made as
-  `../setup/SKILL.md` step 4 makes the shared module, with `corral-rules` at the repository's version
-  and a test-scope dependency on it in each wiring module only; or the person narrows the rule to one
-  module. Never copy one rule class into several modules.
+- **Several modules and no rules module:** offer to add one that holds only the new rule, named
+  `architecture-rules` unless the person picks another name, with `corral-rules` at the repository's
+  version and a test-scope dependency on it in each wiring module only; or the person narrows the rule
+  to one module. Never copy one rule class into several modules.
+  - **Maven:** a new module with `corral-rules` at compile scope, registered in the parent's
+    `<modules>`. It is never deployed or published: set `maven.deploy.skip=true`, and skip every
+    publishing plugin the parent applies, such as `skipPublishing` for `central-publishing-maven-plugin`
+    or `skipNexusStagingDeployMojo` for `nexus-staging-maven-plugin`.
+  - **Gradle:** a new `java-library` project with `api("io.github.milczekt1:corral-rules:<version>")`
+    and `include(...)` in the settings file, and `testImplementation(project(":<name>"))` in each wiring
+    module. Do not publish it; exclude it from any publishing the build applies to every project.
 
 ## 5. Propose and review
 
@@ -212,7 +219,7 @@ directory outside the repository. Then:
   person did not name may already wire the rule, and `--rule-id` reports them as `unexpected:`.
   `seed`'s own `missing:` lines cover every catalog id the modules wire.
 - **A team rule:** run `seed --rule-id <id> --modules <wiring modules>`. Besides the lines of
-  `../setup/SKILL.md` step 8, it prints:
+  `../setup/SKILL.md` step 6, it prints:
   - `rule: <module> <id>=<n>`: the wiring module's store holds the id, with `n` violations frozen;
   - `missing: <module> <id>`: a wiring module's store lacks it, after `no-store:` when it has no
     store;
@@ -234,7 +241,7 @@ wiring, replace each wiring module's store directory with its copy from step 11,
 
 ## 13. Check
 
-Run `check` and read it as in `../setup/SKILL.md` step 10.
+Run `check` and read it as in `../setup/SKILL.md` step 8.
 
 ## 14. Report
 
