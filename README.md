@@ -187,9 +187,9 @@ the build.
 
 ## Using Corral with a coding agent
 
-The `setup` skill adds Corral to a Maven or Gradle repository with one rule group, `LoggingRulesGroup`
-unless you pick another, and proves the result enforces it; add more rules later with `enforce` or by
-asking your agent.
+The `setup` skill adds Corral to a Maven or Gradle repository with one rule group or rule,
+`LoggingRulesGroup` unless you pick another, and proves the result enforces it; add more rules later
+with `enforce` or by asking your agent.
 The `enforce` skill turns a behaviour your team wants into a rule, proven to fire, with its debt frozen.
 The `upgrade` skill raises your Corral version in one commit, re-freezing only what the release changed.
 The `reduce-debt` skill pays down one rule's frozen debt and proves the freeze store only shrank.

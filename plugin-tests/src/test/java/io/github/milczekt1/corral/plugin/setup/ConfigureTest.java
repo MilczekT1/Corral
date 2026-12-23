@@ -26,6 +26,15 @@ class ConfigureTest {
     }
 
     @Test
+    void aRuleInsideANestedGroupNamesTheInnermostGroup() {
+        Result result = configure(strippedCopy(), "--select", "corral.test.no-junit4");
+
+        assertThat(result.exitCode()).isEqualTo(2);
+        assertThat(result.output())
+                .contains("--select names corral.test.no-junit4, a rule of TestingJunitRulesGroup; select the group");
+    }
+
+    @Test
     void unknownSelectionIsRefused() {
         Result result = configure(strippedCopy(), "--select", "NoSuchRule");
 

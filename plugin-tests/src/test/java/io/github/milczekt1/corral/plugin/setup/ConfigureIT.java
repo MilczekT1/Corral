@@ -207,6 +207,24 @@ class ConfigureIT {
     }
 
     @Test
+    void refusalNamesOnlyTheLibraryNoModuleHas() {
+        Path repo = strippedCopy();
+        FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("  </dependencies>", """
+                    <dependency>
+                      <groupId>org.springframework</groupId>
+                      <artifactId>spring-context</artifactId>
+                      <version>7.0.8</version>
+                    </dependency>
+                  </dependencies>"""));
+
+        Result result = configure(repo, "--select", "NoTransactionalInControllerRule");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("error: NoTransactionalInControllerRule checks code that uses "
+                + "org.springframework:spring-tx, which no module's build has; select another entry");
+    }
+
+    @Test
     void prefixRuleWritesCorralProperties() {
         Path repo = strippedCopy();
         FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("  </dependencies>", """

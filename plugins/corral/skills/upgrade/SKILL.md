@@ -40,7 +40,7 @@ Run `version`. Its `version:` line is the Corral version you upgrade to, and its
 plugin's docs URL. Work to those docs, never to the repository's old version's; doc paths below are
 relative to that URL.
 
-Run `detect`; `../setup/SKILL.md` step 1 describes its output.
+Run `detect`; `../setup/SKILL.md` step 1 (Detect) describes its output.
 
 - On exit 3, report every `STOP:` line with what it says would let you continue, and end. Except:
   when both Maven and Gradle files exist, ask the person which build to use and pass `--build maven`

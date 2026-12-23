@@ -84,11 +84,12 @@ Run `detect` again. Every module with code must show `corral=<version>` and `arc
 Corral starts with one entry, a rule group or a standalone rule, so the team sees it work before it
 adds more. Never show the catalog as a list.
 
-- When the person already named a rule or group, use it without asking.
+- When the person already named a group or a standalone rule, use it without asking.
 - Otherwise name the `first-entry:` that `version` printed and what its rules forbid, from
   `docs/rules.md`, and ask: start with it, or name another rule or group from that page.
-- A rule that sits in a group is wired through its group, which `docs/rules.md` names; say so. `configure`
-  refuses a grouped rule's id and names its group.
+- A rule that sits in a group is wired only through its group. When the person names one, tell them the
+  group `docs/rules.md` puts it in and how many rules that group has, and ask: that group, or another
+  entry. `configure` refuses a grouped rule's id and names the smallest group that holds it.
 - One entry applies to every module.
 - If `ConfigurationPropertiesMustUseProjectPrefixRule` is chosen, ask for the property prefix. Give the
   Kubernetes caveat in one sentence: no Service in the namespace may be named after the prefix, or start

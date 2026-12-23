@@ -4644,10 +4644,17 @@ final class Configure {
             if (canary == null || canary.requires().isEmpty()) {
                 continue;
             }
-            boolean noModuleHasThem = modules.stream().allMatch(module -> !canary.missing(
-                    query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY)).isEmpty());
-            if (noModuleHasThem) {
-                refusals.add(entry.simpleName() + " checks code that uses " + String.join(", ", canary.requires())
+            List<List<String>> missingByModule = modules.stream()
+                    .map(module -> canary.missing(query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY)))
+                    .toList();
+            if (missingByModule.stream().noneMatch(List::isEmpty)) {
+                List<String> missingEverywhere = canary.requires().stream()
+                        .filter(key -> missingByModule.stream().allMatch(missing -> missing.contains(key)))
+                        .toList();
+                String libraries = missingEverywhere.isEmpty()
+                        ? String.join(" and ", canary.requires()) + " together"
+                        : String.join(", ", missingEverywhere);
+                refusals.add(entry.simpleName() + " checks code that uses " + libraries
                         + ", which no module's build has; select another entry");
             }
         }
@@ -4961,7 +4968,7 @@ final class Configure {
             if (Catalog.entries().stream().noneMatch(entry -> entry.simpleName().equals(name))) {
                 Optional<CatalogEntry> group = Catalog.entries().stream()
                         .filter(entry -> entry.kind() == Kind.GROUP && entry.ruleIds().contains(name))
-                        .findFirst();
+                        .min(Comparator.comparingInt(entry -> entry.ruleIds().size()));
                 throw new SetupException(group.isPresent()
                         ? "--select names " + name + ", a rule of " + group.get().simpleName() + "; select the group"
                         : "--select names an unknown rule or group: " + name + "; run 'catalog' for the names");
@@ -6277,8 +6284,8 @@ final class Seed {
 final class Clean {
 
     private static final Set<String> OUTPUT_DIRECTORIES = Set.of("target", "build");
-    // Left by the dry-run command of plugin 0.7.3 and older.
-    private static final List<String> THROWAWAY_STORES = List.of(Trial.STORE_DIR, "corral-setup-dry-run");
+    private static final String DRY_RUN_STORE_BEFORE_0_7_4 = "corral-setup-dry-run";
+    private static final List<String> THROWAWAY_STORES = List.of(Trial.STORE_DIR, DRY_RUN_STORE_BEFORE_0_7_4);
 
     private Clean() {
     }

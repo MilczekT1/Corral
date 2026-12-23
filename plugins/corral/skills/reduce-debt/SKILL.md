@@ -42,7 +42,7 @@ rule with no module means every module.
 
 ## 1. Detect
 
-Run `version`, then `detect`; `../setup/SKILL.md` step 1 describes detect's output.
+Run `version`, then `detect`; `../setup/SKILL.md` step 1 (Detect) describes detect's output.
 
 - On exit 3, report every `STOP:` line with what it says would let you continue, and end. Except:
   when both Maven and Gradle files exist, ask the person which build to use and pass `--build maven`

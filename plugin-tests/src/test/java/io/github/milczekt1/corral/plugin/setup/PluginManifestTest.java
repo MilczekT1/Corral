@@ -182,13 +182,15 @@ class PluginManifestTest {
 
     @ParameterizedTest
     @MethodSource("instructionFiles")
-    void stepReferencesIntoTheSetupSkillExist(Path file) throws IOException {
+    void stepReferencesIntoTheSetupSkillNameTheirHeading(Path file) throws IOException {
         String setup = Files.readString(SETUP_SKILL);
-        Matcher reference = Pattern.compile("`\\.\\./setup/SKILL\\.md` steps? (\\d+)").matcher(Files.readString(file));
+        Matcher reference = Pattern.compile("`\\.\\./setup/SKILL\\.md` steps? (\\d+)(?: \\(([^)]+)\\))?")
+                .matcher(Files.readString(file));
 
         while (reference.find()) {
-            assertThat(setup).as(file + " refers to setup step " + reference.group(1))
-                    .containsPattern("(?m)^## " + reference.group(1) + "\\. ");
+            assertThat(reference.group(2)).as(file + ": " + reference.group() + " names no heading").isNotNull();
+            assertThat(setup).as(file + " refers to setup step " + reference.group(1) + " (" + reference.group(2) + ")")
+                    .containsPattern("(?m)^## " + reference.group(1) + "\\. " + Pattern.quote(reference.group(2)) + "$");
         }
     }
 
