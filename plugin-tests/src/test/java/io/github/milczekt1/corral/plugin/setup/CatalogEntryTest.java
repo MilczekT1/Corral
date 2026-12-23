@@ -16,22 +16,19 @@ class CatalogEntryTest {
         try {
             Class<?> type = SetupProgram.type("CatalogEntry");
             Class<?> kind = SetupProgram.type("Kind");
-            Class<?> preselection = SetupProgram.type("Preselection");
             Class<?> canary = SetupProgram.type("Canary");
             Object group = Enum.valueOf(kind.asSubclass(Enum.class), "GROUP");
-            Object never = Enum.valueOf(preselection.asSubclass(Enum.class), "NEVER");
             List<String> ids = List.of("acme.a", "acme.b");
             if (!withRetired) {
                 Constructor<?> constructor = type.getDeclaredConstructor(kind, String.class, String.class,
-                        preselection, List.class, List.class, List.class, canary);
+                        List.class, List.class, canary);
                 constructor.setAccessible(true);
-                return constructor.newInstance(group, CLASS_NAME, null, never, List.of(), ids, List.of(), null);
+                return constructor.newInstance(group, CLASS_NAME, null, ids, List.of(), null);
             }
             Constructor<?> constructor = type.getDeclaredConstructor(kind, String.class, String.class,
-                    preselection, List.class, List.class, List.class, canary, List.class);
+                    List.class, List.class, canary, List.class);
             constructor.setAccessible(true);
-            return constructor.newInstance(group, CLASS_NAME, null, never, List.of(), ids, List.of(), null,
-                    List.of("acme.b"));
+            return constructor.newInstance(group, CLASS_NAME, null, ids, List.of(), null, List.of("acme.b"));
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
@@ -72,8 +69,8 @@ class CatalogEntryTest {
 
         String[] fields = ((String) SetupProgram.component(entry, "line")).split("\t", -1);
 
-        assertThat(fields).hasSize(11);
-        assertThat(fields[10]).isEqualTo("acme.b");
+        assertThat(fields).hasSize(10);
+        assertThat(fields[9]).isEqualTo("acme.b");
         assertThat(SetupProgram.component(entry, "liveRuleIds")).isEqualTo(List.of("acme.a"));
     }
 
@@ -81,7 +78,7 @@ class CatalogEntryTest {
     void lineMarksNoRetiredIdsWithADash() {
         String[] fields = ((String) SetupProgram.component(entry(false), "line")).split("\t", -1);
 
-        assertThat(fields[10]).isEqualTo("-");
+        assertThat(fields[9]).isEqualTo("-");
     }
 
     @Test

@@ -66,7 +66,7 @@ class SetupCanariesTest {
                 continue;
             }
             String[] f = line.split("\t", -1);
-            entries.add(new Entry(f[1], Set.copyOf(split(f[5])), f[7], f[8], split(f[9])));
+            entries.add(new Entry(f[1], Set.copyOf(split(f[4])), f[6], f[7], split(f[8])));
         }
     }
 
