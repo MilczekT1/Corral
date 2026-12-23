@@ -17,6 +17,15 @@ import org.junit.jupiter.api.Test;
 class ConfigureTest {
 
     @Test
+    void aRuleInsideAGroupNamesTheGroup() {
+        Result result = configure(strippedCopy(), "--select", "corral.logging.no-system-out");
+
+        assertThat(result.exitCode()).isEqualTo(2);
+        assertThat(result.output())
+                .contains("--select names corral.logging.no-system-out, a rule of LoggingRulesGroup; select the group");
+    }
+
+    @Test
     void unknownSelectionIsRefused() {
         Result result = configure(strippedCopy(), "--select", "NoSuchRule");
 

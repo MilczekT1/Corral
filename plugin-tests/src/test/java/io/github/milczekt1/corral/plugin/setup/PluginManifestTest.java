@@ -38,11 +38,12 @@ class PluginManifestTest {
     }
 
     @Test
-    void versionCommandPrintsTheVersionAndDocsUrl() {
+    void versionCommandPrintsTheVersionDocsUrlAndFirstEntry() {
         SetupProgram.Result result = SetupProgram.run("version");
 
         assertThat(result.exitCode()).isZero();
-        assertThat(result.lines()).containsExactly("version: " + VERSION, "docs: " + expectedDocs(VERSION));
+        assertThat(result.lines()).containsExactly("version: " + VERSION, "docs: " + expectedDocs(VERSION),
+                "first-entry: LoggingRulesGroup");
     }
 
     @Test

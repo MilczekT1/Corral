@@ -53,6 +53,23 @@ class ConfigureIT {
             }
             """;
 
+    private static final String PER_MODULE_CORE_FIRST_ENTRY = """
+            package com.acme.core.architecture;
+
+            import com.tngtech.archunit.junit.AnalyzeClasses;
+            import com.tngtech.archunit.junit.ArchTest;
+            import com.tngtech.archunit.junit.ArchTests;
+            import io.github.milczekt1.corral.groups.LoggingRulesGroup;
+            import io.github.milczekt1.corral.scope.CurrentModuleLocations;
+
+            @AnalyzeClasses(locations = CurrentModuleLocations.class)
+            class ArchitectureTest {
+
+                @ArchTest
+                static final ArchTests logging = ArchTests.in(LoggingRulesGroup.class);
+            }
+            """;
+
     @BeforeAll
     static void corralIsFreshlyInstalled() {
         FixtureRepo.assertFreshCorralInstalled();
@@ -87,6 +104,19 @@ class ConfigureIT {
         assertThat(FixtureRepo.read(repo.resolve(CORE_TEST))).isEqualTo(PER_MODULE_CORE);
         assertThat(FixtureRepo.read(repo.resolve(APP_TEST)))
                 .isEqualTo(PER_MODULE_CORE.replace("com.acme.core.", "com.acme.app."));
+        assertThat(repo.resolve(RULES)).doesNotExist();
+    }
+
+    @Test
+    void withoutSelectEveryModuleWiresTheFirstEntry() {
+        Path repo = strippedCopy();
+
+        Result result = configure(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(FixtureRepo.read(repo.resolve(CORE_TEST))).isEqualTo(PER_MODULE_CORE_FIRST_ENTRY);
+        assertThat(FixtureRepo.read(repo.resolve(APP_TEST)))
+                .isEqualTo(PER_MODULE_CORE_FIRST_ENTRY.replace("com.acme.core.", "com.acme.app."));
         assertThat(repo.resolve(RULES)).doesNotExist();
     }
 

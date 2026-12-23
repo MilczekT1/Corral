@@ -80,7 +80,8 @@ public final class CorralSetup {
             + "             only the must-flag one; --rule <class> --id <rule id> --module <module>\n"
             + "             --flag main|test:<file> --ignore main|test:<file> (repeatable) --build maven|gradle --timeout <minutes>\n"
             + "  configure  write the architecture tests and the properties files;\n"
-            + "             --select <Name,...> --shared <module> --shared-package <pkg> --package <module>=<pkg>\n"
+            + "             [--select <Name,...>] (default: the first-entry version prints)\n"
+            + "             --shared <module> --shared-package <pkg> --package <module>=<pkg>\n"
             + "             --property-prefix <p> --store-path [<module>=]<path> --inherited-config [<module>=]extend|shadow\n"
             + "             --build maven|gradle --timeout <minutes>\n"
             + "  check      verify the wiring in [repo]; --only <n,...> selects lines, --strict fails on\n"
@@ -212,6 +213,7 @@ public final class CorralSetup {
         String docs = VERSION.endsWith("-SNAPSHOT") ? DOCS_BASE + "main/" : DOCS_BASE + "v" + VERSION + "/";
         out.println("version: " + VERSION);
         out.println("docs: " + docs);
+        out.println("first-entry: " + Catalog.FIRST_ENTRY);
     }
 }
 
@@ -275,6 +277,9 @@ record CatalogEntry(Kind kind, String className, String nestedIn, List<String> r
 
 /** Must match corral-rules; SetupCatalogTest fails with the line to paste. */
 final class Catalog {
+
+    /** The one entry setup wires when the person names none. */
+    static final String FIRST_ENTRY = "LoggingRulesGroup";
 
     private static final List<CatalogEntry> ENTRIES = build();
 
@@ -4924,12 +4929,16 @@ final class Configure {
             }
         }
         if (names.isEmpty()) {
-            throw new SetupException("--select <Name,...> is required; run 'catalog' for the names");
+            return List.of(Catalog.named(Catalog.FIRST_ENTRY));
         }
         for (String name : names) {
             if (Catalog.entries().stream().noneMatch(entry -> entry.simpleName().equals(name))) {
-                throw new SetupException("--select names an unknown rule or group: " + name
-                        + "; run 'catalog' for the names");
+                Optional<CatalogEntry> group = Catalog.entries().stream()
+                        .filter(entry -> entry.kind() == Kind.GROUP && entry.ruleIds().contains(name))
+                        .findFirst();
+                throw new SetupException(group.isPresent()
+                        ? "--select names " + name + ", a rule of " + group.get().simpleName() + "; select the group"
+                        : "--select names an unknown rule or group: " + name + "; run 'catalog' for the names");
             }
         }
         List<CatalogEntry> selected = Catalog.entries().stream()
