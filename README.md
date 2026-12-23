@@ -203,6 +203,17 @@ Then ask the agent to set up Corral. For other agents that read `SKILL.md` folde
 `plugins/corral/skills` whole, since the skills share one program, and `plugins/corral/agents` beside it,
 from the release tag of the Corral version you depend on.
 
+The plugin does not update itself: Claude Code auto-updates only its official marketplaces. Turn
+auto-update on in `/plugin`, on the **Marketplaces** tab, by selecting `corral`, or update by hand:
+
+```text
+claude plugin marketplace update corral
+claude plugin update corral@corral
+```
+
+`/plugin marketplace update corral` alone refreshes the list and leaves the installed plugin as it
+was. Run `/reload-plugins` to load the new version in an open session.
+
 ## Break it yourself
 
 The fastest way to see what an agent sees. Clone the repository and add a line to any service in

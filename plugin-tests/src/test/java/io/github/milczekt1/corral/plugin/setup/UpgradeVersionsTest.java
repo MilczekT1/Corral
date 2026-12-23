@@ -30,7 +30,7 @@ class UpgradeVersionsTest {
     void aTeamOnTheReleaseOfThePluginsSnapshotIsNewer() {
         assertThat(refusal(Map.of("core", "0.7.2"), "0.7.2-SNAPSHOT")).hasValueSatisfying(message -> assertThat(message)
                 .contains("Corral 0.7.2 in core is newer than this plugin's 0.7.2-SNAPSHOT")
-                .contains("/plugin marketplace update corral"));
+                .contains("claude plugin update corral@corral"));
     }
 
     @Test

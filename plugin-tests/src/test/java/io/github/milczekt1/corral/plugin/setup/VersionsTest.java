@@ -67,6 +67,7 @@ class VersionsTest {
     @Test
     void aNewerCorralNeedsAPluginUpdate() {
         assertThat(mismatch("99.0.0")).contains("Corral 99.0.0 is newer than this plugin's " + VERSION
-                + "; update the plugin: /plugin marketplace update corral");
+                + "; update the plugin: claude plugin marketplace update corral, then "
+                + "claude plugin update corral@corral, then /reload-plugins");
     }
 }

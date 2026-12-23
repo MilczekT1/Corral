@@ -52,6 +52,10 @@ public final class CorralSetup {
 
     static final String VERSION = "0.7.4-SNAPSHOT";
 
+    /** Refreshing the marketplace alone leaves an installed plugin at its old version. */
+    static final String UPDATE_PLUGIN = "update the plugin: claude plugin marketplace update corral, then "
+            + "claude plugin update corral@corral, then /reload-plugins";
+
     private static final String DOCS_BASE = "https://github.com/MilczekT1/Corral/blob/";
 
     private static final String USAGE = "usage: java CorralSetup.java <command> [repo] [options]\n"
@@ -1391,7 +1395,7 @@ final class Versions {
         }
         if (below(CorralSetup.VERSION, corralVersion)) {
             return Optional.of("Corral " + corralVersion + " is newer than this plugin's " + CorralSetup.VERSION
-                    + "; update the plugin: /plugin marketplace update corral");
+                    + "; " + CorralSetup.UPDATE_PLUGIN);
         }
         return Optional.empty();
     }
@@ -6998,7 +7002,7 @@ final class UpgradeVersions {
             if (Versions.below(pluginVersion, entry.getValue())) {
                 return Optional.of("Corral " + entry.getValue() + " in " + entry.getKey()
                         + " is newer than this plugin's " + pluginVersion
-                        + "; update the plugin: /plugin marketplace update corral");
+                        + "; " + CorralSetup.UPDATE_PLUGIN);
             }
         }
         if (from(corralByModule, pluginVersion).isEmpty()) {
