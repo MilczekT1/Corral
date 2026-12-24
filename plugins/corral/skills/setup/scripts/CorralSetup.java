@@ -4602,10 +4602,6 @@ final class Configure {
                     + " cannot read each module's archunit.properties; run detect for the errors, see "
                     + query.result().log());
         });
-        List<String> unusable = entriesWithoutTheirLibraries(selection, modules, query);
-        if (!unusable.isEmpty()) {
-            throw new SetupException(String.join("\nerror: ", unusable));
-        }
         EffectiveConfigs configs = EffectiveConfigs.of(query);
         Changes changes = new Changes();
         List<String> errors = new ArrayList<>();
@@ -4637,12 +4633,13 @@ final class Configure {
         changes.shadows().forEach(out::println);
         changes.moves().forEach(move -> out.println("moved: " + move.module().name() + " "
                 + repo.relative(move.from()) + " -> " + repo.relative(move.to())));
+        unprovable(selection, modules, query).forEach(out::println);
         return 0;
     }
 
-    private static List<String> entriesWithoutTheirLibraries(List<CatalogEntry> selection, List<Module> modules,
-            ClasspathQuery query) {
-        List<String> refusals = new ArrayList<>();
+    /** Do not refuse these entries: a rule can apply where its canary cannot be planted, as on Jackson 3 code. */
+    private static List<String> unprovable(List<CatalogEntry> selection, List<Module> modules, ClasspathQuery query) {
+        List<String> notes = new ArrayList<>();
         for (CatalogEntry entry : selection) {
             Canary canary = entry.canary();
             if (canary == null || canary.requires().isEmpty()) {
@@ -4658,11 +4655,11 @@ final class Configure {
                 String libraries = missingEverywhere.isEmpty()
                         ? String.join(" and ", canary.requires()) + " together"
                         : String.join(", ", missingEverywhere);
-                refusals.add(entry.simpleName() + " cannot be proven here: its check plants code that uses " + libraries
-                        + ", which no module's build has; select another entry");
+                notes.add("note: setup cannot prove " + entry.simpleName() + " fires here: its check plants code that"
+                        + " uses " + libraries + ", which no module's build has");
             }
         }
-        return refusals;
+        return notes;
     }
 
     private static <T> PerModule<T> perModule(Args args, Repo repo, String option, Function<String, T> parse) {

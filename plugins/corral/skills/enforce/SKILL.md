@@ -156,9 +156,10 @@ must-flag example. Tell the person so, and that `prove` (step 9) proves the rule
 
 Follow `docs/creating-a-rule.md` steps 1 to 3 and `docs/creating-a-rule.md#where-a-teams-rules-live`.
 In the place step 4 chose, use the package of the team's existing rules; when there are none, a module
-rule goes beside its module's architecture test, a shared rule beside the rules module's class, or, in
-a rules module with no class yet, in the package the wiring modules' architecture tests share up to
-`.architecture`. Create the rules module now if step 4 added one.
+rule goes beside its module's architecture test, a shared rule beside the rules module's class, or, in a
+rules module with no class yet, in the package the wiring modules' architecture tests share up to
+`.architecture`, or, when they share none, a package the person names. Create the rules module now if
+step 4 added one.
 
 - A `public final class` implementing `DocumentedRule`, with a private constructor: `DOC`, then
   `DEFINITION`, then the `@ArchTest` field built with `guard()`, last. The id and text as approved.

@@ -121,16 +121,15 @@ class ConfigureIT {
     }
 
     @Test
-    void entryWhoseLibraryNoModuleHasIsRefusedBeforeAnythingIsWritten() {
+    void entryWhoseLibraryNoModuleHasIsWiredWithANote() {
         Path repo = strippedCopy();
 
         Result result = configure(repo, "--select", "SpringRulesGroup");
 
-        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
-        assertThat(result.output()).contains("error: SpringRulesGroup cannot be proven here: its check plants code "
-                + "that uses org.springframework:spring-beans, which no module's build has; select another entry");
-        assertThat(repo.resolve(CORE_TEST)).doesNotExist();
-        assertThat(repo.resolve(CORE_PROPERTIES)).doesNotExist();
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("note: setup cannot prove SpringRulesGroup fires here: its check plants "
+                + "code that uses org.springframework:spring-beans, which no module's build has");
+        assertThat(FixtureRepo.read(repo.resolve(CORE_TEST))).contains("ArchTests.in(SpringRulesGroup.class)");
     }
 
     @Test
@@ -207,7 +206,7 @@ class ConfigureIT {
     }
 
     @Test
-    void refusalNamesOnlyTheLibraryNoModuleHas() {
+    void noteNamesOnlyTheLibraryNoModuleHas() {
         Path repo = strippedCopy();
         FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("  </dependencies>", """
                     <dependency>
@@ -219,21 +218,14 @@ class ConfigureIT {
 
         Result result = configure(repo, "--select", "NoTransactionalInControllerRule");
 
-        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
-        assertThat(result.output()).contains("error: NoTransactionalInControllerRule cannot be proven here: its check "
-                + "plants code that uses org.springframework:spring-tx, which no module's build has; select another entry");
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("note: setup cannot prove NoTransactionalInControllerRule fires here: its "
+                + "check plants code that uses org.springframework:spring-tx, which no module's build has");
     }
 
     @Test
     void prefixRuleWritesCorralProperties() {
         Path repo = strippedCopy();
-        FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("  </dependencies>", """
-                    <dependency>
-                      <groupId>org.springframework.boot</groupId>
-                      <artifactId>spring-boot</artifactId>
-                      <version>4.2.0</version>
-                    </dependency>
-                  </dependencies>"""));
         FixtureRepo.write(repo.resolve("core/src/test/resources/corral.properties"), "corral.base-package=com.acme\n");
 
         Result result = configure(repo, "--select", "ConfigurationPropertiesMustUseProjectPrefixRule", "--shared",
