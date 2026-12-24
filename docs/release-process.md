@@ -100,7 +100,8 @@ Never point the entry at `./plugins/corral`: users would get the unreleased skil
 the ones that match a published Corral.
 
 Updating the plugin is the user's action: `claude plugin marketplace update corral`, then `claude plugin
-update corral@corral`. The marketplace update alone leaves the installed plugin at its old version.
+update corral@corral`, and `/reload-plugins` in an open session. The marketplace update alone leaves the
+installed plugin at its old version.
 
 Before a release that changes `plugins/`, run `plugin-tests/evals/run.sh`. It sets up six sample
 repositories with `claude -p` and judges each by `CorralSetup.java check --strict`, not by what the agent
