@@ -111,6 +111,20 @@ that go with a twelve-run sample are in **[docs/evidence.md](docs/evidence.md)**
 it, use 1.5 or later. On Maven, maven-surefire-plugin 3.5.3 drops Corral's test results, so violations
 pass the build; upgrade it to 3.5.4 or later.
 
+**With Claude Code,** the fastest way: install the plugin, then ask the agent to set up Corral.
+
+```text
+/plugin marketplace add MilczekT1/Corral
+/plugin install corral@corral
+```
+
+Setup adds the dependency, wires one rule group, `LoggingRulesGroup` unless you pick another, freezes
+today's violations as debt, adds the CI check to a GitHub Actions workflow, and proves the result
+enforces the rules. More rules come later. [Using Corral with a coding agent](#using-corral-with-a-coding-agent)
+covers the other skills and updating the plugin.
+
+**By hand,** in four steps:
+
 **1. Depend on it.** `corral-rules` brings `corral-sdk` with it.
 
 ```xml
@@ -194,12 +208,7 @@ The `enforce` skill turns a behaviour your team wants into a rule, proven to fir
 The `upgrade` skill raises your Corral version in one commit, re-freezing only what the release changed.
 The `reduce-debt` skill pays down one rule's frozen debt and proves the freeze store only shrank.
 
-```text
-/plugin marketplace add MilczekT1/Corral
-/plugin install corral@corral
-```
-
-Then ask the agent to set up Corral. For other agents that read `SKILL.md` folders, copy
+Install the plugin as [Quick start](#quick-start) shows. For other agents that read `SKILL.md` folders, copy
 `plugins/corral/skills` whole, since the skills share one program, and `plugins/corral/agents` beside it,
 from the release tag of the Corral version you depend on.
 
