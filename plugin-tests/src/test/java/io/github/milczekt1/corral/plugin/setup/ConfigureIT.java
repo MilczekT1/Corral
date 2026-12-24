@@ -53,6 +53,23 @@ class ConfigureIT {
             }
             """;
 
+    private static final String PER_MODULE_CORE_FIRST_ENTRY = """
+            package com.acme.core.architecture;
+
+            import com.tngtech.archunit.junit.AnalyzeClasses;
+            import com.tngtech.archunit.junit.ArchTest;
+            import com.tngtech.archunit.junit.ArchTests;
+            import io.github.milczekt1.corral.groups.LoggingRulesGroup;
+            import io.github.milczekt1.corral.scope.CurrentModuleLocations;
+
+            @AnalyzeClasses(locations = CurrentModuleLocations.class)
+            class ArchitectureTest {
+
+                @ArchTest
+                static final ArchTests logging = ArchTests.in(LoggingRulesGroup.class);
+            }
+            """;
+
     @BeforeAll
     static void corralIsFreshlyInstalled() {
         FixtureRepo.assertFreshCorralInstalled();
@@ -88,6 +105,31 @@ class ConfigureIT {
         assertThat(FixtureRepo.read(repo.resolve(APP_TEST)))
                 .isEqualTo(PER_MODULE_CORE.replace("com.acme.core.", "com.acme.app."));
         assertThat(repo.resolve(RULES)).doesNotExist();
+    }
+
+    @Test
+    void withoutSelectEveryModuleWiresTheFirstEntry() {
+        Path repo = strippedCopy();
+
+        Result result = configure(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(FixtureRepo.read(repo.resolve(CORE_TEST))).isEqualTo(PER_MODULE_CORE_FIRST_ENTRY);
+        assertThat(FixtureRepo.read(repo.resolve(APP_TEST)))
+                .isEqualTo(PER_MODULE_CORE_FIRST_ENTRY.replace("com.acme.core.", "com.acme.app."));
+        assertThat(repo.resolve(RULES)).doesNotExist();
+    }
+
+    @Test
+    void entryWhoseLibraryNoModuleHasIsWiredWithANote() {
+        Path repo = strippedCopy();
+
+        Result result = configure(repo, "--select", "SpringRulesGroup");
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("note: setup cannot prove SpringRulesGroup fires here: its check plants "
+                + "code that uses org.springframework:spring-beans, which no module's build has");
+        assertThat(FixtureRepo.read(repo.resolve(CORE_TEST))).contains("ArchTests.in(SpringRulesGroup.class)");
     }
 
     @Test
@@ -161,6 +203,24 @@ class ConfigureIT {
         assertThat(result.exitCode()).as(result.output()).isZero();
         assertThat(FixtureRepo.read(file)).isEqualTo(FORMAT_LINE + "freeze.store.default.path=x\nfreeze.store=com.acme.Store\n");
         assertThat(result.lines()).contains("updated: " + APP_PROPERTIES + " (failureDisplayFormat)");
+    }
+
+    @Test
+    void noteNamesOnlyTheLibraryNoModuleHas() {
+        Path repo = strippedCopy();
+        FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace("  </dependencies>", """
+                    <dependency>
+                      <groupId>org.springframework</groupId>
+                      <artifactId>spring-context</artifactId>
+                      <version>7.0.8</version>
+                    </dependency>
+                  </dependencies>"""));
+
+        Result result = configure(repo, "--select", "NoTransactionalInControllerRule");
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("note: setup cannot prove NoTransactionalInControllerRule fires here: its "
+                + "check plants code that uses org.springframework:spring-tx, which no module's build has");
     }
 
     @Test

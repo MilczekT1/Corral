@@ -5,26 +5,27 @@ description: Use when adopting Corral in a Maven or Gradle repository, or when c
 
 # Corral setup
 
-Adopt Corral in a Maven or Gradle repository and prove the result enforces its rules. A bundled
-program does the work that has one right answer: detecting, writing the configuration, seeding the
-freeze store and checking the result. You edit the build files, and you ask the person for the
-decisions only they can make.
+Adopt Corral in a Maven or Gradle repository with one rule group or rule, and prove the result
+enforces it. A bundled program does the work that has one right answer: detecting, writing the
+configuration, seeding the freeze store and checking the result. You edit the build files, and you ask
+the person for the decisions only they can make. More rules come later, once the team has seen Corral
+work.
 
 ## Running the program
 
 - Run it with Java 17 or newer: `java <this skill's folder>/scripts/CorralSetup.java <command> <repo>`.
-- Run `version` first. It prints the Corral version to install and a `docs:` URL. Doc paths below are
-  relative to that URL.
+- Run `version` first. It prints the Corral version to install, a `docs:` URL and the `first-entry:`
+  setup wires unless the person picks another. Doc paths below are relative to that URL.
 - Exit codes: 0 ok; 1 a check or build failed; 2 refused, with an `error:` line that says what is wrong
   and what to do; 3 setup must stop.
-- `detect`, `dry-run`, `seed` and `check` run the project's build, sometimes twice, and on a large
-  project that can take a long time. Let them finish; run them in the background if your shell has a
-  time limit. Pass `--timeout <minutes>` only when the person wants builds cut off. Never run two
-  commands at once.
+- `detect`, `seed` and `check` run the project's build, sometimes twice, and `configure` runs it up to
+  test-compile; on a large project that can take a long time. Let them finish; run them in the background
+  if your shell has a time limit. Pass `--timeout <minutes>` only when the person wants builds cut off.
+  Never run two commands at once.
 - A command that runs a build prints `log: <path>`. Read that log when a line reports a failure.
 - When a command was interrupted, or a line says "run clean", run `clean`, then run the command again.
   It deletes setup's temporary files and their compiled classes. Until then `detect` stops, and
-  `dry-run`, `configure` and `seed` refuse.
+  `configure` and `seed` refuse.
 
 ## 1. Detect
 
@@ -56,41 +57,19 @@ without failing the build. Its `STOP:` line names the engine that keeps them run
   which build to use, and pass `--build maven` or `--build gradle` to every command from then on; when a
   stop says an interrupted run left setup's temporary files, run `clean`, then run `detect` again.
 - Keep every `UNCHECKED:` line for the report. It does not stop setup.
-- On `mode: audit`, Corral is already wired: do not run steps 3 to 9. Run `check` (step 10), report
-  each line, offer fixes one at a time, then go to step 11.
+- On `mode: audit`, Corral is already wired: do not run steps 3 to 7. Run `check` (step 8), report
+  each line, offer fixes one at a time, then go to step 9.
 - When a `NOTE:` line says a module's Corral is older than this plugin's, say an upgrade comes first,
   with the `upgrade` skill. When it says newer, say the plugin needs updating first, with the command
   the line names.
 
-## 3. Choose the wiring
-
-Skip this step unless more than one module has code (`code=yes`). Ask the person:
-
-- **A shared rules module (recommended).** A new module, named `architecture-rules` unless the person
-  picks another name, holds one class that wires the chosen rules. Every other module with code gets a
-  one-line architecture test that wires that class.
-- **Per-module lists.** Each module's architecture test lists the rules itself.
-
-Say why the shared module is recommended: with per-module lists, a module that misses a group is
-silently unchecked.
-
-## 4. Add the dependency
+## 3. Add the dependency
 
 Before you add it, run each module's tests and note how many ran, from the Surefire or Gradle reports.
 
-Add `io.github.milczekt1:corral-rules` at the version `version` prints. Declare it the way the build
-declares its other dependencies: a version property, a BOM or a version catalog.
-
-- **Per-module lists, or a single module:** test scope in each module with code.
-- **Shared module, Maven:** a new module with `corral-rules` at compile scope, registered in the
-  parent's `<modules>`, plus a test-scope dependency on it in every other module with code. It is
-  never deployed or published: set `maven.deploy.skip=true`, and skip every publishing plugin the
-  parent applies, such as `skipPublishing` for `central-publishing-maven-plugin` or
-  `skipNexusStagingDeployMojo` for `nexus-staging-maven-plugin`.
-- **Shared module, Gradle:** a new `java-library` project with
-  `api("io.github.milczekt1:corral-rules:<version>")`, `include(...)` in the settings file, and
-  `testImplementation(project(":<name>"))` in every other module with code. Do not publish it; exclude
-  it from any publishing the build applies to every project.
+Add `io.github.milczekt1:corral-rules` at the version `version` prints, at test scope in each module
+with code. Declare it the way the build declares its other dependencies: a version property, a BOM or a
+version catalog.
 
 Give every module that a `NOTE:` line says has code and no tests the JUnit Platform test dependencies
 the other modules use.
@@ -100,28 +79,21 @@ report it to the person and end.
 
 Run `detect` again. Every module with code must show `corral=<version>` and `archunit=` 1.5 or later.
 
-## 5. Dry run
+## 4. Choose the first entry
 
-Run `dry-run`. It wires every top-level group and standalone rule for one test run against a
-throwaway store, removes the wiring, and prints one line per catalog entry:
+Corral starts with one entry, a rule group or a standalone rule, so the team sees it work before it
+adds more. Never show the catalog as a list.
 
-`group|standalone <Name> [experimental] [in <Group>] preselected|not-preselected violations=<count>`
-
-- `violations=<n> (<module>=<n> ...)`: the debt seeding would freeze.
-- `violations=unknown (needs <key>)`: the rule needs a setting before it can run.
-- `violations=unknown (failed: ...)`: the rule failed in the dry run.
-- `violations=unknown (no store: <modules>)`: those modules produced no store. A
-  `no-store: <module> (<reason>)` line says why, including a dry-run build that failed, and the command
-  exits 1. Fix the reason and run `dry-run` again.
-- `failed: <reason>` instead of the entry lines: the build up to test-compile failed before the dry
-  run started. Run `detect` for the errors.
-
-## 6. Ask the person
-
-- Show every dry-run line as a list, with `preselected` entries ticked, `experimental` ones labelled,
-  and the counts. Say that standalone rules ship outside groups so teams can decline them.
-- One choice applies to every module. A module that needs a different set is edited afterwards.
-- A group marked `in <Group>` cannot be chosen together with that group.
+- When the person already named a group or a standalone rule, use it without asking.
+- Otherwise name the `first-entry:` that `version` printed and what its rules forbid, from
+  `docs/rules.md`, and ask: start with it, or name another rule or group from that page.
+- A rule that sits in a group is wired only through its group. When the person names one, tell them the
+  group `docs/rules.md` puts it in and how many rules that group has, and ask: that group, or another
+  entry. `configure` refuses a grouped rule's id and names the smallest group that holds it.
+- Before you pass an entry other than the `first-entry:`, find its line in `catalog`: when its
+  experimental field is `yes`, tell the person the entry is experimental, so its rules are not yet
+  settled, and ask whether to keep it.
+- One entry applies to every module.
 - If `ConfigurationPropertiesMustUseProjectPrefixRule` is chosen, ask for the property prefix. Give the
   Kubernetes caveat in one sentence: no Service in the namespace may be named after the prefix, or start
   with it followed by `-`. Link `docs/configuration.md#corralproperties`. Never guess the prefix.
@@ -139,11 +111,12 @@ throwaway store, removes the wiring, and prints one line per catalog entry:
     Say plainly that each copy hides the shared file: later changes to the shared file no longer reach
     those modules.
 
-## 7. Configure
+## 5. Configure
 
-Run `configure --select <Name,...>` with the chosen names, plus:
+Run `configure`, adding `--select <Name>` only when the person chose an entry other than the
+`first-entry:`. `<Name>` is the entry's class name, such as `SecurityRulesGroup`, or a standalone rule's
+id. Add:
 
-- `--shared <module>` for the shared rules module;
 - `--property-prefix <prefix>` when the prefix rule is chosen;
 - `--store-path <path>` for every module, or `--store-path <module>=<path>` for one, with the store path the
   person chose. It is relative to the module's test working directory, normally the module directory, and
@@ -154,25 +127,30 @@ Run `configure --select <Name,...>` with the chosen names, plus:
 - `--inherited-config extend|shadow`, or `--inherited-config <module>=extend|shadow`, when a module's
   `archunit.properties` is inherited.
 
-`--shared` and `--package <module>=<package>` take the module exactly as `detect` prints it: Maven
-`architecture-rules`, Gradle `:architecture-rules`.
+`--package <module>=<package>` takes the module exactly as `detect` prints it: Maven `core`, Gradle
+`:core`.
 
 `configure` runs the build up to test-compile to find the file each module reads. On exit 2, read every
 `error:` line. When one says the project does not build, run `detect` for the errors and make the project
-build first. When one asks for `--package <module>=<package>` or `--shared-package <package>`, ask the
-person for the package and run `configure` again. When one says a module already has a freeze store, or
-reads an inherited `archunit.properties`, ask the person as in step 6 and pass `--store-path` or
-`--inherited-config`. When one says configure cannot move a store, keep it as the error says: for a store
-outside the module, leave that module out of `--store-path`, giving only the modules to move
-`--store-path <module>=<path>`; for one another module reads, pass the `--store-path` it names. Or tell the
-person to move it by hand. When one refuses to overwrite a file, or says a module's own `archunit.properties` exists but the
-test run does not read it, show the person the file and ask.
+build first. When one asks for `--package <module>=<package>`, ask the person for the package and run
+`configure` again. When one says a module already has a freeze store, or reads an inherited
+`archunit.properties`, ask the person as in step 4 and pass `--store-path` or `--inherited-config`. When
+one says configure cannot move a store, keep it as the error says: for a store outside the module, leave
+that module out of `--store-path`, giving only the modules to move `--store-path <module>=<path>`; for
+one another module reads, pass the `--store-path` it names. Or tell the person to move it by hand. When
+one refuses to overwrite a file, or says a module's own `archunit.properties` exists but the test run
+does not read it, show the person the file and ask.
 
 It keeps a store-write switch set to `false`, such as `freeze.store.default.allowStoreCreation=false`, and
 removes one set to anything else. Keep the `wrote:`, `updated:`, `removed:`, `shadows:` and `moved:` lines
 for the report.
 
-## 8. Seed
+A `note: setup cannot prove <Entry> fires here` line means the entry is wired, but setup proves an entry
+by planting code that uses the libraries the line names, and no module has them. The entry's rules may
+still apply, as Jackson 3 or `javax.persistence` code can; `check` line 6 will report the entry
+unverified. Tell the person, and go on.
+
+## 6. Seed
 
 Run `seed`. It runs the architecture tests once with store creation allowed and prints a
 `store: <module> <directory> (<n> rules)` line per module, then a `frozen: <module> <rule>=<count>` line
@@ -201,7 +179,7 @@ A reused store shows a one-time diff, which goes into the report and does not fa
 
 Never put `allowStoreCreation` in a file.
 
-## 9. CI guard
+## 7. CI guard
 
 - Add the step from `docs/configuration.md#failing-on-a-changed-store-instead` to the GitHub Actions
   job that runs the build (`ci: github-actions <file> build=yes`), after the step that runs the tests.
@@ -212,7 +190,7 @@ Never put `allowStoreCreation` in a file.
   confirms only that shape, and reports any other as unverified.
 - For any other CI, or none, print the snippet for the person.
 
-## 10. Check
+## 8. Check
 
 Run `check`. It prints `[n] PASS|FAIL|UNVERIFIED <summary>` for each of its 13 checks, details
 indented below, one `log:` line per build, then `result:`.
@@ -227,7 +205,7 @@ indented below, one `log:` line per build, then `result:`.
   `archunit.properties` hides an inherited one without carrying over its keys. Report both to the person;
   never move or delete a store, or edit a shared file, without the person.
 
-## 11. Report
+## 9. Report
 
 Tell the person:
 
@@ -241,7 +219,10 @@ Tell the person:
 - the paths to `git add`: the files you and `configure` changed, each `store:` directory from `seed`,
   whole, and the old path of each moved store;
 - both consequences from `docs/configuration.md#ci`: a dependency bump that adds rules, and a fix for
-  recorded debt, each need a local build and a store commit.
+  recorded debt, each need a local build and a store commit;
+- that Corral runs one entry for now, and more come later: by asking for a behaviour with the `enforce`
+  skill, or by wiring a rule or group from `docs/rules.md` in each module's architecture test, running
+  the build locally, and committing the store with the change.
 
 Nothing is committed.
 

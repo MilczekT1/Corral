@@ -10,7 +10,6 @@ import io.github.milczekt1.corral.groups.EveryPublishedGroup;
 import io.github.milczekt1.corral.groups.EveryStandaloneRule;
 import io.github.milczekt1.corral.reflect.PublishedRules;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -20,20 +19,6 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
 class SetupCatalogTest {
-
-    private static final String ALWAYS = "always";
-    private static final String NEVER = "never";
-
-    private static final Map<String, String> GROUP_PRESELECTION = Map.of(
-            "TestingRulesGroup", ALWAYS,
-            "LoggingRulesGroup", ALWAYS,
-            "SecurityRulesGroup", ALWAYS,
-            "JavaCorrectnessRulesGroup", ALWAYS,
-            "ConcurrencyRulesGroup", ALWAYS,
-            "SpringRulesGroup", "if:org.springframework:spring-context",
-            "JakartaMigrationRulesGroup", "if:jakarta.validation:jakarta.validation-api"
-                    + "|jakarta.persistence:jakarta.persistence-api"
-                    + "|jakarta.servlet:jakarta.servlet-api");
 
     private record Row(String[] fields) {
 
@@ -53,25 +38,18 @@ class SetupCatalogTest {
             return fields[3];
         }
 
-        String preselection() {
-            return fields[4];
-        }
-
         Set<String> ids() {
-            return split(fields[5]);
+            return split(fields[4]);
         }
 
         Set<String> settings() {
-            return split(fields[6]);
+            return split(fields[5]);
         }
 
         Set<String> retired() {
-            return split(fields[10]);
+            return split(fields[9]);
         }
 
-        String line() {
-            return String.join("\t", Arrays.copyOf(fields, 7)) + "\t-\t-\t-\t" + fields[10];
-        }
     }
 
     private static Set<String> split(String field) {
@@ -87,7 +65,7 @@ class SetupCatalogTest {
                 continue;
             }
             String[] fields = line.split("\t", -1);
-            assertEquals(11, fields.length, "catalog line must have 11 TAB-separated fields: " + line);
+            assertEquals(10, fields.length, "catalog line must have 10 TAB-separated fields: " + line);
             rows.add(new Row(fields));
         }
         return rows;
@@ -134,16 +112,12 @@ class SetupCatalogTest {
     }
 
     private static String expectedLine(Class<?> entry, String kind) {
-        String preselection = kind.equals("group")
-                ? GROUP_PRESELECTION.getOrDefault(entry.getSimpleName(), NEVER)
-                : NEVER;
         Class<?> parent = nestedInByGroup().get(entry);
         return String.join("\t",
                 kind,
                 entry.getName(),
                 parent == null ? "-" : parent.getName(),
                 entry.getName().contains(".experimental.") ? "yes" : "no",
-                preselection,
                 String.join(",", PublishedRules.idsOf(entry)),
                 settingsOf(entry),
                 "-", "-", "-",
@@ -256,30 +230,5 @@ class SetupCatalogTest {
                     () -> row.className() + " has the wrong experimental flag." + paste(entry, row.kind()));
         }
         assertTrue(rows("group").stream().anyMatch(row -> row.experimental().equals("yes")));
-    }
-
-    @Test
-    void standaloneAndExperimentalAreNeverPreselected() {
-        for (Row row : catalog()) {
-            Class<?> entry = load(row.className());
-            boolean mustBeNever = row.kind().equals("standalone")
-                    || row.experimental().equals("yes")
-                    || !row.nestedIn().equals("-");
-
-            if (mustBeNever) {
-                assertEquals(NEVER, row.preselection(),
-                        () -> row.className() + " must not be preselected." + paste(entry, row.kind()));
-            }
-        }
-    }
-
-    @Test
-    void preselectionOfTheOtherGroupsFollowsThePlan() {
-        for (Row row : rows("group")) {
-            Class<?> entry = load(row.className());
-
-            assertEquals(expectedLine(entry, "group"), row.line(),
-                    () -> row.className() + " differs from its expected line." + paste(entry, "group"));
-        }
     }
 }

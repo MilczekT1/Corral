@@ -17,6 +17,40 @@ import org.junit.jupiter.api.Test;
 class ConfigureTest {
 
     @Test
+    void aRuleInsideAGroupNamesTheGroup() {
+        Result result = configure(strippedCopy(), "--select", "corral.logging.no-system-out");
+
+        assertThat(result.exitCode()).isEqualTo(2);
+        assertThat(result.output())
+                .contains("--select names corral.logging.no-system-out, a rule of LoggingRulesGroup; select the group");
+    }
+
+    @Test
+    void aRuleInsideANestedGroupNamesTheInnermostGroup() {
+        Result result = configure(strippedCopy(), "--select", "corral.test.no-junit4");
+
+        assertThat(result.exitCode()).isEqualTo(2);
+        assertThat(result.output())
+                .contains("--select names corral.test.no-junit4, a rule of TestingJunitRulesGroup; select the group");
+    }
+
+    @Test
+    void emptySelectionIsRefused() {
+        Result result = configure(strippedCopy(), "--select", "");
+
+        assertThat(result.exitCode()).isEqualTo(2);
+        assertThat(result.output()).contains("--select names nothing; leave it out to wire LoggingRulesGroup");
+    }
+
+    @Test
+    void aStandaloneRuleIdSelectsItsRule() {
+        Result result = configure(strippedCopy(), "--select", "corral.spring.configuration-properties-must-use-project-prefix");
+
+        assertThat(result.exitCode()).isEqualTo(2);
+        assertThat(result.output()).contains("the selection needs corral.property-prefix");
+    }
+
+    @Test
     void unknownSelectionIsRefused() {
         Result result = configure(strippedCopy(), "--select", "NoSuchRule");
 

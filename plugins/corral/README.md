@@ -3,6 +3,8 @@
 This plugin helps an agent adopt Corral's ArchUnit rules in a Maven or Gradle repository and then prove
 that the setup enforces them. Its `setup` skill drives a single-file Java program, `CorralSetup.java`,
 which inspects the repository, writes the architecture tests and configuration, and checks the result.
+Setup wires one rule group, `LoggingRulesGroup` unless the person picks another rule or group, so the
+team sees Corral work first; more rules come later through `enforce` or the team's own agent.
 Its `enforce` skill drives the same program to turn a team's idea into a rule of its own, proven to fire
 and wired with its debt frozen, and has each proposal and rule checked by the `review-rule` agent.
 

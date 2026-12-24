@@ -27,8 +27,8 @@ wiring, and ask the person for the decisions only they can make, unless they alr
 
 ## 1. Detect
 
-Run `version`; its `docs:` line is the plugin's docs URL. Run `detect`; `../setup/SKILL.md` step 1
-describes its output.
+Run `version`; its `docs:` line is the plugin's docs URL. Run `detect`;
+`../setup/SKILL.md` step 1 (Detect) describes its output.
 
 - On exit 3, report every `STOP:` line with what it says would let you continue, and end. Except:
   when both Maven and Gradle files exist, ask the person which build to use and pass `--build maven`
@@ -67,10 +67,10 @@ the team's instructions, and end with nothing changed.
 
 Then look in the repository's `docs/rules.md` for a catalog rule that already enforces the idea.
 `catalog` prints one tab-separated line per group or standalone rule at the plugin's version: kind,
-class, the group it sits in, experimental, preselection, rule ids, then setup's own fields, then
-retired ids. A rule `catalog` lists that the repository's `docs/rules.md` lacks comes with the
-plugin's version. Such a rule cannot be dry-run or wired at this version: name the version that brings
-it and carry on to a team rule, unless the person stops to upgrade.
+class, the group it sits in, experimental, rule ids, then setup's own fields, then retired ids. A rule
+`catalog` lists that the repository's `docs/rules.md` lacks comes with the plugin's version. Such a
+rule cannot be dry-run or wired at this version: name the version that brings it and carry on to a
+team rule, unless the person stops to upgrade.
 
 When a rule fits, offer it, or its group when it sits in one; a grouped rule is never wired alone.
 
@@ -92,10 +92,17 @@ on; the proposal's Catalog field says why.
 - **One module, or a single-module repository: a module rule.** It lives in that module's test
   sources, only that module's architecture test wires it, and it has no committed examples.
 - **Several modules, or all: a shared rule**, in the rules module's main sources.
-- **Several modules and no rules module:** offer to add one that holds only the new rule, made as
-  `../setup/SKILL.md` step 4 makes the shared module, with `corral-rules` at the repository's version
-  and a test-scope dependency on it in each wiring module only; or the person narrows the rule to one
-  module. Never copy one rule class into several modules.
+- **Several modules and no rules module:** offer to add one that holds only the new rule, named
+  `architecture-rules` unless the person picks another name, with `corral-rules` at the repository's
+  version and a test-scope dependency on it in each wiring module only; or the person narrows the rule
+  to one module. Never copy one rule class into several modules.
+  - **Maven:** a new module with `corral-rules` at compile scope, registered in the parent's
+    `<modules>`. It is never deployed or published: set `maven.deploy.skip=true`, and skip every
+    publishing plugin the parent applies, such as `skipPublishing` for `central-publishing-maven-plugin`
+    or `skipNexusStagingDeployMojo` for `nexus-staging-maven-plugin`.
+  - **Gradle:** a new `java-library` project with `api("io.github.milczekt1:corral-rules:<version>")`
+    and `include(...)` in the settings file, and `testImplementation(project(":<name>"))` in each wiring
+    module. Do not publish it; exclude it from any publishing the build applies to every project.
 
 ## 5. Propose and review
 
@@ -149,8 +156,10 @@ must-flag example. Tell the person so, and that `prove` (step 9) proves the rule
 
 Follow `docs/creating-a-rule.md` steps 1 to 3 and `docs/creating-a-rule.md#where-a-teams-rules-live`.
 In the place step 4 chose, use the package of the team's existing rules; when there are none, a module
-rule goes beside its module's architecture test, a shared rule beside the rules module's class. Create
-the rules module now if step 4 added one.
+rule goes beside its module's architecture test, a shared rule beside the rules module's class, or, in a
+rules module with no class yet, in the package the wiring modules' architecture tests share up to
+`.architecture`, or, when they share none, a package the person names. Create the rules module now if
+step 4 added one.
 
 - A `public final class` implementing `DocumentedRule`, with a private constructor: `DOC`, then
   `DEFINITION`, then the `@ArchTest` field built with `guard()`, last. The id and text as approved.
@@ -213,7 +222,7 @@ directory outside the repository. Then:
   person did not name may already wire the rule, and `--rule-id` reports them as `unexpected:`.
   `seed`'s own `missing:` lines cover every catalog id the modules wire.
 - **A team rule:** run `seed --rule-id <id> --modules <wiring modules>`. Besides the lines of
-  `../setup/SKILL.md` step 8, it prints:
+  `../setup/SKILL.md` step 6 (Seed), it prints:
   - `rule: <module> <id>=<n>`: the wiring module's store holds the id, with `n` violations frozen;
   - `missing: <module> <id>`: a wiring module's store lacks it, after `no-store:` when it has no
     store;
@@ -235,7 +244,7 @@ wiring, replace each wiring module's store directory with its copy from step 11,
 
 ## 13. Check
 
-Run `check` and read it as in `../setup/SKILL.md` step 10.
+Run `check` and read it as in `../setup/SKILL.md` step 8 (Check).
 
 ## 14. Report
 

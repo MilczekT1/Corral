@@ -52,6 +52,10 @@ public final class CorralSetup {
 
     static final String VERSION = "0.7.4-SNAPSHOT";
 
+    /** Refreshing the marketplace alone leaves an installed plugin at its old version. */
+    static final String UPDATE_PLUGIN = "update the plugin: claude plugin marketplace update corral, then "
+            + "claude plugin update corral@corral, then /reload-plugins";
+
     private static final String DOCS_BASE = "https://github.com/MilczekT1/Corral/blob/";
 
     private static final String USAGE = "usage: java CorralSetup.java <command> [repo] [options]\n"
@@ -60,8 +64,6 @@ public final class CorralSetup {
             + "  catalog    list every group and standalone rule, one TAB-separated line each;\n"
             + "             --canaries <dir> also writes each entry's canary files there\n"
             + "  detect     report the build tool, the modules and what each module's build resolves;\n"
-            + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer\n"
-            + "  dry-run    wire every rule for one test run and count the violations each would freeze;\n"
             + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer\n"
             + "  seed       run the Corral architecture tests once, creating each module's freeze store;\n"
             + "             --build maven|gradle picks the build tool, --timeout <minutes> stops a build that runs longer;\n"
@@ -82,7 +84,8 @@ public final class CorralSetup {
             + "             only the must-flag one; --rule <class> --id <rule id> --module <module>\n"
             + "             --flag main|test:<file> --ignore main|test:<file> (repeatable) --build maven|gradle --timeout <minutes>\n"
             + "  configure  write the architecture tests and the properties files;\n"
-            + "             --select <Name,...> --shared <module> --shared-package <pkg> --package <module>=<pkg>\n"
+            + "             [--select <Name,...>] (default: the first-entry version prints)\n"
+            + "             --shared <module> --shared-package <pkg> --package <module>=<pkg>\n"
             + "             --property-prefix <p> --store-path [<module>=]<path> --inherited-config [<module>=]extend|shadow\n"
             + "             --build maven|gradle --timeout <minutes>\n"
             + "  check      verify the wiring in [repo]; --only <n,...> selects lines, --strict fails on\n"
@@ -106,9 +109,6 @@ public final class CorralSetup {
                 case "catalog" -> catalog(parsed, out);
                 case "detect" -> {
                     return Detect.run(parsed.repo(), parsed.option("build"), out);
-                }
-                case "dry-run" -> {
-                    return DryRun.run(parsed, out);
                 }
                 case "rule-dry-run" -> {
                     return RuleDryRun.run(parsed, out);
@@ -217,12 +217,11 @@ public final class CorralSetup {
         String docs = VERSION.endsWith("-SNAPSHOT") ? DOCS_BASE + "main/" : DOCS_BASE + "v" + VERSION + "/";
         out.println("version: " + VERSION);
         out.println("docs: " + docs);
+        out.println("first-entry: " + Catalog.FIRST_ENTRY);
     }
 }
 
 enum Kind { GROUP, STANDALONE }
-
-enum Preselection { ALWAYS, NEVER, IF_PRESENT }
 
 enum SourceSet {
     MAIN("src/main/java"),
@@ -243,16 +242,21 @@ record CanaryFile(String path, String content) {
 }
 
 record Canary(String ruleId, SourceSet sourceSet, List<String> requires, List<CanaryFile> files) {
+
+    List<String> missing(ModuleClasspath classpath) {
+        return requires.stream()
+                .filter(key -> sourceSet == SourceSet.MAIN ? !classpath.mainCompileHas(key)
+                        : !classpath.testCompileHas(key))
+                .toList();
+    }
 }
 
-record CatalogEntry(Kind kind, String className, String nestedIn, Preselection preselection,
-        List<String> preselectCoordinates, List<String> ruleIds, List<String> requiredSettings, Canary canary,
-        List<String> retiredIds) {
+record CatalogEntry(Kind kind, String className, String nestedIn, List<String> ruleIds,
+        List<String> requiredSettings, Canary canary, List<String> retiredIds) {
 
-    CatalogEntry(Kind kind, String className, String nestedIn, Preselection preselection,
-            List<String> preselectCoordinates, List<String> ruleIds, List<String> requiredSettings, Canary canary) {
-        this(kind, className, nestedIn, preselection, preselectCoordinates, ruleIds, requiredSettings, canary,
-                List.of());
+    CatalogEntry(Kind kind, String className, String nestedIn, List<String> ruleIds, List<String> requiredSettings,
+            Canary canary) {
+        this(kind, className, nestedIn, ruleIds, requiredSettings, canary, List.of());
     }
 
     List<String> liveRuleIds() {
@@ -273,7 +277,6 @@ record CatalogEntry(Kind kind, String className, String nestedIn, Preselection p
                 className,
                 nestedIn == null ? "-" : nestedIn,
                 experimental() ? "yes" : "no",
-                preselectionField(),
                 String.join(",", ruleIds),
                 requiredSettings.isEmpty() ? "-" : String.join(",", requiredSettings),
                 canary == null ? "-" : canary.ruleId(),
@@ -281,18 +284,13 @@ record CatalogEntry(Kind kind, String className, String nestedIn, Preselection p
                 canary == null || canary.requires().isEmpty() ? "-" : String.join(",", canary.requires()),
                 retiredIds.isEmpty() ? "-" : String.join(",", retiredIds));
     }
-
-    private String preselectionField() {
-        return switch (preselection) {
-            case ALWAYS -> "always";
-            case NEVER -> "never";
-            case IF_PRESENT -> "if:" + String.join("|", preselectCoordinates);
-        };
-    }
 }
 
 /** Must match corral-rules; SetupCatalogTest fails with the line to paste. */
 final class Catalog {
+
+    /** The one entry setup wires when the person names none. */
+    static final String FIRST_ENTRY = "LoggingRulesGroup";
 
     private static final List<CatalogEntry> ENTRIES = build();
 
@@ -320,8 +318,6 @@ final class Catalog {
         list.add(new CatalogEntry(Kind.GROUP,
                 "io.github.milczekt1.corral.groups.TestingRulesGroup",
                 null,
-                Preselection.ALWAYS,
-                List.of(),
                 List.of(
                     "corral.test.no-mocked-repository-in-integration-test",
                     "corral.test.no-thread-sleep",
@@ -334,8 +330,6 @@ final class Catalog {
         list.add(new CatalogEntry(Kind.GROUP,
                 "io.github.milczekt1.corral.groups.TestingJunitRulesGroup",
                 "io.github.milczekt1.corral.groups.TestingRulesGroup",
-                Preselection.NEVER,
-                List.of(),
                 List.of(
                     "corral.test.junit.no-disabled-without-reason",
                     "corral.test.no-junit4"),
@@ -344,8 +338,6 @@ final class Catalog {
         list.add(new CatalogEntry(Kind.GROUP,
                 "io.github.milczekt1.corral.groups.TestingMockitoRulesGroup",
                 "io.github.milczekt1.corral.groups.TestingRulesGroup",
-                Preselection.NEVER,
-                List.of(),
                 List.of(
                     "corral.test.mockito.no-static-mocking",
                     "corral.test.mockito.no-construction-mocking"),
@@ -354,8 +346,6 @@ final class Catalog {
         list.add(new CatalogEntry(Kind.GROUP,
                 "io.github.milczekt1.corral.groups.LoggingRulesGroup",
                 null,
-                Preselection.ALWAYS,
-                List.of(),
                 List.of(
                     "corral.logging.no-system-out",
                     "corral.logging.no-system-err",
@@ -365,11 +355,6 @@ final class Catalog {
         list.add(new CatalogEntry(Kind.GROUP,
                 "io.github.milczekt1.corral.groups.JakartaMigrationRulesGroup",
                 null,
-                Preselection.IF_PRESENT,
-                List.of(
-                    "jakarta.validation:jakarta.validation-api",
-                    "jakarta.persistence:jakarta.persistence-api",
-                    "jakarta.servlet:jakarta.servlet-api"),
                 List.of(
                     "corral.jakarta.no-javax-validation",
                     "corral.jakarta.no-javax-persistence",
@@ -379,16 +364,12 @@ final class Catalog {
         list.add(new CatalogEntry(Kind.GROUP,
                 "io.github.milczekt1.corral.groups.experimental.JakartaPersistenceRulesGroup",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.jakarta.persistent-class-must-have-no-arg-constructor"),
                 List.of(),
                 Canaries.of("JakartaPersistenceRulesGroup")));
         list.add(new CatalogEntry(Kind.GROUP,
                 "io.github.milczekt1.corral.groups.SpringRulesGroup",
                 null,
-                Preselection.IF_PRESENT,
-                List.of("org.springframework:spring-context"),
                 List.of(
                     "corral.spring.no-field-injection",
                     "corral.spring.no-setter-injection",
@@ -404,16 +385,12 @@ final class Catalog {
         list.add(new CatalogEntry(Kind.GROUP,
                 "io.github.milczekt1.corral.groups.SecurityRulesGroup",
                 null,
-                Preselection.ALWAYS,
-                List.of(),
                 List.of("corral.security.no-jdbc-statement"),
                 List.of(),
                 Canaries.of("SecurityRulesGroup")));
         list.add(new CatalogEntry(Kind.GROUP,
                 "io.github.milczekt1.corral.groups.JavaCorrectnessRulesGroup",
                 null,
-                Preselection.ALWAYS,
-                List.of(),
                 List.of(
                     "corral.java.no-bigdecimal-double-constructor",
                     "corral.java.public-static-fields-must-be-final",
@@ -426,8 +403,6 @@ final class Catalog {
         list.add(new CatalogEntry(Kind.GROUP,
                 "io.github.milczekt1.corral.groups.ConcurrencyRulesGroup",
                 null,
-                Preselection.ALWAYS,
-                List.of(),
                 List.of(
                     "corral.concurrency.no-object-monitor-methods",
                     "corral.concurrency.no-manual-thread-creation"),
@@ -436,184 +411,138 @@ final class Catalog {
         list.add(new CatalogEntry(Kind.GROUP,
                 "io.github.milczekt1.corral.groups.experimental.ExceptionRulesGroup",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.exception.no-generic-exception-thrown"),
                 List.of(),
                 Canaries.of("ExceptionRulesGroup")));
         list.add(new CatalogEntry(Kind.GROUP,
                 "io.github.milczekt1.corral.groups.experimental.JacksonRulesGroup",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.jackson.static-object-mapper-must-be-final"),
                 List.of(),
                 Canaries.of("JacksonRulesGroup")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.testing.nomutablestaticstate.NoMutableStaticStateRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.test.no-mutable-static-state"),
                 List.of(),
                 Canaries.of("NoMutableStaticStateRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.dependencies.nojavax.NoJavaxRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.dependencies.no-javax"),
                 List.of(),
                 Canaries.of("NoJavaxRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.java.nointernalapi.NoInternalApiRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.java.no-internal-api"),
                 List.of(),
                 Canaries.of("NoInternalApiRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.java.nolegacydateapi.NoLegacyDateApiRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.java.no-legacy-date-api"),
                 List.of(),
                 Canaries.of("NoLegacyDateApiRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.java.nolegacysynchronizedcollections.NoLegacySynchronizedCollectionsRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.java.no-legacy-synchronized-collections"),
                 List.of(),
                 Canaries.of("NoLegacySynchronizedCollectionsRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.java.nooptionalfields.NoOptionalFieldsRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.java.no-optional-fields"),
                 List.of(),
                 Canaries.of("NoOptionalFieldsRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.java.nooptionalmethodparameters.NoOptionalMethodParametersRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.java.no-optional-method-parameters"),
                 List.of(),
                 Canaries.of("NoOptionalMethodParametersRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.java.serializablemustdeclareserialversionuid.SerializableMustDeclareSerialVersionUidRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.java.serializable-must-declare-serial-version-uid"),
                 List.of(),
                 Canaries.of("SerializableMustDeclareSerialVersionUidRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.testing.nolegacymockbeanandspybean.NoLegacyMockBeanAndSpyBeanRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.test.spring.no-legacy-mockbean-and-spybean"),
                 List.of(),
                 Canaries.of("NoLegacyMockBeanAndSpyBeanRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.spring.novalueonfield.NoValueOnFieldRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.spring.no-value-on-field"),
                 List.of(),
                 Canaries.of("NoValueOnFieldRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.spring.norepositoryincontroller.NoRepositoryInControllerRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.spring.no-repository-in-controller"),
                 List.of(),
                 Canaries.of("NoRepositoryInControllerRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.spring.notransactionalincontroller.NoTransactionalInControllerRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.spring.no-transactional-in-controller"),
                 List.of(),
                 Canaries.of("NoTransactionalInControllerRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.concurrency.nofuturegetwithouttimeout.NoFutureGetWithoutTimeoutRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.concurrency.no-future-get-without-timeout"),
                 List.of(),
                 Canaries.of("NoFutureGetWithoutTimeoutRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.naming.lowercasepackages.LowercasePackagesRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.naming.packages-must-be-lowercase"),
                 List.of(),
                 Canaries.of("LowercasePackagesRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.jackson.noannotationsonentity.NoAnnotationsOnEntityRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.jackson.no-annotations-on-entity"),
                 List.of(),
                 Canaries.of("NoAnnotationsOnEntityRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.layering.notestlibrariesinproduction.NoTestLibrariesInProductionRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.layering.no-test-libraries-in-production"),
                 List.of(),
                 Canaries.of("NoTestLibrariesInProductionRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.jakarta.noeagertooneassociation.NoEagerToOneAssociationRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.jakarta.no-eager-to-one-association"),
                 List.of(),
                 Canaries.of("NoEagerToOneAssociationRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.jakarta.noeagercollection.NoEagerCollectionRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.jakarta.no-eager-collection"),
                 List.of(),
                 Canaries.of("NoEagerCollectionRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.shedlock.nolocknameover64chars.NoLockNameOver64CharsRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.shedlock.no-lock-name-over-64-chars"),
                 List.of(),
                 Canaries.of("NoLockNameOver64CharsRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.spring.configurationpropertiesmustuseprojectprefix.ConfigurationPropertiesMustUseProjectPrefixRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.spring.configuration-properties-must-use-project-prefix"),
                 List.of("corral.property-prefix"),
                 Canaries.of("ConfigurationPropertiesMustUseProjectPrefixRule")));
         list.add(new CatalogEntry(Kind.STANDALONE,
                 "io.github.milczekt1.corral.rules.testing.testclassnamingconvention.TestClassNamingConventionRule",
                 null,
-                Preselection.NEVER,
-                List.of(),
                 List.of("corral.test.class-names-must-end-with-test-or-it"),
                 List.of(),
                 Canaries.of("TestClassNamingConventionRule")));
@@ -1466,7 +1395,7 @@ final class Versions {
         }
         if (below(CorralSetup.VERSION, corralVersion)) {
             return Optional.of("Corral " + corralVersion + " is newer than this plugin's " + CorralSetup.VERSION
-                    + "; update the plugin: /plugin marketplace update corral");
+                    + "; " + CorralSetup.UPDATE_PLUGIN);
         }
         return Optional.empty();
     }
@@ -3957,10 +3886,7 @@ final class BuildChecks {
         if (!Files.isDirectory(module.dir().resolve(canary.sourceSet().javaDir()))) {
             return Optional.of("Kotlin-only sources");
         }
-        List<String> missing = canary.requires().stream()
-                .filter(key -> canary.sourceSet() == SourceSet.MAIN ? !classpath.mainCompileHas(key)
-                        : !classpath.testCompileHas(key))
-                .toList();
+        List<String> missing = canary.missing(classpath);
         if (!missing.isEmpty()) {
             return Optional.of("missing " + String.join(", ", missing));
         }
@@ -4707,7 +4633,33 @@ final class Configure {
         changes.shadows().forEach(out::println);
         changes.moves().forEach(move -> out.println("moved: " + move.module().name() + " "
                 + repo.relative(move.from()) + " -> " + repo.relative(move.to())));
+        unprovable(selection, modules, query).forEach(out::println);
         return 0;
+    }
+
+    /** Do not refuse these entries: a rule can apply where its canary cannot be planted, as on Jackson 3 code. */
+    private static List<String> unprovable(List<CatalogEntry> selection, List<Module> modules, ClasspathQuery query) {
+        List<String> notes = new ArrayList<>();
+        for (CatalogEntry entry : selection) {
+            Canary canary = entry.canary();
+            if (canary == null || canary.requires().isEmpty()) {
+                continue;
+            }
+            List<List<String>> missingByModule = modules.stream()
+                    .map(module -> canary.missing(query.byModule().getOrDefault(module.name(), ModuleClasspath.EMPTY)))
+                    .toList();
+            if (missingByModule.stream().noneMatch(List::isEmpty)) {
+                List<String> missingEverywhere = canary.requires().stream()
+                        .filter(key -> missingByModule.stream().allMatch(missing -> missing.contains(key)))
+                        .toList();
+                String libraries = missingEverywhere.isEmpty()
+                        ? String.join(" and ", canary.requires()) + " together"
+                        : String.join(", ", missingEverywhere);
+                notes.add("note: setup cannot prove " + entry.simpleName() + " fires here: its check plants code that"
+                        + " uses " + libraries + ", which no module's build has");
+            }
+        }
+        return notes;
     }
 
     private static <T> PerModule<T> perModule(Args args, Repo repo, String option, Function<String, T> parse) {
@@ -5006,17 +4958,24 @@ final class Configure {
         for (String value : args.options("select")) {
             for (String name : value.split(",")) {
                 if (!name.isBlank()) {
-                    names.add(name.strip());
+                    names.add(standaloneById(name.strip()));
                 }
             }
         }
         if (names.isEmpty()) {
-            throw new SetupException("--select <Name,...> is required; run 'catalog' for the names");
+            if (!args.options("select").isEmpty()) {
+                throw new SetupException("--select names nothing; leave it out to wire " + Catalog.FIRST_ENTRY);
+            }
+            return List.of(Catalog.named(Catalog.FIRST_ENTRY));
         }
         for (String name : names) {
             if (Catalog.entries().stream().noneMatch(entry -> entry.simpleName().equals(name))) {
-                throw new SetupException("--select names an unknown rule or group: " + name
-                        + "; run 'catalog' for the names");
+                Optional<CatalogEntry> group = Catalog.entries().stream()
+                        .filter(entry -> entry.kind() == Kind.GROUP && entry.ruleIds().contains(name))
+                        .min(Comparator.comparingInt(entry -> entry.ruleIds().size()));
+                throw new SetupException(group.isPresent()
+                        ? "--select names " + name + ", a rule of " + group.get().simpleName() + "; select the group"
+                        : "--select names an unknown rule or group: " + name + "; run 'catalog' for the names");
             }
         }
         List<CatalogEntry> selected = Catalog.entries().stream()
@@ -5030,6 +4989,15 @@ final class Configure {
             }
         }
         return selected;
+    }
+
+    /** A standalone rule's id names its entry; any other name is returned as it is. */
+    private static String standaloneById(String name) {
+        return Catalog.entries().stream()
+                .filter(entry -> entry.kind() == Kind.STANDALONE && entry.ruleIds().contains(name))
+                .map(CatalogEntry::simpleName)
+                .findFirst()
+                .orElse(name);
     }
 
     private static String prefix(Args args, List<CatalogEntry> selection) {
@@ -5626,20 +5594,6 @@ final class Reports {
                 .toList();
     }
 
-    /** {@code leading} reasons come first, then why the test left no store, then the build failure. */
-    static String noStoreReason(Repo repo, Module module, String testClass, String testLabel, BuildResult result,
-            List<Failure> failures, List<String> leading) {
-        List<String> reasons = new ArrayList<>(leading);
-        if (read(repo, module, testClass).isEmpty()) {
-            reasons.add("the " + testLabel + " did not run");
-        } else {
-            reasons.add(failures.isEmpty() ? "the " + testLabel + " wrote no store"
-                    : "failed: " + failures.get(0).firstLine());
-        }
-        result.failure().ifPresent(reasons::add);
-        return String.join("; ", reasons);
-    }
-
     static Optional<String> notRun(Repo repo, ArchitectureTest test) {
         Optional<TestClassResult> report = Reports.read(repo, test.module(), test.className());
         if (report.isEmpty() || report.get().tests() < 1) {
@@ -5778,146 +5732,6 @@ final class Reports {
     }
 }
 
-final class DryRun {
-
-    private static final String PACKAGE = "corralsetup.dryrun";
-    private static final String TEST_NAME = "CorralSetupDryRunTest";
-    private static final String TEST_CLASS = PACKAGE + "." + TEST_NAME;
-    static final String STORE_DIR = "corral-setup-dry-run";
-    private static final String TEST_NAME_SEPARATOR = " > ";
-    private static final String CORRAL_RULES = "io.github.milczekt1:corral-rules";
-
-    private DryRun() {
-    }
-
-    static int run(Args args, PrintStream out) {
-        Marker.refuseLeftovers(args.repo());
-        Repo repo = Repo.load(args.repo(), args.option("build"));
-        List<Module> modules = repo.modulesWithCode();
-        if (modules.isEmpty()) {
-            throw new SetupException("no module with main code to run the rules on");
-        }
-        ClasspathQuery query = Build.compileAndQuery(repo);
-        Optional<String> queryFailure = query.result().failure();
-        if (queryFailure.isPresent()) {
-            out.println("failed: " + queryFailure.get() + " before the dry run; run detect for the errors");
-            out.println("log: " + query.result().log());
-            return 1;
-        }
-        String storePath = (repo.tool() == BuildTool.MAVEN ? "target/" : "build/") + STORE_DIR;
-        List<CatalogEntry> wired = Catalog.entries().stream()
-                .filter(entry -> entry.nestedIn() == null && entry.requiredSettings().isEmpty()).toList();
-        Map<Module, Map<String, Integer>> stores = new LinkedHashMap<>();
-        Map<Module, String> missing = new LinkedHashMap<>();
-        List<Reports.Failure> failures = new ArrayList<>();
-        BuildResult result;
-        try {
-            try (TemporaryFiles files = new TemporaryFiles(repo)) {
-                for (Module module : modules) {
-                    Trial.discard(repo, module, storePath, TEST_CLASS);
-                    files.write(module, SourceSet.TEST, TEST_CLASS.replace('.', '/') + ".java", source(wired));
-                }
-                result = Build.runTestsWithTemporaryFiles(repo, List.of(TEST_CLASS), Trial.throwawayStore(storePath));
-            }
-            for (Module module : modules) {
-                List<Reports.Failure> own = Reports.failures(repo, module, TEST_CLASS);
-                failures.addAll(own);
-                Optional<Map<String, Integer>> store = Store.count(module.dir().resolve(storePath));
-                if (store.isPresent()) {
-                    stores.put(module, store.get());
-                } else {
-                    missing.put(module, noStoreReason(repo, module, query, result, own));
-                }
-            }
-        } finally {
-            for (Module module : modules) {
-                Trial.discard(repo, module, storePath, TEST_CLASS);
-            }
-        }
-        List<String> withoutStore = missing.keySet().stream().map(Module::name).toList();
-        for (CatalogEntry entry : Catalog.entries()) {
-            out.println(line(entry, preselected(entry, query),
-                    violations(entry, modules, stores, withoutStore, failures)));
-        }
-        missing.forEach((module, reason) -> out.println("no-store: " + module.name() + " (" + reason + ")"));
-        out.println("log: " + result.log());
-        return missing.isEmpty() ? 0 : 1;
-    }
-
-    private static String noStoreReason(Repo repo, Module module, ClasspathQuery query, BuildResult result,
-            List<Reports.Failure> failures) {
-        ModuleClasspath classpath = query.byModule().get(module.name());
-        List<String> leading = classpath != null && !classpath.testCompileHas(CORRAL_RULES)
-                ? List.of(CORRAL_RULES + " is not on its test classpath") : List.of();
-        return Reports.noStoreReason(repo, module, TEST_CLASS, "dry-run test", result, failures, leading);
-    }
-
-    private static String source(List<CatalogEntry> wired) {
-        StringBuilder text = new StringBuilder("package " + PACKAGE + ";\n\n"
-                + "import com.tngtech.archunit.junit.AnalyzeClasses;\n"
-                + "import com.tngtech.archunit.junit.ArchTest;\n"
-                + "import com.tngtech.archunit.junit.ArchTests;\n"
-                + "import io.github.milczekt1.corral.scope.CurrentModuleLocations;\n\n"
-                + "@AnalyzeClasses(locations = CurrentModuleLocations.class)\n"
-                + "class " + TEST_NAME + " {\n");
-        for (CatalogEntry entry : wired) {
-            String name = entry.simpleName();
-            text.append("\n    @ArchTest\n    static final ArchTests ")
-                    .append(Character.toLowerCase(name.charAt(0))).append(name.substring(1))
-                    .append(" = ArchTests.in(").append(entry.className()).append(".class);\n");
-        }
-        return text.append("}\n").toString();
-    }
-
-    private static boolean preselected(CatalogEntry entry, ClasspathQuery query) {
-        return switch (entry.preselection()) {
-            case ALWAYS -> !entry.experimental();
-            case NEVER -> false;
-            case IF_PRESENT -> !entry.experimental() && query.byModule().values().stream().anyMatch(classpath ->
-                    entry.preselectCoordinates().stream().anyMatch(classpath::testCompileHas));
-        };
-    }
-
-    private static String violations(CatalogEntry entry, List<Module> modules, Map<Module, Map<String, Integer>> stores,
-            List<String> withoutStore, List<Reports.Failure> failures) {
-        if (!entry.requiredSettings().isEmpty()) {
-            return "unknown (needs " + String.join(", ", entry.requiredSettings()) + ")";
-        }
-        for (Reports.Failure failure : failures) {
-            if (List.of(failure.testName().split(TEST_NAME_SEPARATOR)).contains(entry.simpleName())) {
-                return "unknown (failed: " + failure.firstLine() + ")";
-            }
-        }
-        if (!withoutStore.isEmpty()) {
-            return "unknown (no store: " + String.join(", ", withoutStore) + ")";
-        }
-        int total = 0;
-        List<String> perModule = new ArrayList<>();
-        for (Module module : modules) {
-            Map<String, Integer> store = stores.get(module);
-            int count = entry.ruleIds().stream().mapToInt(id -> store.getOrDefault(id, 0)).sum();
-            if (count > 0) {
-                total += count;
-                perModule.add(module.name() + "=" + count);
-            }
-        }
-        return total + (perModule.isEmpty() ? "" : " (" + String.join(" ", perModule) + ")");
-    }
-
-    private static String line(CatalogEntry entry, boolean preselected, String violations) {
-        StringBuilder line = new StringBuilder(entry.kind() == Kind.GROUP ? "group " : "standalone ")
-                .append(entry.simpleName());
-        if (entry.experimental()) {
-            line.append(" experimental");
-        }
-        if (entry.nestedIn() != null) {
-            line.append(" in ").append(entry.nestedIn().substring(entry.nestedIn().lastIndexOf('.') + 1));
-        }
-        return line.append(preselected ? " preselected" : " not-preselected").append(" violations=").append(violations)
-                .toString();
-    }
-}
-
 record RuleClass(String name, Optional<Path> source) {
 
     static RuleClass find(Repo repo, String name, String command) {
@@ -6027,7 +5841,7 @@ final class Trial {
                 + "}\n";
     }
 
-    static Map<String, String> throwawayStore(String storePath) {
+    private static Map<String, String> throwawayStore(String storePath) {
         Map<String, String> properties = new LinkedHashMap<>();
         properties.put("archunit.freeze.store.default.path", storePath);
         properties.put("archunit.freeze.store.default.allowStoreCreation", "true");
@@ -6045,7 +5859,7 @@ final class Trial {
         try {
             try (TemporaryFiles files = new TemporaryFiles(repo)) {
                 for (Module module : modules) {
-                    discard(repo, module, storePath, TEST_CLASS);
+                    discard(repo, module, storePath);
                     files.write(module, SourceSet.TEST, TEST_CLASS.replace('.', '/') + ".java", testSource(rule));
                     for (Example example : examples.getOrDefault(module, List.of())) {
                         files.write(module, example.set(), example.path(), example.content());
@@ -6060,20 +5874,30 @@ final class Trial {
                 if (store.isPresent()) {
                     stores.put(module, withoutTrialTest(store.get()));
                 } else {
-                    noStore.put(module, Reports.noStoreReason(repo, module, TEST_CLASS, "trial test", result, own,
-                            List.of()));
+                    noStore.put(module, noStoreReason(repo, module, result, own));
                 }
             }
         } finally {
             for (Module module : modules) {
-                discard(repo, module, storePath, TEST_CLASS);
+                discard(repo, module, storePath);
             }
         }
         return new Outcome(result, stores, noStore, failures);
     }
 
-    static void discard(Repo repo, Module module, String storePath, String testClass) {
-        Reports.delete(repo, module, testClass);
+    private static String noStoreReason(Repo repo, Module module, BuildResult result, List<Reports.Failure> own) {
+        List<String> reasons = new ArrayList<>();
+        if (Reports.read(repo, module, TEST_CLASS).isEmpty()) {
+            reasons.add("the trial test did not run");
+        } else {
+            reasons.add(own.isEmpty() ? "the trial test wrote no store" : "failed: " + own.get(0).firstLine());
+        }
+        result.failure().ifPresent(reasons::add);
+        return String.join("; ", reasons);
+    }
+
+    private static void discard(Repo repo, Module module, String storePath) {
+        Reports.delete(repo, module, TEST_CLASS);
         Path store = module.dir().resolve(storePath);
         if (!Files.exists(store)) {
             return;
@@ -6469,7 +6293,8 @@ final class Seed {
 final class Clean {
 
     private static final Set<String> OUTPUT_DIRECTORIES = Set.of("target", "build");
-    private static final List<String> THROWAWAY_STORES = List.of(Trial.STORE_DIR, DryRun.STORE_DIR);
+    private static final String DRY_RUN_STORE_BEFORE_0_7_4 = "corral-setup-dry-run";
+    private static final List<String> THROWAWAY_STORES = List.of(Trial.STORE_DIR, DRY_RUN_STORE_BEFORE_0_7_4);
 
     private Clean() {
     }
@@ -7174,7 +6999,7 @@ final class UpgradeVersions {
             if (Versions.below(pluginVersion, entry.getValue())) {
                 return Optional.of("Corral " + entry.getValue() + " in " + entry.getKey()
                         + " is newer than this plugin's " + pluginVersion
-                        + "; update the plugin: /plugin marketplace update corral");
+                        + "; " + CorralSetup.UPDATE_PLUGIN);
             }
         }
         if (from(corralByModule, pluginVersion).isEmpty()) {

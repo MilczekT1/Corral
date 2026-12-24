@@ -38,11 +38,12 @@ class PluginManifestTest {
     }
 
     @Test
-    void versionCommandPrintsTheVersionAndDocsUrl() {
+    void versionCommandPrintsTheVersionDocsUrlAndFirstEntry() {
         SetupProgram.Result result = SetupProgram.run("version");
 
         assertThat(result.exitCode()).isZero();
-        assertThat(result.lines()).containsExactly("version: " + VERSION, "docs: " + expectedDocs(VERSION));
+        assertThat(result.lines()).containsExactly("version: " + VERSION, "docs: " + expectedDocs(VERSION),
+                "first-entry: LoggingRulesGroup");
     }
 
     @Test
@@ -170,6 +171,27 @@ class PluginManifestTest {
     @Test
     void agentPinsNoModel() throws IOException {
         assertThat(frontmatter(AGENT)).doesNotContainPattern("(?m)^model:");
+    }
+
+    @Test
+    void setupSkillNamesNoRemovedCommand() throws IOException {
+        String skill = Files.readString(SETUP_SKILL);
+
+        assertThat(skill).doesNotContainPattern("(?<!rule-)dry-run").doesNotContain("preselect");
+    }
+
+    @ParameterizedTest
+    @MethodSource("instructionFiles")
+    void stepReferencesIntoTheSetupSkillNameTheirHeading(Path file) throws IOException {
+        String setup = Files.readString(SETUP_SKILL);
+        Matcher reference = Pattern.compile("`\\.\\./setup/SKILL\\.md` steps? (\\d+)(?: \\(([^)]+)\\))?")
+                .matcher(Files.readString(file));
+
+        while (reference.find()) {
+            assertThat(reference.group(2)).as(file + ": " + reference.group() + " names no heading").isNotNull();
+            assertThat(setup).as(file + " refers to setup step " + reference.group(1) + " (" + reference.group(2) + ")")
+                    .containsPattern("(?m)^## " + reference.group(1) + "\\. " + Pattern.quote(reference.group(2)) + "$");
+        }
     }
 
     static Stream<Path> instructionFiles() {

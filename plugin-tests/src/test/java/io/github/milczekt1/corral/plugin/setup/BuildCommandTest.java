@@ -46,13 +46,16 @@ class BuildCommandTest {
     }
 
     @Test
-    void dryRunSkipsTheLintersAndSeedRunsThem() {
+    void ruleDryRunSkipsTheLintersAndSeedRunsThem() {
         Path repo = withEchoingWrapper("maven-shared");
 
-        Result dryRun = SetupProgram.run("dry-run", repo.toString());
+        Result ruleDryRun = SetupProgram.run("rule-dry-run", repo.toString(), "--rule",
+                "io.github.milczekt1.corral.groups.LoggingRulesGroup");
         Result seed = SetupProgram.run("seed", repo.toString());
 
-        assertThat(builds(dryRun)).as(dryRun.output()).singleElement(list(String.class)).contains(LINT_SKIPS);
+        List<List<String>> trialBuilds = builds(ruleDryRun);
+        assertThat(trialBuilds).as(ruleDryRun.output()).isNotEmpty();
+        assertThat(trialBuilds.get(trialBuilds.size() - 1)).contains(LINT_SKIPS);
         assertThat(builds(seed)).as(seed.output()).singleElement(list(String.class)).doesNotContain(LINT_SKIPS);
     }
 

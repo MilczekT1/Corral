@@ -253,7 +253,7 @@ A team's rule goes in one of two places. Steps 1 to 3 and 5 apply to both, and s
 
 **A module rule** governs one module. Its class lives in that module's test sources, and only that module's architecture test wires it. `CurrentModuleLocations` scans that module's own output, so nothing else is checked. It has no committed examples. The class is scanned with the module's tests, so a predicate that matches the rule class itself records the rule as its own debt. A class literal of a forbidden type is the usual cause: name the types as strings.
 
-**A shared rule** lives in the main sources of the rules module, the shared module `setup` creates (`architecture-rules` by default). Every module that wires it gets a store entry, like any new rule. Its examples are test classes in a `fixtures` package beside its test, checked by a plain JUnit test against `DEFINITION`. Nothing scans the rules module, so the examples are never flagged.
+**A shared rule** lives in the main sources of the rules module, a module whose main code uses ArchUnit or Corral; the plugin's `enforce` skill adds one, `architecture-rules` by default, the first time a team rule is shared. Every module that wires it gets a store entry, like any new rule. Its examples are test classes in a `fixtures` package beside its test, checked by a plain JUnit test against `DEFINITION`. Nothing scans the rules module, so the examples are never flagged.
 
 ```java
 @Test

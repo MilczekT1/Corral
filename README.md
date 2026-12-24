@@ -187,7 +187,9 @@ the build.
 
 ## Using Corral with a coding agent
 
-The `setup` skill adds Corral to a Maven or Gradle repository and proves the result enforces its rules.
+The `setup` skill adds Corral to a Maven or Gradle repository with one rule group or rule,
+`LoggingRulesGroup` unless you pick another, and proves the result enforces it; add more rules later
+with `enforce` or by asking your agent.
 The `enforce` skill turns a behaviour your team wants into a rule, proven to fire, with its debt frozen.
 The `upgrade` skill raises your Corral version in one commit, re-freezing only what the release changed.
 The `reduce-debt` skill pays down one rule's frozen debt and proves the freeze store only shrank.
@@ -200,6 +202,17 @@ The `reduce-debt` skill pays down one rule's frozen debt and proves the freeze s
 Then ask the agent to set up Corral. For other agents that read `SKILL.md` folders, copy
 `plugins/corral/skills` whole, since the skills share one program, and `plugins/corral/agents` beside it,
 from the release tag of the Corral version you depend on.
+
+The plugin does not update itself: Claude Code auto-updates only its official marketplaces. Turn
+auto-update on in `/plugin`, on the **Marketplaces** tab, by selecting `corral`, or update by hand:
+
+```text
+claude plugin marketplace update corral
+claude plugin update corral@corral
+```
+
+`/plugin marketplace update corral` alone refreshes the list and leaves the installed plugin as it
+was. Run `/reload-plugins` to load the new version in an open session.
 
 ## Break it yourself
 
