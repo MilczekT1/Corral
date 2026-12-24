@@ -119,9 +119,10 @@ pass the build; upgrade it to 3.5.4 or later.
 ```
 
 Setup adds the dependency, wires one rule group, `LoggingRulesGroup` unless you pick another, freezes
-today's violations as debt, adds the CI check to a GitHub Actions workflow, and proves the result
-enforces the rules. More rules come later. [Using Corral with a coding agent](#using-corral-with-a-coding-agent)
-covers the other skills and updating the plugin.
+today's violations as debt, and adds the CI check to a GitHub Actions build job, or prints it for
+another CI. Then it checks that the rules are enforced and reports anything it cannot verify. More
+rules come later. [Using Corral with a coding agent](#using-corral-with-a-coding-agent) covers the
+other skills and updating the plugin.
 
 **By hand,** in four steps:
 
