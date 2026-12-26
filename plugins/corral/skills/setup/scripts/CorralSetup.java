@@ -7788,7 +7788,7 @@ final class RenameCheck {
             }
             failures.add("failed: " + RenameIds.where(store) + " " + to + (readers.contains(UnclaimedId.MAYBE_HIDDEN)
                     ? " may be in the freeze store with no rule running it: the build's warning lists only five of"
-                    + " the entries no rule claims; delete the others, as the warning says, then run rename-check again"
+                    + " the entries no rule claims; remove those leftovers in a commit of their own before the rename"
                     : " is in the freeze store but no rule runs it in this module"));
         });
         return failures;
