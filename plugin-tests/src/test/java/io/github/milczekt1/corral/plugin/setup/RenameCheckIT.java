@@ -21,6 +21,9 @@ class RenameCheckIT {
     private static final String MODULE_RULE = "core/src/test/java/com/acme/core/architecture/NoImplSuffixRule.java";
     private static final String CORE_TEST = "core/src/test/java/com/acme/core/architecture/ArchitectureTest.java";
     private static final String APP_TEST = "app/src/test/java/com/acme/app/architecture/ArchitectureTest.java";
+    private static final String SHARED_NAMESAKE =
+            "architecture-rules/src/main/java/com/acme/architecture/naming/NoSystemOutRule.java";
+    private static final String CATALOG_NAMESAKE = "io.github.milczekt1.corral.rules.logging.nosystemout.NoSystemOutRule";
     private static final String MODULE_RULE_TEST =
             "core/src/test/java/com/acme/core/architecture/NoImplSuffixRuleTest.java";
     private static final String OLD_ID = "acme.no-impl-suffix";
@@ -35,14 +38,19 @@ class RenameCheckIT {
     }
 
     private static Path mavenRepo(String definition) {
+        return mavenRepo(definition, "NoImplSuffixRule");
+    }
+
+    private static Path mavenRepo(String definition, String ruleClass) {
         Path repo = FixtureRepo.copy("maven-shared");
-        FixtureRepo.write(repo.resolve(SHARED_RULE),
-                TeamRule.source(SHARED_PACKAGE, "NoImplSuffixRule", OLD_ID, definition));
+        FixtureRepo.write(repo.resolve("architecture-rules/src/main/java/com/acme/architecture/naming/" + ruleClass + ".java"),
+                TeamRule.source(SHARED_PACKAGE, ruleClass, OLD_ID, definition));
         for (String test : new String[] {CORE_TEST, APP_TEST}) {
             FixtureRepo.edit(repo.resolve(test), text -> text
                     .replace("import com.tngtech.archunit.junit.AnalyzeClasses;",
-                            "import " + SHARED_PACKAGE + ".NoImplSuffixRule;\nimport com.tngtech.archunit.junit.AnalyzeClasses;")
-                    .replace("class ArchitectureTest {\n", "class ArchitectureTest {\n" + NAMING_FIELD));
+                            "import " + SHARED_PACKAGE + "." + ruleClass + ";\nimport com.tngtech.archunit.junit.AnalyzeClasses;")
+                    .replace("class ArchitectureTest {\n", "class ArchitectureTest {\n"
+                            + NAMING_FIELD.replace("NoImplSuffixRule", ruleClass)));
         }
         return seeded(repo);
     }
@@ -64,7 +72,7 @@ class RenameCheckIT {
     }
 
     private static void rename(Path repo) {
-        for (String file : List.of(MODULE_RULE, MODULE_RULE_TEST, SHARED_RULE)) {
+        for (String file : List.of(MODULE_RULE, MODULE_RULE_TEST, SHARED_RULE, SHARED_NAMESAKE)) {
             if (Files.exists(repo.resolve(file))) {
                 FixtureRepo.edit(repo.resolve(file), text -> text.replace("\"" + OLD_ID + "\"", "\"" + NEW_ID + "\""));
             }
@@ -141,6 +149,20 @@ class RenameCheckIT {
         rename(repo);
 
         assertUnwired(check(repo), "app", "app/archunit_store");
+    }
+
+    @Test
+    void mavenCatalogNamesakeDoesNotProveTheTeamRule() {
+        Path repo = mavenRepo(DEFINITION, "NoSystemOutRule");
+        rename(repo);
+        FixtureRepo.edit(repo.resolve(APP_TEST), text -> text.replace("import " + SHARED_PACKAGE + ".NoSystemOutRule;",
+                "import " + CATALOG_NAMESAKE + ";"));
+
+        Result result = check(repo);
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
+        assertThat(result.lines()).contains("failed: app app/archunit_store " + NEW_ID + " is in the freeze store but no"
+                + " test case of this module ran NoSystemOutRule; wire the rule with ArchTests.in(NoSystemOutRule.class)");
     }
 
     @Test

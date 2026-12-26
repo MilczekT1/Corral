@@ -161,9 +161,10 @@ On exit 2 it wrote nothing, except after a `cannot finish the rename` line (belo
 line:
 
 - `<path> changed since HEAD; commit it first, or, if a rename-rule run stopped part-way, run:
-  <commands>`: a store or `corral.properties` changed after step 2. When an earlier `rename-rule` was
-  interrupted, run the commands, which also delete a file it left behind, then step 8 again. Otherwise
-  report the line and end;
+  <commands>`: a store, a file in a store directory, or a `corral.properties` changed after step 2.
+  There is one such line for each file. When an earlier `rename-rule` was interrupted, run the commands
+  of every one of these lines, which also delete the files it left behind, then step 8 once. Otherwise
+  report the lines and end;
 - `--from and --to are both <id>; ...`, `--to: ...`, `<new-id> is already in the freeze store <path>`,
   `<new-id> is already excluded in <path>` or `<path>/<new-id> already exists`: the new id does not fit
   or is taken. Choose another

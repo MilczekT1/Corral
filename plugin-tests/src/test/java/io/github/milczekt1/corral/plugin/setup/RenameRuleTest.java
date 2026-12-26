@@ -1,6 +1,7 @@
 package io.github.milczekt1.corral.plugin.setup;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -98,16 +99,12 @@ class RenameRuleTest {
 
     @Test
     void reportsAnUnreadableStoreFile() throws Exception {
-        Path repo = coreStore();
-        Path stray = repo.resolve(CORE_STORE + "/stray");
-        Files.writeString(stray, "x\n");
+        Path store = Files.createTempDirectory("corral-store-");
+        Path stray = Files.writeString(store.resolve("stray"), "x\n");
         Files.setPosixFilePermissions(stray, Set.of());
 
-        SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
-
-        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
-        assertThat(result.output()).containsPattern("error: cannot read the freeze store .*/" + CORE_STORE + ": ");
-        assertThat(FixtureRepo.gitStatus(repo)).isEqualTo("?? " + CORE_STORE + "/stray\n");
+        assertThatThrownBy(() -> SetupProgram.call("StoreSnapshot", "of", new Class<?>[] {Path.class}, store))
+                .hasMessageContaining("cannot read the freeze store " + store + ": ");
     }
 
     @Test
@@ -134,6 +131,18 @@ class RenameRuleTest {
         FixtureRepo.write(repo.resolve(CORE_STORE + "/stored.rules"), "acme.z=acme.z\n");
         FixtureRepo.git(repo, "mv", CORE_STORE + "/acme.a", CORE_STORE + "/acme.z");
         FixtureRepo.git(repo, "reset", "-q");
+
+        SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("error: " + CORE_STORE + "/acme.z changed since HEAD; commit it first, or,"
+                + " if a rename-rule run stopped part-way, run: git -C ").contains("clean -fq -- '" + CORE_STORE + "/acme.z'");
+    }
+
+    @Test
+    void namesAFileAnInterruptedRecoveryLeftBehind() {
+        Path repo = coreStore();
+        FixtureRepo.write(repo.resolve(CORE_STORE + "/acme.z"), VIOLATIONS);
 
         SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
 

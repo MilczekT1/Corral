@@ -8,7 +8,6 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class RenameCheckTest {
@@ -71,46 +70,63 @@ class RenameCheckTest {
                 top, loaded, "acme.a", "acme.z");
     }
 
-    private static final Set<String> SOURCES = Set.of("ArchitectureRules", "TeamRules", "NoImplSuffixRule");
+    @SuppressWarnings("unchecked")
+    private static List<String> wiringClasses(String testCase, String testClass, String ruleClass) {
+        return (List<String>) SetupProgram.call("RenameCheck", "wiringClasses",
+                new Class<?>[] {String.class, String.class, String.class}, testCase, testClass, ruleClass);
+    }
 
-    private static boolean ranRule(List<String> testCases, String ruleClass) {
-        return (boolean) SetupProgram.call("RenameCheck", "ranRule",
-                new Class<?>[] {List.class, String.class, Set.class}, testCases, ruleClass, SOURCES);
+    private static boolean wires(String source, String rulePackage, String ruleClass) {
+        return (boolean) SetupProgram.call("RenameCheck", "wires",
+                new Class<?>[] {String.class, String.class, String.class}, source, rulePackage, ruleClass);
     }
 
     @Test
-    void ranRuleFindsTheRuleClassAmongATestCasesGroups() {
-        assertThat(ranRule(List.of("LoggingRulesGroup > NoSystemOutRule > rule", "NoImplSuffixRule > rule"),
-                "NoImplSuffixRule")).isTrue();
-        assertThat(ranRule(List.of("ArchitectureRules > TeamRules > NoImplSuffixRule > rule"), "NoImplSuffixRule"))
+    void wiringClassesNameTheClassBeforeTheRule() {
+        assertThat(wiringClasses("NoImplSuffixRule > rule", "com.acme.core.ArchitectureTest", "NoImplSuffixRule"))
+                .containsExactly("com.acme.core.ArchitectureTest");
+        assertThat(wiringClasses("ArchitectureRules > TeamRules > NoImplSuffixRule > rule", "com.acme.core.ArchitectureTest",
+                "NoImplSuffixRule")).containsExactly("TeamRules");
+    }
+
+    @Test
+    void wiringClassesNeedTheWholeClassName() {
+        assertThat(wiringClasses("NoImplSuffixRuleV2 > rule", "com.acme.core.ArchitectureTest", "NoImplSuffixRule"))
+                .isEmpty();
+    }
+
+    @Test
+    void wiresARuleOfItsOwnPackageOrAnImportedOne() {
+        assertThat(wires("package com.acme.a;\nclass T {}\n", "com.acme.a", "NoX")).isTrue();
+        assertThat(wires("package com.acme.t;\n\nimport com.acme.a.NoX;\n", "com.acme.a", "NoX")).isTrue();
+        assertThat(wires("package com.acme.t;\n\nimport com.acme.a.*;\n", "com.acme.a", "NoX")).isTrue();
+        assertThat(wires("package com.acme.t;\nclass T { Object o = com.acme.a.NoX.class; }\n", "com.acme.a", "NoX"))
                 .isTrue();
     }
 
     @Test
-    void ranRuleNeedsTheWholeClassName() {
-        assertThat(ranRule(List.of("NoImplSuffixRuleV2 > rule", "rule", "noImplSuffixRule"), "NoImplSuffixRule"))
-                .isFalse();
-    }
-
-    @Test
-    void ranRuleIgnoresAClassOfTheSameNameThatAJarWires() {
-        assertThat(ranRule(List.of("LoggingRulesGroup > NoImplSuffixRule > rule"), "NoImplSuffixRule")).isFalse();
+    void doesNotWireANamesakeFromAnotherPackage() {
+        assertThat(wires("package com.acme.a;\n\nimport io.github.x.NoX;\n", "com.acme.a", "NoX")).isFalse();
+        assertThat(wires("package com.acme.t;\nclass T {}\n", "com.acme.a", "NoX")).isFalse();
     }
 
     @Test
     @SuppressWarnings("unchecked")
-    void testCaseNamesLeaveOutTheClassname() {
+    void testCasesNameTheirSuitesTestClass() {
         Path repo = repo();
         FixtureRepo.write(repo.resolve("core/target/surefire-reports/TEST-com.acme.core.architecture.ArchitectureTest.xml"),
                 "<testsuite name=\"com.acme.core.architecture.ArchitectureTest\"><testcase name=\"LoggingRulesGroup &gt;"
-                        + " NoSystemOutRule &gt; rule\" classname=\"com.acme.core.architecture.ArchitectureTest\"/></testsuite>\n");
+                        + " NoSystemOutRule &gt; rule\" classname=\"ArchitectureTest\"/></testsuite>\n");
         Object loaded = SetupProgram.call("Repo", "load", new Class<?>[] {Path.class, String.class}, repo, null);
         Object core = ((List<Object>) SetupProgram.component(loaded, "modules")).stream()
                 .filter(module -> SetupProgram.component(module, "name").equals("core")).findFirst().orElseThrow();
 
-        assertThat((List<String>) SetupProgram.call("Reports", "testCaseNames",
-                new Class<?>[] {SetupProgram.type("Repo"), SetupProgram.type("Module")}, loaded, core))
-                .containsExactly("LoggingRulesGroup > NoSystemOutRule > rule");
+        List<Object> cases = (List<Object>) SetupProgram.call("Reports", "testCases",
+                new Class<?>[] {SetupProgram.type("Repo"), SetupProgram.type("Module")}, loaded, core);
+
+        assertThat(cases).hasSize(1);
+        assertThat(SetupProgram.component(cases.get(0), "name")).isEqualTo("LoggingRulesGroup > NoSystemOutRule > rule");
+        assertThat(SetupProgram.component(cases.get(0), "testClass")).isEqualTo("com.acme.core.architecture.ArchitectureTest");
     }
 
     @Test

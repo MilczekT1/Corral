@@ -5637,16 +5637,23 @@ final class Reports {
         deleteFiles(repo, allReports(repo, module));
     }
 
-    /** Each test case's name in the module's reports; ArchUnit names one {@code <class> > ... > <field>}. */
-    static List<String> testCaseNames(Repo repo, Module module) {
-        List<String> names = new ArrayList<>();
+    /**
+     * ArchUnit names a test case {@code <class> > ... > <field>}. {@code testClass} is the suite's, fully qualified:
+     * Surefire's {@code classname} attribute holds a simple name.
+     */
+    record ReportedCase(String name, String testClass) {
+    }
+
+    static List<ReportedCase> testCases(Repo repo, Module module) {
+        List<ReportedCase> cases = new ArrayList<>();
         for (Path report : allReports(repo, module)) {
             NodeList testcases = Xml.parse(report).getElementsByTagName("testcase");
             for (int i = 0; i < testcases.getLength(); i++) {
-                names.add(((Element) testcases.item(i)).getAttribute("name"));
+                Element testcase = (Element) testcases.item(i);
+                cases.add(new ReportedCase(testcase.getAttribute("name"), suite(testcase)));
             }
         }
-        return names;
+        return cases;
     }
 
     /** Each failure is named by its suite, then its test case: {@code <suite> > <test case>}. */
@@ -7630,12 +7637,14 @@ final class RenameMove {
         return files;
     }
 
-    /** The store and corral.properties files that differ from HEAD, in git's order. */
+    /** The store and corral.properties files, and any other file in a store directory, that differ from HEAD. */
     static List<String> changedStoreAndSettingsFiles(Path top, Repo repo) {
         List<String> changed = RepoGit.changedPaths(top);
         Set<String> owned = new HashSet<>(RepoGit.storeFiles(top, changed));
         repo.modules().forEach(module -> owned.add(RepoGit.relative(top, CorralSettings.file(module))));
-        return changed.stream().filter(owned::contains).toList();
+        Set<String> storeDirs = StoreDir.all(repo, top).stream().map(StoreDir::path).collect(Collectors.toSet());
+        return changed.stream().filter(path -> owned.contains(path)
+                || storeDirs.contains(path.contains("/") ? path.substring(0, path.lastIndexOf('/')) : ".")).toList();
     }
 }
 
@@ -7757,6 +7766,14 @@ final class RenameCheck {
 
     private static final Pattern ID_CALL = Pattern.compile("\\.id\\(\\s*\"([^\"]+)\"\\s*\\)");
     private static final String RULE_DOC_BUILDER = "RuleDoc.builder()";
+    private static final Pattern IMPORT = Pattern.compile("^\\s*import\\s+(?:static\\s+)?([\\w.]+?)(\\.\\*)?\\s*;?\\s*$",
+            Pattern.MULTILINE);
+
+    private record SourceFile(Path path, String packageName, String text) {
+    }
+
+    private record DeclaredRule(String packageName, String simpleName) {
+    }
 
     private RenameCheck() {
     }
@@ -7821,11 +7838,17 @@ final class RenameCheck {
         if (holding.isEmpty()) {
             return List.of();
         }
-        List<Path> sources = sourceFiles(repo.root());
-        Set<String> sourceClasses = sources.stream().map(file -> RepoGit.simpleName(file.getFileName().toString()))
-                .collect(Collectors.toSet());
-        List<String> ruleClasses = sources.stream().filter(file -> declaresRule(ModuleScan.read(file), to))
-                .map(file -> RepoGit.simpleName(file.getFileName().toString())).distinct().toList();
+        Map<String, List<SourceFile>> sources = new HashMap<>();
+        List<DeclaredRule> rules = new ArrayList<>();
+        for (Path file : sourceFiles(repo.root())) {
+            String text = ModuleScan.read(file);
+            String simpleName = RepoGit.simpleName(file.getFileName().toString());
+            SourceFile source = new SourceFile(file, packageOf(text), text);
+            sources.computeIfAbsent(simpleName, name -> new ArrayList<>()).add(source);
+            if (declaresRule(text, to)) {
+                rules.add(new DeclaredRule(source.packageName(), simpleName));
+            }
+        }
         Set<String> holdingPaths = holding.stream().map(StoreDir::path).collect(Collectors.toSet());
         EffectiveConfigs configs = EffectiveConfigs.of(query);
         List<String> failures = new ArrayList<>();
@@ -7834,8 +7857,8 @@ final class RenameCheck {
             try {
                 String store = RepoGit.relative(top, configs.of(module).storeDir());
                 if (holdingPaths.contains(store) && !run.contains(store)) {
-                    List<String> testCases = Reports.testCaseNames(repo, module);
-                    if (ruleClasses.stream().anyMatch(rule -> ranRule(testCases, rule, sourceClasses))) {
+                    List<Reports.ReportedCase> testCases = Reports.testCases(repo, module);
+                    if (rules.stream().anyMatch(rule -> ranRule(testCases, rule, sources, module))) {
                         run.add(store);
                     }
                 }
@@ -7843,7 +7866,7 @@ final class RenameCheck {
                 failures.add("failed: " + e.getMessage());
             }
         }
-        String rule = ruleClasses.isEmpty() ? "the rule" : ruleClasses.get(0);
+        String rule = rules.isEmpty() ? "the rule" : rules.get(0).simpleName();
         holding.stream().filter(store -> !run.contains(store.path())).forEach(store -> failures.add("failed: "
                 + store.labelAndPath() + " " + to + " is in the freeze store but no test case of this module ran "
                 + rule + "; wire the rule with ArchTests.in(" + rule + ".class)"));
@@ -7851,20 +7874,57 @@ final class RenameCheck {
     }
 
     /**
-     * Whether a test case ran {@code ruleClass}: a segment of its name is that class, and the class before it, which
-     * wires it, is one of {@code sourceClasses}, unless the test class itself wires it. Names carry no package: a
-     * catalog rule of the same name, wired by a catalog group, must not count.
+     * Whether a test case of {@code module} ran {@code rule}: a segment of its name is the rule's class, and the class
+     * that wires it there is a source of this repository that refers to the rule; the test class, when that is the
+     * wiring class, among the module's own sources. Names carry no package: a catalog rule of the same name must not
+     * count.
      */
-    static boolean ranRule(List<String> testCases, String ruleClass, Set<String> sourceClasses) {
-        for (String name : testCases) {
-            String[] segments = name.split(" > ");
-            for (int i = 0; i < segments.length; i++) {
-                if (segments[i].equals(ruleClass) && (i == 0 || sourceClasses.contains(segments[i - 1]))) {
-                    return true;
+    private static boolean ranRule(List<Reports.ReportedCase> testCases, DeclaredRule rule,
+            Map<String, List<SourceFile>> sources, Module module) {
+        for (Reports.ReportedCase testCase : testCases) {
+            for (String wiring : wiringClasses(testCase.name(), testCase.testClass(), rule.simpleName())) {
+                boolean testClass = wiring.equals(testCase.testClass());
+                int dot = wiring.lastIndexOf('.');
+                for (SourceFile source : sources.getOrDefault(wiring.substring(dot + 1), List.of())) {
+                    boolean place = !testClass || source.path().startsWith(module.dir())
+                            && source.packageName().equals(dot < 0 ? "" : wiring.substring(0, dot));
+                    if (place && wires(source.text(), rule.packageName(), rule.simpleName())) {
+                        return true;
+                    }
                 }
             }
         }
         return false;
+    }
+
+    /** The class that wires each run of {@code ruleClass} in a test case: the class named before it, or the test class. */
+    static List<String> wiringClasses(String testCase, String testClass, String ruleClass) {
+        String[] segments = testCase.split(" > ");
+        List<String> wiring = new ArrayList<>();
+        for (int i = 0; i < segments.length; i++) {
+            if (segments[i].equals(ruleClass)) {
+                wiring.add(i == 0 ? testClass : segments[i - 1]);
+            }
+        }
+        return wiring;
+    }
+
+    /** Whether {@code ruleClass} in {@code source} means the class in {@code rulePackage}, as Java resolves the name. */
+    static boolean wires(String source, String rulePackage, String ruleClass) {
+        boolean wildcard = false;
+        Matcher imports = IMPORT.matcher(source);
+        while (imports.find()) {
+            if (imports.group(2) == null && imports.group(1).endsWith("." + ruleClass)) {
+                return imports.group(1).equals(rulePackage + "." + ruleClass);
+            }
+            wildcard |= imports.group(2) != null && imports.group(1).equals(rulePackage);
+        }
+        return wildcard || rulePackage.equals(packageOf(source)) || source.contains(rulePackage + "." + ruleClass);
+    }
+
+    private static String packageOf(String source) {
+        Matcher declaration = Detect.PACKAGE.matcher(source);
+        return declaration.find() ? declaration.group(1) : "";
     }
 
     /** Every way the working tree differs from HEAD by more than renaming {@code from} to {@code to}. */
