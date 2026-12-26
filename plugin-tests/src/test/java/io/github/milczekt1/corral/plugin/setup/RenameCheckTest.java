@@ -22,18 +22,17 @@ class RenameCheckTest {
     private static final String VIOLATIONS = "Class <com.acme.core.FooImpl> is named Impl in (FooImpl.java:0)\n";
 
     private static Path repo(boolean appToo, String appSettings) {
-        Map<String, String> stores = new HashMap<>(Map.of(CORE_STORE, "acme.a=acme.a\n"));
-        Map<String, String> files = new HashMap<>(Map.of(CORE_STORE + "/acme.a", VIOLATIONS,
-                RULE, TeamRule.source(PACKAGE, "NoImplSuffixRule", "acme.a", DEFINITION)));
+        Map<String, String> files = new HashMap<>(Map.of(CORE_STORE + "/stored.rules", "acme.a=acme.a\n",
+                CORE_STORE + "/acme.a", VIOLATIONS, RULE, TeamRule.source(PACKAGE, "NoImplSuffixRule", "acme.a", DEFINITION)));
         if (appToo) {
-            stores.put(APP_STORE, "acme.a=acme.a\nacme.b=acme.b\n");
+            files.put(APP_STORE + "/stored.rules", "acme.a=acme.a\nacme.b=acme.b\n");
             files.put(APP_STORE + "/acme.a", VIOLATIONS);
             files.put(APP_STORE + "/acme.b", VIOLATIONS);
         }
         if (appSettings != null) {
             files.put(APP_SETTINGS, appSettings);
         }
-        return FixtureRepo.withTeamRuleStore("maven-shared", stores, files);
+        return FixtureRepo.committedCopy("maven-shared", files);
     }
 
     private static Path repo() {
@@ -44,8 +43,12 @@ class RenameCheckTest {
         return SetupProgram.run(command, repo.toString(), "--from", "acme.a", "--to", "acme.z");
     }
 
-    private static void moveAndEditTheId(Path repo) {
+    private static void move(Path repo) {
         assertThat(run("rename-rule", repo).exitCode()).isZero();
+    }
+
+    private static void moveAndEditTheId(Path repo) {
+        move(repo);
         editTheId(repo);
     }
 
@@ -78,25 +81,25 @@ class RenameCheckTest {
     @Test
     void unclaimedFindsTheIdInTheWarning() {
         assertThat(unclaimed("SLF4J(W): x\n" + WARNING.formatted("2 entries name", "  acme.q\n  acme.z"), "acme.z"))
-                .isEqualTo("LISTED");
+                .isEqualTo("NOT_RUN");
         assertThat(unclaimed(WARNING.formatted("1 entry names", "  acme.z (retired, replaced by acme.y)"), "acme.z"))
-                .isEqualTo("LISTED");
+                .isEqualTo("NOT_RUN");
         assertThat(unclaimed(WARNING.formatted("1 entry names", "  acme.z").replace("\n", "\r\n"), "acme.z"))
-                .isEqualTo("LISTED");
+                .isEqualTo("NOT_RUN");
     }
 
     @Test
     void unclaimedIgnoresOtherIdsAndOtherText() {
-        assertThat(unclaimed(WARNING.formatted("1 entry names", "  acme.z-b"), "acme.z")).isEqualTo("NONE");
-        assertThat(unclaimed("  acme.z\n", "acme.z")).isEqualTo("NONE");
-        assertThat(unclaimed("", "acme.z")).isEqualTo("NONE");
+        assertThat(unclaimed(WARNING.formatted("1 entry names", "  acme.z-b"), "acme.z")).isEqualTo("RUNS");
+        assertThat(unclaimed("  acme.z\n", "acme.z")).isEqualTo("RUNS");
+        assertThat(unclaimed("", "acme.z")).isEqualTo("RUNS");
     }
 
     @Test
     void unclaimedCannotRuleOutAnIdTheWarningCutOff() {
         String listed = "  acme.a\n  acme.b\n  acme.c\n  acme.d\n  acme.e\n  ... and 2 more";
 
-        assertThat(unclaimed(WARNING.formatted("7 entries name", listed), "acme.z")).isEqualTo("MAYBE_HIDDEN");
+        assertThat(unclaimed(WARNING.formatted("7 entries name", listed), "acme.z")).isEqualTo("CANNOT_TELL");
     }
 
     private static boolean ranRule(List<String> testCases, String ruleClass) {
@@ -138,7 +141,7 @@ class RenameCheckTest {
     @Test
     void refusesAnOldIdStillLive() {
         Path repo = repo();
-        assertThat(run("rename-rule", repo).exitCode()).isZero();
+        move(repo);
 
         SetupProgram.Result result = run("rename-check", repo);
 
@@ -149,7 +152,7 @@ class RenameCheckTest {
     @Test
     void refusesANewIdNowhere() {
         Path repo = repo();
-        assertThat(run("rename-rule", repo).exitCode()).isZero();
+        move(repo);
         FixtureRepo.edit(repo.resolve(RULE), text -> text.replace("\"acme.a\"", "\"acme.y\""));
 
         assertRefused(run("rename-check", repo), "no RuleDoc in the sources has the id acme.z");
@@ -180,7 +183,7 @@ class RenameCheckTest {
     @Test
     void acceptsAClassRename() throws IOException {
         Path repo = repo();
-        assertThat(run("rename-rule", repo).exitCode()).isZero();
+        move(repo);
         String renamed = FixtureRepo.read(repo.resolve(RULE)).replace("\"acme.a\"", "\"acme.z\"")
                 .replace("NoImplSuffixRule", "NoImplNameRule");
         Files.delete(repo.resolve(RULE));
@@ -216,9 +219,9 @@ class RenameCheckTest {
     @Test
     void acceptsACheckoutWithCrlfLineEndings() {
         Path repo = repo(true, "corral.exclude.acme.a=We ship a CLI.\n");
-        git(repo, "config", "core.autocrlf", "true");
-        git(repo, "rm", "-q", "-r", "--cached", ".");
-        git(repo, "reset", "-q", "--hard");
+        FixtureRepo.git(repo, "config", "core.autocrlf", "true");
+        FixtureRepo.git(repo, "rm", "-q", "-r", "--cached", ".");
+        FixtureRepo.git(repo, "reset", "-q", "--hard");
         assertThat(FixtureRepo.read(repo.resolve(RULE))).contains("\r\n");
         assertThat(FixtureRepo.read(repo.resolve(CORE_STORE + "/stored.rules"))).endsWith("\r\n");
         moveAndEditTheId(repo);
@@ -226,26 +229,11 @@ class RenameCheckTest {
         assertThat(refusals(repo)).isEmpty();
     }
 
-    private static void git(Path repo, String... args) {
-        List<String> command = new java.util.ArrayList<>(List.of("git"));
-        command.addAll(List.of(args));
-        try {
-            Process process = new ProcessBuilder(command).directory(repo.toFile()).redirectErrorStream(true).start();
-            String output = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
-            assertThat(process.waitFor()).as(command + ": " + output).isZero();
-        } catch (IOException e) {
-            throw new java.io.UncheckedIOException(e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(e);
-        }
-    }
-
     @Test
-    void refusesAHalfFinishedMove() throws Exception {
+    void refusesAHalfFinishedMove() {
         Path repo = repo(true, null);
         moveAndEditTheId(repo);
-        new ProcessBuilder("git", "restore", "--", APP_STORE).directory(repo.toFile()).start().waitFor();
+        FixtureRepo.git(repo, "restore", "--", APP_STORE);
 
         SetupProgram.Result result = run("rename-check", repo);
 

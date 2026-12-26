@@ -26,8 +26,8 @@ class RenameRuleTest {
     }
 
     private static Path coreStore() {
-        return FixtureRepo.withTeamRuleStore("maven-shared", Map.of(CORE_STORE, "acme.a=acme.a\n"),
-                Map.of(CORE_STORE + "/acme.a", VIOLATIONS));
+        return FixtureRepo.committedCopy("maven-shared",
+                Map.of(CORE_STORE + "/stored.rules", "acme.a=acme.a\n", CORE_STORE + "/acme.a", VIOLATIONS));
     }
 
     private static void assertRefused(Path repo, SetupProgram.Result result, String text) {
@@ -51,11 +51,11 @@ class RenameRuleTest {
 
     @Test
     void movesEveryStoreAndTheExclusion() {
-        Path repo = FixtureRepo.withTeamRuleStore("maven-shared",
-                Map.of(CORE_STORE, "acme.a=acme.a\n", APP_STORE, "acme.a=0b1c-uuid\nacme.b=acme.b\n"),
-                Map.of(CORE_STORE + "/acme.a", VIOLATIONS, APP_STORE + "/0b1c-uuid", VIOLATIONS,
-                        APP_STORE + "/acme.b", VIOLATIONS,
-                        APP_SETTINGS, "corral.exclude.acme.a=We ship a CLI.\ncorral.exclude.acme.b=x\n"));
+        Path repo = FixtureRepo.committedCopy("maven-shared", Map.of(
+                CORE_STORE + "/stored.rules", "acme.a=acme.a\n", CORE_STORE + "/acme.a", VIOLATIONS,
+                APP_STORE + "/stored.rules", "acme.a=0b1c-uuid\nacme.b=acme.b\n", APP_STORE + "/0b1c-uuid", VIOLATIONS,
+                APP_STORE + "/acme.b", VIOLATIONS,
+                APP_SETTINGS, "corral.exclude.acme.a=We ship a CLI.\ncorral.exclude.acme.b=x\n"));
 
         SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
 
@@ -106,15 +106,15 @@ class RenameRuleTest {
         SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
-        assertThat(result.output()).contains("error: cannot read the freeze store " + CORE_STORE + ": ");
+        assertThat(result.output()).containsPattern("error: cannot read the freeze store .*/" + CORE_STORE + ": ");
         assertThat(FixtureRepo.gitStatus(repo)).isEqualTo("?? " + CORE_STORE + "/stray\n");
     }
 
     @Test
     void namesTheRestoreCommandsWhenAWriteFails() throws Exception {
-        Path repo = FixtureRepo.withTeamRuleStore("maven-shared",
-                Map.of(CORE_STORE, "acme.a=acme.a\n", APP_STORE, "acme.a=acme.a\n"),
-                Map.of(CORE_STORE + "/acme.a", VIOLATIONS, APP_STORE + "/acme.a", VIOLATIONS));
+        Path repo = FixtureRepo.committedCopy("maven-shared", Map.of(
+                CORE_STORE + "/stored.rules", "acme.a=acme.a\n", CORE_STORE + "/acme.a", VIOLATIONS,
+                APP_STORE + "/stored.rules", "acme.a=acme.a\n", APP_STORE + "/acme.a", VIOLATIONS));
         Files.setPosixFilePermissions(repo.resolve(APP_STORE + "/stored.rules"), PosixFilePermissions.fromString("r--r--r--"));
 
         SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
@@ -142,11 +142,10 @@ class RenameRuleTest {
 
     @Test
     void refusesATakenTo() {
-        Path repo = FixtureRepo.withTeamRuleStore("maven-shared",
-                Map.of(CORE_STORE, "acme.a=acme.a\nacme.b=acme.b\n"),
-                Map.of(CORE_STORE + "/acme.a", VIOLATIONS, CORE_STORE + "/acme.b", VIOLATIONS,
-                        CORE_STORE + "/acme.c", VIOLATIONS,
-                        APP_SETTINGS, "corral.exclude.acme.d=reason\n"));
+        Path repo = FixtureRepo.committedCopy("maven-shared", Map.of(
+                CORE_STORE + "/stored.rules", "acme.a=acme.a\nacme.b=acme.b\n", CORE_STORE + "/acme.a", VIOLATIONS,
+                CORE_STORE + "/acme.b", VIOLATIONS, CORE_STORE + "/acme.c", VIOLATIONS,
+                APP_SETTINGS, "corral.exclude.acme.d=reason\n"));
 
         assertRefused(repo, rename(repo, "--from", "acme.a", "--to", "acme.b"),
                 "acme.b is already in the freeze store " + CORE_STORE);
