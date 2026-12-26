@@ -5637,19 +5637,13 @@ final class Reports {
         deleteFiles(repo, allReports(repo, module));
     }
 
-    /**
-     * Each test case's name in the module's reports, ArchUnit's {@code <class> > ... > <field>}, and the simple name of
-     * its {@code classname}, where Surefire may put the class that declares an ArchUnit test case.
-     */
+    /** Each test case's name in the module's reports; ArchUnit names one {@code <class> > ... > <field>}. */
     static List<String> testCaseNames(Repo repo, Module module) {
         List<String> names = new ArrayList<>();
         for (Path report : allReports(repo, module)) {
             NodeList testcases = Xml.parse(report).getElementsByTagName("testcase");
             for (int i = 0; i < testcases.getLength(); i++) {
-                Element testcase = (Element) testcases.item(i);
-                String className = testcase.getAttribute("classname");
-                names.add(testcase.getAttribute("name"));
-                names.add(className.substring(className.lastIndexOf('.') + 1));
+                names.add(((Element) testcases.item(i)).getAttribute("name"));
             }
         }
         return names;
@@ -7661,8 +7655,9 @@ final class RenameRule {
         Repo repo = Repo.load(args.repo(), args.option("build"));
         List<String> changed = RenameMove.changedStoreAndSettingsFiles(top, repo);
         if (!changed.isEmpty()) {
-            return Upgrade.finish(changed.stream().map(path -> "error: " + path
-                    + " changed since HEAD; commit or restore it before rename-rule moves it").toList(), List.of(), 2, out);
+            return Upgrade.finish(changed.stream().map(path -> "error: " + path + " changed since HEAD; commit it first,"
+                    + " or, if a rename-rule run stopped part-way, run: " + ChangedStore.restoreCommands(top.toString(),
+                    List.of(path), known -> RepoGit.knownToGit(top, known))).toList(), List.of(), 2, out);
         }
         Move move = plan(top, repo, ids.from(), ids.to());
         if (!move.refusals().isEmpty()) {
@@ -7689,7 +7684,8 @@ final class RenameRule {
                         new String(after.get(FreezeStores.INDEX), StandardCharsets.ISO_8859_1));
                 if (Files.exists(top.resolve(store.file(to)))) {
                     refusals.add("error: " + store.file(to) + " already exists");
-                } else if (renamedIndex.containsKey(from) || !renamedIndex.containsKey(to)) {
+                } else if (renamedIndex.containsKey(from) || !renamedIndex.containsKey(to)
+                        || index.get(from).equals(from) && !to.equals(renamedIndex.get(to))) {
                     refusals.add("error: " + store.file(FreezeStores.INDEX) + " writes " + from + " in a form"
                             + " rename-rule cannot rewrite; write the line as " + from + "=<file>, commit it, and run"
                             + " rename-rule again");
@@ -7733,13 +7729,13 @@ final class RenameRule {
                 StoreDir store = entry.getKey();
                 StoreSnapshot before = entry.getValue();
                 Map<String, byte[]> after = RenameMove.renamed(before, from, to);
+                written.add(store.file(FreezeStores.INDEX));
+                Files.write(before.dir().resolve(FreezeStores.INDEX), after.get(FreezeStores.INDEX));
                 if (after.containsKey(to)) {
                     written.add(store.file(from));
                     written.add(store.file(to));
                     Files.move(before.dir().resolve(from), before.dir().resolve(to));
                 }
-                written.add(store.file(FreezeStores.INDEX));
-                Files.write(before.dir().resolve(FreezeStores.INDEX), after.get(FreezeStores.INDEX));
                 out.println("moved: " + store.labelAndPath() + " " + from + " -> " + to + " ("
                         + Violations.count(before.violationCount(from)) + ")");
             }
@@ -7825,7 +7821,10 @@ final class RenameCheck {
         if (holding.isEmpty()) {
             return List.of();
         }
-        List<String> ruleClasses = sourceFiles(repo.root()).stream().filter(file -> declaresRule(ModuleScan.read(file), to))
+        List<Path> sources = sourceFiles(repo.root());
+        Set<String> sourceClasses = sources.stream().map(file -> RepoGit.simpleName(file.getFileName().toString()))
+                .collect(Collectors.toSet());
+        List<String> ruleClasses = sources.stream().filter(file -> declaresRule(ModuleScan.read(file), to))
                 .map(file -> RepoGit.simpleName(file.getFileName().toString())).distinct().toList();
         Set<String> holdingPaths = holding.stream().map(StoreDir::path).collect(Collectors.toSet());
         EffectiveConfigs configs = EffectiveConfigs.of(query);
@@ -7836,7 +7835,7 @@ final class RenameCheck {
                 String store = RepoGit.relative(top, configs.of(module).storeDir());
                 if (holdingPaths.contains(store) && !run.contains(store)) {
                     List<String> testCases = Reports.testCaseNames(repo, module);
-                    if (ruleClasses.stream().anyMatch(rule -> ranRule(testCases, rule))) {
+                    if (ruleClasses.stream().anyMatch(rule -> ranRule(testCases, rule, sourceClasses))) {
                         run.add(store);
                     }
                 }
@@ -7851,8 +7850,21 @@ final class RenameCheck {
         return failures;
     }
 
-    static boolean ranRule(List<String> testCases, String ruleClass) {
-        return testCases.stream().anyMatch(name -> Arrays.asList(name.split(" > ")).contains(ruleClass));
+    /**
+     * Whether a test case ran {@code ruleClass}: a segment of its name is that class, and the class before it, which
+     * wires it, is one of {@code sourceClasses}, unless the test class itself wires it. Names carry no package: a
+     * catalog rule of the same name, wired by a catalog group, must not count.
+     */
+    static boolean ranRule(List<String> testCases, String ruleClass, Set<String> sourceClasses) {
+        for (String name : testCases) {
+            String[] segments = name.split(" > ");
+            for (int i = 0; i < segments.length; i++) {
+                if (segments[i].equals(ruleClass) && (i == 0 || sourceClasses.contains(segments[i - 1]))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** Every way the working tree differs from HEAD by more than renaming {@code from} to {@code to}. */

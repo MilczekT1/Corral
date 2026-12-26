@@ -121,7 +121,35 @@ class RenameRuleTest {
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
         assertThat(result.output()).contains("error: cannot finish the rename: ", "; run: git -C ",
-                "'" + CORE_STORE + "/stored.rules'", "'" + APP_STORE + "/acme.z'");
+                "'" + CORE_STORE + "/stored.rules'", "'" + CORE_STORE + "/acme.z'")
+                .doesNotContain(APP_STORE + "/acme.z");
+        assertThat(repo.resolve(APP_STORE + "/acme.a")).exists();
+    }
+
+    @Test
+    void namesTheRestoreCommandsAfterAnInterruptedMove() {
+        Path repo = FixtureRepo.committedCopy("maven-shared", Map.of(
+                CORE_STORE + "/stored.rules", "acme.a=acme.a\n", CORE_STORE + "/acme.a", VIOLATIONS,
+                APP_STORE + "/stored.rules", "acme.a=acme.a\n", APP_STORE + "/acme.a", VIOLATIONS));
+        FixtureRepo.write(repo.resolve(CORE_STORE + "/stored.rules"), "acme.z=acme.z\n");
+        FixtureRepo.git(repo, "mv", CORE_STORE + "/acme.a", CORE_STORE + "/acme.z");
+        FixtureRepo.git(repo, "reset", "-q");
+
+        SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("error: " + CORE_STORE + "/acme.z changed since HEAD; commit it first, or,"
+                + " if a rename-rule run stopped part-way, run: git -C ").contains("clean -fq -- '" + CORE_STORE + "/acme.z'");
+    }
+
+    @Test
+    void refusesAStoreValueItCannotRewrite() {
+        Path repo = FixtureRepo.committedCopy("maven-shared",
+                Map.of(CORE_STORE + "/stored.rules", "acme.a=acme\\u002ea\n", CORE_STORE + "/acme.a", VIOLATIONS));
+
+        assertRefused(repo, rename(repo, "--from", "acme.a", "--to", "acme.z"), CORE_STORE
+                + "/stored.rules writes acme.a in a form rename-rule cannot rewrite; write the line as acme.a=<file>,"
+                + " commit it, and run rename-rule again");
     }
 
     @Test
@@ -195,8 +223,8 @@ class RenameRuleTest {
         SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
 
         assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
-        assertThat(result.output()).contains("error: " + CORE_STORE
-                + "/stored.rules changed since HEAD; commit or restore it before rename-rule moves it");
+        assertThat(result.output()).contains("error: " + CORE_STORE + "/stored.rules changed since HEAD; commit it"
+                + " first, or, if a rename-rule run stopped part-way, run: git -C ");
         assertThat(FixtureRepo.gitStatus(repo)).isEqualTo(status);
         assertThat(FixtureRepo.read(index)).isEqualTo("acme.a=acme.a\n#edited\n");
         assertThat(repo.resolve(CORE_STORE + "/acme.a")).exists();

@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class RenameCheckTest {
@@ -70,9 +71,11 @@ class RenameCheckTest {
                 top, loaded, "acme.a", "acme.z");
     }
 
+    private static final Set<String> SOURCES = Set.of("ArchitectureRules", "TeamRules", "NoImplSuffixRule");
+
     private static boolean ranRule(List<String> testCases, String ruleClass) {
-        return (boolean) SetupProgram.call("RenameCheck", "ranRule", new Class<?>[] {List.class, String.class},
-                testCases, ruleClass);
+        return (boolean) SetupProgram.call("RenameCheck", "ranRule",
+                new Class<?>[] {List.class, String.class, Set.class}, testCases, ruleClass, SOURCES);
     }
 
     @Test
@@ -87,6 +90,27 @@ class RenameCheckTest {
     void ranRuleNeedsTheWholeClassName() {
         assertThat(ranRule(List.of("NoImplSuffixRuleV2 > rule", "rule", "noImplSuffixRule"), "NoImplSuffixRule"))
                 .isFalse();
+    }
+
+    @Test
+    void ranRuleIgnoresAClassOfTheSameNameThatAJarWires() {
+        assertThat(ranRule(List.of("LoggingRulesGroup > NoImplSuffixRule > rule"), "NoImplSuffixRule")).isFalse();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testCaseNamesLeaveOutTheClassname() {
+        Path repo = repo();
+        FixtureRepo.write(repo.resolve("core/target/surefire-reports/TEST-com.acme.core.architecture.ArchitectureTest.xml"),
+                "<testsuite name=\"com.acme.core.architecture.ArchitectureTest\"><testcase name=\"LoggingRulesGroup &gt;"
+                        + " NoSystemOutRule &gt; rule\" classname=\"com.acme.core.architecture.ArchitectureTest\"/></testsuite>\n");
+        Object loaded = SetupProgram.call("Repo", "load", new Class<?>[] {Path.class, String.class}, repo, null);
+        Object core = ((List<Object>) SetupProgram.component(loaded, "modules")).stream()
+                .filter(module -> SetupProgram.component(module, "name").equals("core")).findFirst().orElseThrow();
+
+        assertThat((List<String>) SetupProgram.call("Reports", "testCaseNames",
+                new Class<?>[] {SetupProgram.type("Repo"), SetupProgram.type("Module")}, loaded, core))
+                .containsExactly("LoggingRulesGroup > NoSystemOutRule > rule");
     }
 
     @Test

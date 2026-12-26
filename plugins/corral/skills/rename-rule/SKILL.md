@@ -160,9 +160,10 @@ Run `rename-rule --from <old-id> --to <new-id>`. On exit 0 it prints:
 On exit 2 it wrote nothing, except after a `cannot finish the rename` line (below). For each `error:`
 line:
 
-- `<path> changed since HEAD; commit or restore it before rename-rule moves it`: a store or
-  `corral.properties` changed after step 2. Put it back with `git restore -- <path>` from the top level,
-  and run step 8 again;
+- `<path> changed since HEAD; commit it first, or, if a rename-rule run stopped part-way, run:
+  <commands>`: a store or `corral.properties` changed after step 2. When an earlier `rename-rule` was
+  interrupted, run the commands, which also delete a file it left behind, then step 8 again. Otherwise
+  report the line and end;
 - `--from and --to are both <id>; ...`, `--to: ...`, `<new-id> is already in the freeze store <path>`,
   `<new-id> is already excluded in <path>` or `<path>/<new-id> already exists`: the new id does not fit
   or is taken. Choose another
@@ -210,7 +211,9 @@ On exit 1:
   <rule class>; ...`: the module's tests no longer run the rule, though its store holds it, or run it
   through a plain field that no test case names. Wire it as the line says,
   `ArchTests.in(<rule class>.class)`, in the module's architecture test or in a class that wires, and
-  run step 9 again;
+  run step 9 again. When the rule's class has no `@ArchTest` field, `ArchTests.in` runs nothing, and
+  adding one changes the rule's file beyond its id: report it and end, since adding the field is a
+  commit of its own, before the rename;
 - `note: <new-id>'s violation text changed with the rename, ...`: the rule's violation message holds
   its own id, so its frozen violations no longer match. Report it, undo the rename as the note says,
   and end: renaming this rule needs its message changed first, in its own commit;
