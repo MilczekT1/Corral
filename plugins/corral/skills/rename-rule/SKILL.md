@@ -131,8 +131,9 @@ When the current branch is the repository's default branch (what `origin/HEAD` n
 ## 7. Edit the sources
 
 - **The rule:** change the `"<old-id>"` string to `"<new-id>"` in the rule's source, and nothing else
-  in that file, not even a longer string that mentions the old id. `rename-check` compares the file
-  with `HEAD` and refuses any other change.
+  in that file, not even a longer string that mentions the old id, such as its why or how-to-fix text.
+  `rename-check` compares the file with `HEAD` and refuses any other change. Keep each such string for
+  the report.
 - **Every other `"<old-id>"` string** in `.java` and `.kt` files, such as a test that asserts the id:
   change it to `"<new-id>"`. `rename-check` refuses any left, except the signpost.
 - **Docs** that name the old id, such as a README or a decision record: update them. Never write
@@ -161,8 +162,9 @@ On exit 2 it wrote nothing. For each `error:` line:
 - `<path> changed since HEAD; commit or restore it before rename-rule moves it`: a store or
   `corral.properties` changed after step 2. Put it back with `git restore -- <path>` from the top level,
   and run step 8 again;
-- `--to: ...`, `<new-id> is already in the freeze store <path>`, `<new-id> is already excluded in
-  <path>` or `<path>/<new-id> already exists`: the new id does not fit or is taken. Choose another
+- `--from and --to are both <id>; ...`, `--to: ...`, `<new-id> is already in the freeze store <path>`,
+  `<new-id> is already excluded in <path>` or `<path>/<new-id> already exists`: the new id does not fit
+  or is taken. Choose another
   with the person (step 4), change the sources to it (step 7), and run step 8 again;
 - `<old-id> is in no freeze store and in no corral.exclude entry`: the rule has never run in this
   repository's build. Check step 3 found the right id; if it did, report this and end;
@@ -223,6 +225,8 @@ Tell the person:
   whole, and each `corral.properties` on an `excluded:` line;
 - any line of `CLAUDE.md`, `AGENTS.md` or another instructions file that names the old id, left
   unchanged;
+- each string in the rule's source that still names the old id (step 7), left as `rename-check`
+  requires; the person can change it in a commit of its own after this one;
 - with a signpost: the other repositories' builds will warn
   `<old-id> (retired, replaced by <new-id>)` until they move their own store entries.
 

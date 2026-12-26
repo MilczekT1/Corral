@@ -119,6 +119,14 @@ class RenameCheckTest {
     }
 
     @Test
+    void refusesTheSameId() {
+        Path repo = repo();
+
+        assertRefused(SetupProgram.run("rename-check", repo.toString(), "--from", "acme.a", "--to", "acme.a"),
+                "--from and --to are both acme.a; a rename needs a new id");
+    }
+
+    @Test
     void refusesBeforeTheMove() {
         Path repo = repo();
         editTheId(repo);

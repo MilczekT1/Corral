@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 class RenameRuleTest {
@@ -84,6 +86,42 @@ class RenameRuleTest {
                 "corral.logging.no-stdout is a Corral catalog id; rename-rule renames a team's own rules");
         assertRefused(repo, rename(repo, "--from", "acme.a", "--to", "corral.acme.z"),
                 "corral.acme.z is a Corral catalog id; rename-rule renames a team's own rules");
+    }
+
+    @Test
+    void refusesTheSameId() {
+        Path repo = coreStore();
+
+        assertRefused(repo, rename(repo, "--from", "acme.a", "--to", "acme.a"),
+                "--from and --to are both acme.a; a rename needs a new id");
+    }
+
+    @Test
+    void reportsAnUnreadableStoreFile() throws Exception {
+        Path repo = coreStore();
+        Path stray = repo.resolve(CORE_STORE + "/stray");
+        Files.writeString(stray, "x\n");
+        Files.setPosixFilePermissions(stray, Set.of());
+
+        SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("error: cannot read the freeze store " + CORE_STORE + ": ");
+        assertThat(FixtureRepo.gitStatus(repo)).isEqualTo("?? " + CORE_STORE + "/stray\n");
+    }
+
+    @Test
+    void namesTheRestoreCommandsWhenAWriteFails() throws Exception {
+        Path repo = FixtureRepo.withTeamRuleStore("maven-shared",
+                Map.of(CORE_STORE, "acme.a=acme.a\n", APP_STORE, "acme.a=acme.a\n"),
+                Map.of(CORE_STORE + "/acme.a", VIOLATIONS, APP_STORE + "/acme.a", VIOLATIONS));
+        Files.setPosixFilePermissions(repo.resolve(APP_STORE + "/stored.rules"), PosixFilePermissions.fromString("r--r--r--"));
+
+        SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("error: cannot finish the rename: ", "; run: git -C ",
+                "'" + CORE_STORE + "/stored.rules'", "'" + APP_STORE + "/acme.z'");
     }
 
     @Test

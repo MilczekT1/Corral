@@ -5341,6 +5341,10 @@ final class Violations {
         return Arrays.stream(fileText.replace("\r\n", "\n").split("(?<!\\\\)\n"))
                 .filter(violation -> !violation.isBlank()).toList();
     }
+
+    static String count(int violations) {
+        return violations + (violations == 1 ? " violation" : " violations");
+    }
 }
 
 enum DebtKind { UNCHANGED, PAID, GAINED, KEY_ADDED, KEY_REMOVED }
@@ -7306,6 +7310,10 @@ record StoreDir(String path, Module owner) {
         return owner == null ? path : owner.name();
     }
 
+    String labelAndPath() {
+        return owner == null ? path : owner.name() + " " + path;
+    }
+
     String file(String name) {
         return path.equals(".") ? name : path + "/" + name;
     }
@@ -7604,18 +7612,13 @@ record RenameIds(String from, String to) {
                 throw new SetupException(id + " is a Corral catalog id; rename-rule renames a team's own rules");
             }
         }
+        if (from.equals(to)) {
+            throw new SetupException("--from and --to are both " + from + "; a rename needs a new id");
+        }
         RuleIds.shapeProblem(to).ifPresent(problem -> {
             throw new SetupException("--to: " + problem);
         });
         return new RenameIds(from, to);
-    }
-
-    static String where(StoreDir store) {
-        return store.owner() == null ? store.path() : store.owner().name() + " " + store.path();
-    }
-
-    static String violations(int count) {
-        return count + (count == 1 ? " violation" : " violations");
     }
 }
 
@@ -7647,28 +7650,30 @@ final class RenameRule {
         if (!refusals.isEmpty()) {
             return Upgrade.finish(refusals, List.of(), 2, out);
         }
-        List<StoreDir> moving = new ArrayList<>();
+        Map<StoreDir, StoreSnapshot> moving = new LinkedHashMap<>();
         for (StoreDir store : StoreDir.all(repo, top)) {
-            Map<String, String> index = StoreSnapshot.of(top.resolve(store.path()).normalize()).index();
-            if (index.containsKey(to)) {
+            StoreSnapshot snapshot = snapshot(top, store);
+            if (snapshot.index().containsKey(to)) {
                 refusals.add("error: " + to + " is already in the freeze store " + store.path());
             }
-            if (index.containsKey(from)) {
-                moving.add(store);
+            if (snapshot.index().containsKey(from)) {
+                moving.put(store, snapshot);
                 if (Files.exists(top.resolve(store.file(to)))) {
                     refusals.add("error: " + store.file(to) + " already exists");
                 }
             }
         }
         Map<Module, String> excluding = new LinkedHashMap<>();
+        Map<String, String> settingsText = new HashMap<>();
         settings.forEach((module, path) -> {
-            Path file = top.resolve(path);
-            Map<String, String> values = PropertiesText.values(ModuleScan.readToRewrite(file), path);
+            String text = ModuleScan.readToRewrite(top.resolve(path));
+            Map<String, String> values = PropertiesText.values(text, path);
             if (values.containsKey(RenameText.EXCLUDE + to)) {
                 refusals.add("error: " + to + " is already excluded in " + path);
             }
             if (values.containsKey(RenameText.EXCLUDE + from)) {
                 excluding.put(module, path);
+                settingsText.put(path, text);
             }
         });
         if (moving.isEmpty() && excluding.isEmpty()) {
@@ -7679,27 +7684,28 @@ final class RenameRule {
         }
         List<String> written = new ArrayList<>();
         try {
-            for (StoreDir store : moving) {
-                Path dir = top.resolve(store.path()).normalize();
-                StoreSnapshot snapshot = StoreSnapshot.of(dir);
-                if (snapshot.index().get(from).equals(from) && Files.isRegularFile(dir.resolve(from))) {
+            for (Map.Entry<StoreDir, StoreSnapshot> entry : moving.entrySet()) {
+                StoreDir store = entry.getKey();
+                StoreSnapshot snapshot = entry.getValue();
+                Path dir = snapshot.dir();
+                if (snapshot.index().get(from).equals(from) && snapshot.files().containsKey(from)) {
                     written.add(store.file(from));
                     written.add(store.file(to));
                     Files.move(dir.resolve(from), dir.resolve(to));
                 }
-                Path index = dir.resolve(FreezeStores.INDEX);
                 written.add(store.file(FreezeStores.INDEX));
-                String text = new String(Files.readAllBytes(index), StandardCharsets.ISO_8859_1);
-                Files.write(index, RenameText.storedRules(text, from, to).getBytes(StandardCharsets.ISO_8859_1));
-                out.println("moved: " + RenameIds.where(store) + " " + from + " -> " + to + " ("
-                        + RenameIds.violations(snapshot.violations().get(from).size()) + ")");
+                String index = new String(snapshot.files().get(FreezeStores.INDEX), StandardCharsets.ISO_8859_1);
+                Files.write(dir.resolve(FreezeStores.INDEX),
+                        RenameText.storedRules(index, from, to).getBytes(StandardCharsets.ISO_8859_1));
+                out.println("moved: " + store.labelAndPath() + " " + from + " -> " + to + " ("
+                        + Violations.count(snapshot.violations().get(from).size()) + ")");
             }
             for (Map.Entry<Module, String> exclusion : excluding.entrySet()) {
-                Path file = top.resolve(exclusion.getValue());
-                String text = ModuleScan.readToRewrite(file);
-                written.add(exclusion.getValue());
-                Files.writeString(file, RenameText.exclusions(text, from, to), StandardCharsets.UTF_8);
-                out.println("excluded: " + exclusion.getKey().name() + " " + exclusion.getValue());
+                String path = exclusion.getValue();
+                written.add(path);
+                Files.writeString(top.resolve(path), RenameText.exclusions(settingsText.get(path), from, to),
+                        StandardCharsets.UTF_8);
+                out.println("excluded: " + exclusion.getKey().name() + " " + path);
             }
         } catch (IOException e) {
             throw new SetupException("cannot finish the rename: " + e.getMessage() + "; run: "
@@ -7707,9 +7713,19 @@ final class RenameRule {
         }
         return 0;
     }
+
+    private static StoreSnapshot snapshot(Path top, StoreDir store) {
+        try {
+            return StoreSnapshot.of(top.resolve(store.path()).normalize());
+        } catch (UncheckedIOException e) {
+            throw new SetupException("cannot read the freeze store " + store.path() + ": " + e.getCause().getMessage());
+        }
+    }
 }
 
 enum UnclaimedId { NONE, LISTED, MAYBE_HIDDEN }
+
+enum RuleRun { RUNS, NOT_RUN, CANNOT_TELL }
 
 final class RenameCheck {
 
@@ -7747,8 +7763,7 @@ final class RenameCheck {
         repo.modules().forEach(module -> Reports.deleteOutputFiles(repo, module));
         ArchitectureTestRun.Outcome outcome = WholeTestRun.run(repo, tests, ArchitectureTestRun.WRITES_FORBIDDEN);
         List<String> logs = List.of("log: " + outcome.query().result().log());
-        List<String> moved = movedPaths(top, repo);
-        String undo = ChangedStore.restoreCommands(top.toString(), moved, knownToGit);
+        String undo = ChangedStore.restoreCommands(top.toString(), changedSinceHead(top, repo), knownToGit);
         List<String> failures = new ArrayList<>();
         for (String failure : outcome.failures()) {
             failures.add(!failure.equals(WholeTestRun.STORE_WRITE_NOTE) ? failure : "note: " + to + "'s violation"
@@ -7758,7 +7773,7 @@ final class RenameCheck {
         beforeBuild.forEach((store, snapshot) -> {
             if (!DebtCheck.writtenFiles(store, snapshot).isEmpty()) {
                 failures.add("failed: " + store.label() + " the build wrote to the freeze store " + store.path()
-                        + "; run: " + ChangedStore.restoreCommands(top.toString(), movedPaths(top, repo), knownToGit)
+                        + "; run: " + ChangedStore.restoreCommands(top.toString(), changedSinceHead(top, repo), knownToGit)
                         + ", then rename-rule");
             }
         });
@@ -7779,12 +7794,12 @@ final class RenameCheck {
     }
 
     /** The store and corral.properties files that differ from HEAD. */
-    private static List<String> movedPaths(Path top, Repo repo) {
+    private static List<String> changedSinceHead(Path top, Repo repo) {
         List<String> changed = RepoGit.changedPaths(top);
-        Set<String> moved = new LinkedHashSet<>(RepoGit.storeFiles(top, changed));
+        Set<String> paths = new LinkedHashSet<>(RepoGit.storeFiles(top, changed));
         repo.modules().stream().map(module -> RepoGit.relative(top, CorralSettings.file(module)))
-                .filter(changed::contains).forEach(moved::add);
-        return List.copyOf(moved);
+                .filter(changed::contains).forEach(paths::add);
+        return List.copyOf(paths);
     }
 
     /** Every store that holds {@code to} needs a module that reads it and runs the rule. */
@@ -7794,7 +7809,7 @@ final class RenameCheck {
         List<Path> ruleFiles = sourceFiles(repo.root()).stream().filter(file -> ruleSource(ModuleScan.read(file), to))
                 .toList();
         List<String> failures = new ArrayList<>();
-        Map<String, List<UnclaimedId>> byStore = new LinkedHashMap<>();
+        Map<String, List<RuleRun>> byStore = new LinkedHashMap<>();
         for (Module module : tests.stream().map(ArchitectureTest::module).distinct().toList()) {
             try {
                 String store = RepoGit.relative(top, configs.of(module).storeDir());
@@ -7807,11 +7822,11 @@ final class RenameCheck {
             if (!snapshot.index().containsKey(to)) {
                 return;
             }
-            List<UnclaimedId> readers = byStore.getOrDefault(store.path(), List.of());
-            if (readers.contains(UnclaimedId.NONE)) {
+            List<RuleRun> readers = byStore.getOrDefault(store.path(), List.of());
+            if (readers.contains(RuleRun.RUNS)) {
                 return;
             }
-            failures.add("failed: " + RenameIds.where(store) + " " + to + (readers.contains(UnclaimedId.MAYBE_HIDDEN)
+            failures.add("failed: " + store.labelAndPath() + " " + to + (readers.contains(RuleRun.CANNOT_TELL)
                     ? " may be in the freeze store with no rule running it: the build's warning lists only five of"
                     + " the entries no rule claims; remove those leftovers in a commit of their own before the rename"
                     : " is in the freeze store but no rule runs it in this module"));
@@ -7819,16 +7834,26 @@ final class RenameCheck {
         return failures;
     }
 
-    /** NONE when a test case of the module ran a class that declares {@code to}, else what the SDK's warning says. */
-    private static UnclaimedId proof(Repo repo, Module module, List<Path> ruleFiles, String to) {
+    /**
+     * RUNS when a test case of the module ran a class that declares {@code to}, or, for a rule outside the module, when
+     * the SDK's warning does not name {@code to}.
+     */
+    private static RuleRun proof(Repo repo, Module module, List<Path> ruleFiles, String to) {
         List<String> testCases = Reports.testCaseNames(repo, module);
         if (ruleFiles.stream().anyMatch(file -> ranRule(testCases, simpleName(file.getFileName().toString())))) {
-            return UnclaimedId.NONE;
+            return RuleRun.RUNS;
         }
         // Anything that initialises the rule's class registers its id, such as Gradle's test discovery or a test of the
         // rule, and the SDK then never names it: a rule in this module is proven by a test case alone.
         boolean ruleInModule = ruleFiles.stream().anyMatch(file -> file.startsWith(module.dir()));
-        return ruleInModule ? UnclaimedId.LISTED : unclaimed(String.join("\n", Reports.testErr(repo, module)), to);
+        if (ruleInModule) {
+            return RuleRun.NOT_RUN;
+        }
+        return switch (unclaimed(String.join("\n", Reports.testErr(repo, module)), to)) {
+            case NONE -> RuleRun.RUNS;
+            case LISTED -> RuleRun.NOT_RUN;
+            case MAYBE_HIDDEN -> RuleRun.CANNOT_TELL;
+        };
     }
 
     static boolean ranRule(List<String> testCases, String ruleClass) {
@@ -7855,7 +7880,7 @@ final class RenameCheck {
         Predicate<String> knownToGit = path -> RepoGit.knownToGit(top, path);
         List<String> unmoved = new ArrayList<>();
         List<String> beyond = new ArrayList<>();
-        List<String> moved = new ArrayList<>();
+        List<String> changed = new ArrayList<>();
         for (StoreDir store : StoreDir.all(repo, top)) {
             Path dir = top.resolve(store.path()).normalize();
             StoreSnapshot head = StoreSnapshot.checkedOutAtHead(top, dir);
@@ -7864,7 +7889,7 @@ final class RenameCheck {
             Set<String> names = new TreeSet<>(List.of(FreezeStores.INDEX, from, to));
             names.addAll(head.files().keySet());
             names.addAll(now.index().values());
-            moved.addAll(differing(store, names, head.files(), now.files()));
+            changed.addAll(differing(store, names, head.files(), now.files()));
             if (now.index().containsKey(from)) {
                 unmoved.add("error: " + from + " is still in the freeze store " + store.path()
                         + "; run rename-rule first");
@@ -7883,7 +7908,7 @@ final class RenameCheck {
             String head = committed == null ? null : new String(committed, StandardCharsets.UTF_8);
             String now = Files.isRegularFile(file) ? ModuleScan.readToRewrite(file) : null;
             if (!Objects.equals(head, now)) {
-                moved.add(path);
+                changed.add(path);
             }
             if (now != null && PropertiesText.values(now, path).containsKey(RenameText.EXCLUDE + from)) {
                 unmoved.add("error: " + from + " is still excluded in " + path + "; run rename-rule first");
@@ -7893,9 +7918,9 @@ final class RenameCheck {
             }
         }
         List<String> refusals = new ArrayList<>(unmoved);
-        if (!unmoved.isEmpty() && !moved.isEmpty()) {
+        if (!unmoved.isEmpty() && !changed.isEmpty()) {
             refusals.add("error: rename-rule's move is half done; run: "
-                    + ChangedStore.restoreCommands(top.toString(), moved, knownToGit) + ", then rename-rule");
+                    + ChangedStore.restoreCommands(top.toString(), changed, knownToGit) + ", then rename-rule");
         }
         refusals.addAll(beyond);
         refusals.addAll(sources(top, repo, from, to, knownToGit));
