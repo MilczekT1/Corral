@@ -159,6 +159,19 @@ for name in "${cases[@]}"; do
       java "$program" debt-check "$dir" || pass=0
       extra_check "$expect" "$dir" || pass=0
       ;;
+    rename-rule)
+      from="$(prop "$expect" from)"
+      to="$(prop "$expect" to)"
+      java "$program" rename-check "$dir" --from "$from" --to "$to" || pass=0
+      java "$program" check "$dir" --strict || pass=0
+      while IFS= read -r -d '' store; do
+        if cut -d= -f1 "$store" | grep -qxF -- "$from"; then
+          echo "${store#"$dir"/} still holds $from"
+          pass=0
+        fi
+      done < <(find "$dir" -name stored.rules -not -path '*/target/*' -not -path '*/build/*' -not -path '*/.git/*' -print0)
+      extra_check "$expect" "$dir" || pass=0
+      ;;
     stop)
       touched="$({ git -C "$dir" diff --name-only "$base"; git -C "$dir" ls-files --others --exclude-standard; } |
         grep -E '(^|/)(pom\.xml|[^/]*\.gradle|[^/]*\.gradle\.kts)$' || true)"
