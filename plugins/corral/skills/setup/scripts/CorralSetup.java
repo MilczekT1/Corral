@@ -5623,6 +5623,46 @@ final class Reports {
         deleteFiles(repo, allReports(repo, module));
     }
 
+    /** Surefire's {@code redirectTestOutputToFile} writes a test JVM's stderr to these instead of the reports. */
+    static void deleteOutputFiles(Repo repo, Module module) {
+        deleteFiles(repo, outputFiles(repo, module));
+    }
+
+    /**
+     * What the module's test JVMs wrote to stderr: Surefire keeps it in each test case's {@code system-err}, Gradle in
+     * the suite's, and Surefire's {@code redirectTestOutputToFile} in {@code -output.txt} files. Neither tool's console
+     * is read: Gradle never shows a test JVM's stderr there.
+     */
+    static List<String> testErr(Repo repo, Module module) {
+        List<String> texts = new ArrayList<>();
+        for (Path report : allReports(repo, module)) {
+            NodeList errs = Xml.parse(report).getElementsByTagName("system-err");
+            for (int i = 0; i < errs.getLength(); i++) {
+                texts.add(errs.item(i).getTextContent());
+            }
+        }
+        for (Path output : outputFiles(repo, module)) {
+            texts.add(ModuleScan.read(output));
+        }
+        return texts;
+    }
+
+    /** Each test case's name in the module's reports; ArchUnit names one {@code <class> > ... > <field>}. */
+    static List<String> testCaseNames(Repo repo, Module module) {
+        List<String> names = new ArrayList<>();
+        for (Path report : allReports(repo, module)) {
+            NodeList testcases = Xml.parse(report).getElementsByTagName("testcase");
+            for (int i = 0; i < testcases.getLength(); i++) {
+                names.add(((Element) testcases.item(i)).getAttribute("name"));
+            }
+        }
+        return names;
+    }
+
+    private static List<Path> outputFiles(Repo repo, Module module) {
+        return reportFiles(repo, module, name -> name.endsWith("-output.txt"), "test output files");
+    }
+
     /** Each failure is named by its suite, then its test case: {@code <suite> > <test case>}. */
     static List<Failure> allFailures(Repo repo, Module module) {
         List<Failure> failures = new ArrayList<>();
@@ -7094,6 +7134,9 @@ final class ArchitectureTestRun {
 final class WholeTestRun {
 
     private static final String STORE_UPDATE_DISABLED = "Updating frozen violations is disabled";
+    static final String STORE_WRITE_NOTE = "note: the store needed a write; run the build with store writes allowed."
+            + " If that adds a rule to stored.rules, commit that entry and its store file on their own first; otherwise"
+            + " run debt-check again";
 
     private WholeTestRun() {
     }
@@ -7128,9 +7171,7 @@ final class WholeTestRun {
             }
         }
         if (storeUpdateRefused) {
-            failures.add("note: the store needed a write; run the build with store writes allowed. If that adds a"
-                    + " rule to stored.rules, commit that entry and its store file on their own first; otherwise run"
-                    + " debt-check again");
+            failures.add(STORE_WRITE_NOTE);
         }
         return new ArchitectureTestRun.Outcome(query, failures);
     }
@@ -7390,7 +7431,7 @@ final class DebtCheck {
         return names.stream().map(store::file).filter(changedPaths::contains).toList();
     }
 
-    private static List<String> writtenFiles(StoreDir store, StoreSnapshot beforeBuild) {
+    static List<String> writtenFiles(StoreDir store, StoreSnapshot beforeBuild) {
         Map<String, byte[]> before = beforeBuild.files();
         Map<String, byte[]> after = StoreSnapshot.of(beforeBuild.dir()).files();
         Set<String> names = new TreeSet<>(before.keySet());
@@ -7643,25 +7684,150 @@ final class RenameRule {
     }
 }
 
+enum UnclaimedId { NONE, LISTED, MAYBE_HIDDEN }
+
 final class RenameCheck {
 
     private static final Pattern ID_CALL = Pattern.compile("\\.id\\(\\s*\"([^\"]+)\"\\s*\\)");
     private static final String RULE_DOC_BUILDER = "RuleDoc.builder()";
+    /**
+     * The SDK's warning about store entries no live rule claims: the header, then one indented line per id, at most
+     * five, then {@code ... and N more}. Matched without its {@code WARNING: Corral — } prefix: a test JVM whose
+     * stderr is not UTF-8 mangles the dash.
+     */
+    private static final Pattern UNCLAIMED = Pattern.compile(
+            "stored\\.rules: (?:1 entry names|\\d+ entries name) no rule that is registered and live in this run:"
+                    + "\\R((?:  [^\\r\\n]*\\R?)*)");
+    private static final Pattern MORE = Pattern.compile("\\.\\.\\. and \\d+ more");
 
     private RenameCheck() {
     }
 
     static int run(Args args, PrintStream out) {
         RenameIds ids = RenameIds.of(args);
+        String from = ids.from();
+        String to = ids.to();
         Marker.refuseLeftovers(args.repo());
         Path top = RepoGit.topLevel(args.repo().toAbsolutePath().normalize());
         Repo repo = Repo.load(args.repo(), args.option("build"));
-        List<String> refusals = refusals(top, repo, ids.from(), ids.to());
+        List<String> refusals = refusals(top, repo, from, to);
         if (!refusals.isEmpty()) {
             return Upgrade.finish(refusals, List.of(), 2, out);
         }
-        out.println("renamed: " + ids.from() + " -> " + ids.to());
-        return 0;
+        List<ArchitectureTest> tests = UpgradeCheck.wiredTests(repo);
+        Predicate<String> knownToGit = path -> RepoGit.knownToGit(top, path);
+        List<StoreDir> dirs = StoreDir.all(repo, top);
+        Map<StoreDir, StoreSnapshot> beforeBuild = new LinkedHashMap<>();
+        dirs.forEach(store -> beforeBuild.put(store, StoreSnapshot.of(top.resolve(store.path()).normalize())));
+        repo.modules().forEach(module -> Reports.deleteOutputFiles(repo, module));
+        ArchitectureTestRun.Outcome outcome = WholeTestRun.run(repo, tests, ArchitectureTestRun.WRITES_FORBIDDEN);
+        List<String> logs = List.of("log: " + outcome.query().result().log());
+        List<String> moved = movedPaths(top, repo);
+        String undo = ChangedStore.restoreCommands(top.toString(), moved, knownToGit);
+        List<String> failures = new ArrayList<>();
+        for (String failure : outcome.failures()) {
+            failures.add(!failure.equals(WholeTestRun.STORE_WRITE_NOTE) ? failure : "note: " + to + "'s violation"
+                    + " text changed with the rename, so rename-rule cannot carry its frozen violations; to undo the"
+                    + " rename, run: " + undo + ", and put " + from + " back as the id in the sources");
+        }
+        beforeBuild.forEach((store, snapshot) -> {
+            if (!DebtCheck.writtenFiles(store, snapshot).isEmpty()) {
+                failures.add("failed: " + store.label() + " the build wrote to the freeze store " + store.path()
+                        + "; run: " + ChangedStore.restoreCommands(top.toString(), movedPaths(top, repo), knownToGit)
+                        + ", then rename-rule");
+            }
+        });
+        if (outcome.query().result().failure().isEmpty()) {
+            failures.addAll(unenforced(top, repo, tests, outcome.query(), beforeBuild, to));
+        }
+        if (!failures.isEmpty()) {
+            return Upgrade.finish(failures, logs, 1, out);
+        }
+        List<String> report = new ArrayList<>();
+        dirs.forEach(store -> report.add("store: " + store.label() + " " + store.path()));
+        report.add("renamed: " + from + " -> " + to);
+        Set<Module> verified = dirs.stream().map(StoreDir::owner).filter(Objects::nonNull)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        tests.forEach(test -> verified.add(test.module()));
+        repo.modules().stream().filter(verified::contains).forEach(module -> report.add("verified: " + module.name()));
+        return Upgrade.finish(report, logs, 0, out);
+    }
+
+    /** The store and corral.properties files that differ from HEAD. */
+    private static List<String> movedPaths(Path top, Repo repo) {
+        List<String> changed = RepoGit.changedPaths(top);
+        Set<String> moved = new LinkedHashSet<>(RepoGit.storeFiles(top, changed));
+        repo.modules().stream().map(module -> RepoGit.relative(top, CorralSettings.file(module)))
+                .filter(changed::contains).forEach(moved::add);
+        return List.copyOf(moved);
+    }
+
+    /** Every store that holds {@code to} needs a module that reads it and runs the rule. */
+    private static List<String> unenforced(Path top, Repo repo, List<ArchitectureTest> tests, ClasspathQuery query,
+            Map<StoreDir, StoreSnapshot> stores, String to) {
+        EffectiveConfigs configs = EffectiveConfigs.of(query);
+        List<Path> ruleFiles = sourceFiles(repo.root()).stream().filter(file -> ruleSource(ModuleScan.read(file), to))
+                .toList();
+        List<String> failures = new ArrayList<>();
+        Map<String, List<UnclaimedId>> byStore = new LinkedHashMap<>();
+        for (Module module : tests.stream().map(ArchitectureTest::module).distinct().toList()) {
+            try {
+                String store = RepoGit.relative(top, configs.of(module).storeDir());
+                byStore.computeIfAbsent(store, path -> new ArrayList<>()).add(proof(repo, module, ruleFiles, to));
+            } catch (SetupException e) {
+                failures.add("failed: " + e.getMessage());
+            }
+        }
+        stores.forEach((store, snapshot) -> {
+            if (!snapshot.index().containsKey(to)) {
+                return;
+            }
+            List<UnclaimedId> readers = byStore.getOrDefault(store.path(), List.of());
+            if (readers.contains(UnclaimedId.NONE)) {
+                return;
+            }
+            failures.add("failed: " + RenameIds.where(store) + " " + to + (readers.contains(UnclaimedId.MAYBE_HIDDEN)
+                    ? " may be in the freeze store with no rule running it: the build's warning lists only five of"
+                    + " the entries no rule claims; delete the others, as the warning says, then run rename-check again"
+                    : " is in the freeze store but no rule runs it in this module"));
+        });
+        return failures;
+    }
+
+    /**
+     * NONE when a test case of the module ran a class that declares {@code to}, else what the SDK's warning says. The
+     * warning is only read when no test case ran the class: it names nothing in a module that runs no Corral rule.
+     */
+    private static UnclaimedId proof(Repo repo, Module module, List<Path> ruleFiles, String to) {
+        List<String> testCases = Reports.testCaseNames(repo, module);
+        if (ruleFiles.stream().anyMatch(file -> ranRule(testCases, simpleName(file.getFileName().toString())))) {
+            return UnclaimedId.NONE;
+        }
+        // Gradle's test discovery initialises every test class with @ArchTest fields, so the rule registers unwired
+        // and the SDK never names it: only a test case can prove the rule ran.
+        boolean registeredByDiscovery = repo.tool() == BuildTool.GRADLE
+                && ruleFiles.stream().anyMatch(file -> file.startsWith(module.dir()));
+        return registeredByDiscovery ? UnclaimedId.LISTED
+                : unclaimed(String.join("\n", Reports.testErr(repo, module)), to);
+    }
+
+    static boolean ranRule(List<String> testCases, String ruleClass) {
+        return testCases.stream().anyMatch(name -> Arrays.asList(name.split(" > ")).contains(ruleClass));
+    }
+
+    static UnclaimedId unclaimed(String testErr, String id) {
+        boolean hidden = false;
+        Matcher warning = UNCLAIMED.matcher(testErr);
+        while (warning.find()) {
+            for (String line : warning.group(1).split("\\R")) {
+                String listed = line.strip();
+                if (listed.equals(id) || listed.startsWith(id + " (retired, replaced by ")) {
+                    return UnclaimedId.LISTED;
+                }
+                hidden |= MORE.matcher(listed).matches();
+            }
+        }
+        return hidden ? UnclaimedId.MAYBE_HIDDEN : UnclaimedId.NONE;
     }
 
     /** Every way the working tree differs from HEAD by more than renaming {@code from} to {@code to}. */

@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
@@ -57,10 +58,65 @@ class RenameCheckTest {
         assertThat(result.output()).contains("error: " + text);
     }
 
-    private static void assertAccepted(SetupProgram.Result result) {
-        assertThat(result.exitCode()).as(result.output()).isZero();
-        assertThat(result.output()).doesNotContain("error:");
-        assertThat(result.lines()).contains("renamed: acme.a -> acme.z");
+    /** The checks rename-check makes before its build; RenameCheckIT covers the build. */
+    @SuppressWarnings("unchecked")
+    private static List<String> refusals(Path repo) {
+        Object loaded = SetupProgram.call("Repo", "load", new Class<?>[] {Path.class, String.class}, repo, null);
+        Path top = (Path) SetupProgram.call("RepoGit", "topLevel", new Class<?>[] {Path.class}, repo);
+        return (List<String>) SetupProgram.call("RenameCheck", "refusals",
+                new Class<?>[] {Path.class, SetupProgram.type("Repo"), String.class, String.class},
+                top, loaded, "acme.a", "acme.z");
+    }
+
+    private static final String WARNING = "WARNING: Corral \u2014 archunit_store/stored.rules: %s no rule that is"
+            + " registered and live in this run:\n%s\nIf you ran a single rule this is expected.\n";
+
+    private static String unclaimed(String testErr, String id) {
+        return SetupProgram.call("RenameCheck", "unclaimed", new Class<?>[] {String.class, String.class}, testErr, id)
+                .toString();
+    }
+
+    @Test
+    void unclaimedFindsTheIdInTheWarning() {
+        assertThat(unclaimed("SLF4J(W): x\n" + WARNING.formatted("2 entries name", "  acme.q\n  acme.z"), "acme.z"))
+                .isEqualTo("LISTED");
+        assertThat(unclaimed(WARNING.formatted("1 entry names", "  acme.z (retired, replaced by acme.y)"), "acme.z"))
+                .isEqualTo("LISTED");
+        assertThat(unclaimed(WARNING.formatted("1 entry names", "  acme.z").replace("\n", "\r\n"), "acme.z"))
+                .isEqualTo("LISTED");
+    }
+
+    @Test
+    void unclaimedIgnoresOtherIdsAndOtherText() {
+        assertThat(unclaimed(WARNING.formatted("1 entry names", "  acme.z-b"), "acme.z")).isEqualTo("NONE");
+        assertThat(unclaimed("  acme.z\n", "acme.z")).isEqualTo("NONE");
+        assertThat(unclaimed("", "acme.z")).isEqualTo("NONE");
+    }
+
+    @Test
+    void unclaimedCannotRuleOutAnIdTheWarningCutOff() {
+        String listed = "  acme.a\n  acme.b\n  acme.c\n  acme.d\n  acme.e\n  ... and 2 more";
+
+        assertThat(unclaimed(WARNING.formatted("7 entries name", listed), "acme.z")).isEqualTo("MAYBE_HIDDEN");
+    }
+
+    private static boolean ranRule(List<String> testCases, String ruleClass) {
+        return (boolean) SetupProgram.call("RenameCheck", "ranRule", new Class<?>[] {List.class, String.class},
+                testCases, ruleClass);
+    }
+
+    @Test
+    void ranRuleFindsTheRuleClassAmongATestCasesGroups() {
+        assertThat(ranRule(List.of("LoggingRulesGroup > NoSystemOutRule > rule", "NoImplSuffixRule > rule"),
+                "NoImplSuffixRule")).isTrue();
+        assertThat(ranRule(List.of("ArchitectureRules > TeamRules > NoImplSuffixRule > rule"), "NoImplSuffixRule"))
+                .isTrue();
+    }
+
+    @Test
+    void ranRuleNeedsTheWholeClassName() {
+        assertThat(ranRule(List.of("NoImplSuffixRuleV2 > rule", "rule", "noImplSuffixRule"), "NoImplSuffixRule"))
+                .isFalse();
     }
 
     @Test
@@ -123,7 +179,7 @@ class RenameCheckTest {
         Files.delete(repo.resolve(RULE));
         FixtureRepo.write(repo.resolve(RULES + "NoImplNameRule.java"), renamed);
 
-        assertAccepted(run("rename-check", repo));
+        assertThat(refusals(repo)).isEmpty();
     }
 
     @Test
@@ -139,7 +195,7 @@ class RenameCheckTest {
                 }
                 """);
 
-        assertAccepted(run("rename-check", repo));
+        assertThat(refusals(repo)).isEmpty();
     }
 
     @Test
@@ -147,7 +203,7 @@ class RenameCheckTest {
         Path repo = repo(true, "corral.exclude.acme.a=We ship a CLI.\ncorral.exclude.acme.b=x\n");
         moveAndEditTheId(repo);
 
-        assertAccepted(run("rename-check", repo));
+        assertThat(refusals(repo)).isEmpty();
     }
 
     @Test
