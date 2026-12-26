@@ -34,6 +34,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -3152,7 +3153,6 @@ final class FilesChecks {
     static final Pattern PACKAGE_NAME =
             Pattern.compile("^[A-Za-z_$][A-Za-z0-9_$]*+(?:\\.[A-Za-z_$][A-Za-z0-9_$]*+)*+$");
     private static final Pattern PROPERTY_NAME = Pattern.compile("^[a-z0-9][a-z0-9-]*+(?:\\.[a-z0-9][a-z0-9-]*+)*+$");
-    private static final Pattern RULE_ID = Pattern.compile("^[a-z0-9]++(?:\\.[a-z0-9-]++)++$");
     static final String ALLOW_STORE_UPDATE_OFF = "-Darchunit.freeze.store.default.allowStoreUpdate=false";
     private static final int GIT_TIMEOUT_SECONDS = 30;
 
@@ -3282,7 +3282,7 @@ final class FilesChecks {
         }
         if (key.startsWith("corral.exclude.")) {
             String id = key.substring("corral.exclude.".length());
-            if (!RULE_ID.matcher(id).matches()) {
+            if (!RuleIds.SHAPE.matcher(id).matches()) {
                 return Optional.of("is not the shape of an exclusion; '" + id + "' is not a rule id");
             }
             return value.isBlank() ? Optional.of("needs a reason as the value") : Optional.empty();
@@ -7452,6 +7452,58 @@ final class DebtRename {
             }
         }
         return changed;
+    }
+}
+
+final class RuleIds {
+
+    /** RuleDoc's id shape; RuleDoc's constructor enforces the same at run time. */
+    static final Pattern SHAPE = Pattern.compile("^[a-z0-9]++(?:\\.[a-z0-9-]++)++$");
+    private static final int MAX_LENGTH = 72;
+    private static final int MAX_SEGMENTS = 4;
+
+    private RuleIds() {
+    }
+
+    static Optional<String> shapeProblem(String id) {
+        if (!SHAPE.matcher(id).matches()) {
+            return Optional.of("'" + id + "' is not lower-case dot-separated kebab-case");
+        }
+        if (id.length() > MAX_LENGTH) {
+            return Optional.of("'" + id + "' is " + id.length() + " characters; at most " + MAX_LENGTH);
+        }
+        int segments = id.split("\\.").length;
+        if (segments > MAX_SEGMENTS) {
+            return Optional.of("'" + id + "' has " + segments + " segments; at most " + MAX_SEGMENTS);
+        }
+        return Optional.empty();
+    }
+}
+
+final class RenameText {
+
+    /** One properties line: indent, key, separator, value, trailing blanks. Comment lines never match. */
+    private static final Pattern ENTRY = Pattern.compile(
+            "^([ \\t\\f]*)([^\\s=:#!][^\\s=:]*)((?:[ \\t\\f]*[=:][ \\t\\f]*|[ \\t\\f]+)?)(.*?)([ \\t\\f]*)$",
+            Pattern.MULTILINE);
+    static final String EXCLUDE = "corral.exclude.";
+
+    private RenameText() {
+    }
+
+    /** {@code from}'s line keyed {@code to}, and valued {@code to} when its file was named {@code from}. */
+    static String storedRules(String text, String from, String to) {
+        return rewrite(text, from, to, value -> value.equals(from) ? to : value);
+    }
+
+    static String exclusions(String text, String from, String to) {
+        return rewrite(text, EXCLUDE + from, EXCLUDE + to, UnaryOperator.identity());
+    }
+
+    private static String rewrite(String text, String key, String newKey, UnaryOperator<String> value) {
+        return ENTRY.matcher(text).replaceAll(entry -> Matcher.quoteReplacement(!entry.group(2).equals(key)
+                ? entry.group()
+                : entry.group(1) + newKey + entry.group(3) + value.apply(entry.group(4)) + entry.group(5)));
     }
 }
 
