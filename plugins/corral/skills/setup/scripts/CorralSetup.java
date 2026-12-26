@@ -77,6 +77,8 @@ public final class CorralSetup {
             + " --build\n"
             + "  rename-rule  move a team rule's freeze-store entries and corral.exclude entries to a new id;"
             + " --from <id> --to <id>, --build\n"
+            + "  rename-check  prove a rename: only the id changed against HEAD, the whole test build green with"
+            + " store writes forbidden, the new id run wherever a store holds it; --from, --to, --build, --timeout\n"
             + "  upgrade-check  prove the clean tree green with store writes forbidden before a Corral upgrade;\n"
             + "             --build, --timeout\n"
             + "  upgrade    after the version bump, re-freeze only what the release changed and prove the store;\n"
@@ -133,6 +135,9 @@ public final class CorralSetup {
                 }
                 case "rename-rule" -> {
                     return RenameRule.run(parsed, out);
+                }
+                case "rename-check" -> {
+                    return RenameCheck.run(parsed, out);
                 }
                 case "upgrade-check" -> {
                     return UpgradeCheck.run(parsed, out);
@@ -6745,6 +6750,23 @@ final class RepoGit {
      * untracked files included; the person's index is left as it is.
      */
     static Map<String, String> classRenames(Path top) {
+        Map<String, String> renames = new TreeMap<>();
+        sourceRenames(top).forEach((newPath, oldPath) -> {
+            byte[] before = showAtHead(top, oldPath);
+            String oldName = className(oldPath, before == null ? "" : new String(before, StandardCharsets.UTF_8));
+            String newName = className(newPath, ModuleScan.read(top.resolve(newPath)));
+            String other = oldName.equals(newName) ? null : renames.putIfAbsent(oldName, newName);
+            if (other != null && !other.equals(newName)) {
+                Set<String> both = new TreeSet<>(List.of(other, newName));
+                throw new SetupException(oldName + " was renamed to both " + String.join(" and ", both)
+                        + "; rename one of them in a separate paydown");
+            }
+        });
+        return renames;
+    }
+
+    /** New path to HEAD's path for each .java or .kt file git's rename detection pairs, as {@link #classRenames}. */
+    static Map<String, String> sourceRenames(Path top) {
         if (changedPaths(top).stream().noneMatch(path -> isSource(path) && deletedSinceHead(top, path))) {
             return Map.of();
         }
@@ -6754,21 +6776,12 @@ final class RepoGit {
             required(top, index, "read-tree", "HEAD");
             required(top, index, "add", "-A");
             String[] fields = required(top, index, "diff", "--cached", "-M", "--name-status", "-z", "HEAD").split("\0");
-            Map<String, String> renames = new TreeMap<>();
+            Map<String, String> renames = new LinkedHashMap<>();
             for (int i = 0; i < fields.length; ) {
                 String status = fields[i];
                 if (status.startsWith("R") && i + 2 < fields.length && isSource(fields[i + 1])
                         && isSource(fields[i + 2])) {
-                    byte[] before = showAtHead(top, fields[i + 1]);
-                    String oldName = className(fields[i + 1],
-                            before == null ? "" : new String(before, StandardCharsets.UTF_8));
-                    String newName = className(fields[i + 2], ModuleScan.read(top.resolve(fields[i + 2])));
-                    String other = oldName.equals(newName) ? null : renames.putIfAbsent(oldName, newName);
-                    if (other != null && !other.equals(newName)) {
-                        Set<String> both = new TreeSet<>(List.of(other, newName));
-                        throw new SetupException(oldName + " was renamed to both " + String.join(" and ", both)
-                                + "; rename one of them in a separate paydown");
-                    }
+                    renames.put(fields[i + 2], fields[i + 1]);
                 }
                 i += status.startsWith("R") || status.startsWith("C") ? 3 : 2;
             }
@@ -7627,6 +7640,199 @@ final class RenameRule {
                     + ChangedStore.restoreCommands(top.toString(), written, path -> RepoGit.knownToGit(top, path)));
         }
         return 0;
+    }
+}
+
+final class RenameCheck {
+
+    private static final Pattern ID_CALL = Pattern.compile("\\.id\\(\\s*\"([^\"]+)\"\\s*\\)");
+    private static final String RULE_DOC_BUILDER = "RuleDoc.builder()";
+
+    private RenameCheck() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        RenameIds ids = RenameIds.of(args);
+        Marker.refuseLeftovers(args.repo());
+        Path top = RepoGit.topLevel(args.repo().toAbsolutePath().normalize());
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        List<String> refusals = refusals(top, repo, ids.from(), ids.to());
+        if (!refusals.isEmpty()) {
+            return Upgrade.finish(refusals, List.of(), 2, out);
+        }
+        out.println("renamed: " + ids.from() + " -> " + ids.to());
+        return 0;
+    }
+
+    /** Every way the working tree differs from HEAD by more than renaming {@code from} to {@code to}. */
+    static List<String> refusals(Path top, Repo repo, String from, String to) {
+        Predicate<String> knownToGit = path -> RepoGit.knownToGit(top, path);
+        List<String> unmoved = new ArrayList<>();
+        List<String> beyond = new ArrayList<>();
+        List<String> moved = new ArrayList<>();
+        for (StoreDir store : StoreDir.all(repo, top)) {
+            Path dir = top.resolve(store.path()).normalize();
+            StoreSnapshot head = StoreSnapshot.atHead(top, dir);
+            StoreSnapshot now = StoreSnapshot.of(dir);
+            Map<String, byte[]> expected = renamed(head, from, to);
+            Set<String> names = new TreeSet<>(List.of(FreezeStores.INDEX, from, to));
+            names.addAll(head.files().keySet());
+            names.addAll(now.index().values());
+            moved.addAll(differing(store, names, head.files(), now.files()));
+            if (now.index().containsKey(from)) {
+                unmoved.add("error: " + from + " is still in the freeze store " + store.path()
+                        + "; run rename-rule first");
+                continue;
+            }
+            List<String> extra = differing(store, names, expected, now.files());
+            if (!extra.isEmpty()) {
+                beyond.add("error: " + store.label() + ": the freeze store changed beyond renaming " + from + " to "
+                        + to + "; run: " + ChangedStore.restoreCommands(top.toString(), extra, knownToGit));
+            }
+        }
+        for (Module module : repo.modules()) {
+            Path file = CorralSettings.file(module);
+            String path = RepoGit.relative(top, file);
+            byte[] committed = RepoGit.showAtHead(top, path);
+            String head = committed == null ? null : new String(committed, StandardCharsets.UTF_8);
+            String now = Files.isRegularFile(file) ? ModuleScan.readToRewrite(file) : null;
+            if (!Objects.equals(head, now)) {
+                moved.add(path);
+            }
+            if (now != null && PropertiesText.values(now, path).containsKey(RenameText.EXCLUDE + from)) {
+                unmoved.add("error: " + from + " is still excluded in " + path + "; run rename-rule first");
+            } else if (!Objects.equals(head == null ? null : RenameText.exclusions(head, from, to), now)) {
+                beyond.add("error: " + path + " changed beyond renaming " + RenameText.EXCLUDE + from + "; run: "
+                        + ChangedStore.restoreCommands(top.toString(), List.of(path), knownToGit));
+            }
+        }
+        List<String> refusals = new ArrayList<>(unmoved);
+        if (!unmoved.isEmpty() && !moved.isEmpty()) {
+            refusals.add("error: rename-rule's move is half done; run: "
+                    + ChangedStore.restoreCommands(top.toString(), moved, knownToGit) + ", then rename-rule");
+        }
+        refusals.addAll(beyond);
+        refusals.addAll(sources(top, repo, from, to, knownToGit));
+        return refusals;
+    }
+
+    /** HEAD's store as rename-rule leaves it. */
+    private static Map<String, byte[]> renamed(StoreSnapshot head, String from, String to) {
+        Map<String, byte[]> files = new TreeMap<>(head.files());
+        String name = head.index().get(from);
+        if (name != null) {
+            String index = new String(files.get(FreezeStores.INDEX), StandardCharsets.ISO_8859_1);
+            files.put(FreezeStores.INDEX,
+                    RenameText.storedRules(index, from, to).getBytes(StandardCharsets.ISO_8859_1));
+            if (name.equals(from) && files.containsKey(from)) {
+                files.put(to, files.remove(from));
+            }
+        }
+        return files;
+    }
+
+    private static List<String> differing(StoreDir store, Set<String> names, Map<String, byte[]> expected,
+            Map<String, byte[]> actual) {
+        return names.stream().filter(name -> !Arrays.equals(expected.get(name), actual.get(name)))
+                .map(store::file).toList();
+    }
+
+    private static List<String> sources(Path top, Repo repo, String from, String to, Predicate<String> knownToGit) {
+        Pattern signpost = Pattern.compile("DeprecatedRule\\s*\\.\\s*supersededBy\\(\\s*\"" + Pattern.quote(from)
+                + "\"\\s*,\\s*\"" + Pattern.quote(to) + "\"");
+        Map<String, String> renamedFrom = RepoGit.sourceRenames(top);
+        List<String> refusals = new ArrayList<>();
+        boolean found = false;
+        for (Path file : sourceFiles(repo.root())) {
+            String path = RepoGit.relative(top, file);
+            String text = ModuleScan.read(file);
+            String unsignposted = signpost.matcher(text).replaceAll("");
+            if (ruleSource(text, to)) {
+                found = true;
+                ruleChange(top, path, text, renamedFrom.getOrDefault(path, path), from, to, knownToGit)
+                        .ifPresent(refusals::add);
+            }
+            if (ruleSource(unsignposted, from)) {
+                refusals.add("error: " + from + " is still the id of a RuleDoc in " + path);
+            } else if (unsignposted.contains("\"" + from + "\"")) {
+                refusals.add("error: " + from + " is still named in " + path
+                        + "; only a DeprecatedRule.supersededBy signpost may name it");
+            }
+        }
+        if (!found) {
+            refusals.add("error: no RuleDoc in the sources has the id " + to);
+        }
+        return refusals;
+    }
+
+    /** Whether {@code text} declares a RuleDoc with {@code id}, inline or through a constant. */
+    private static boolean ruleSource(String text, String id) {
+        Matcher call = ID_CALL.matcher(text);
+        while (call.find()) {
+            if (call.group(1).equals(id)) {
+                return true;
+            }
+        }
+        return text.contains(RULE_DOC_BUILDER) && text.contains("\"" + id + "\"");
+    }
+
+    /** Empty when {@code now} is HEAD's {@code headPath} with only the id, and the class name a rename gave, changed. */
+    private static Optional<String> ruleChange(Path top, String path, String now, String headPath, String from,
+            String to, Predicate<String> knownToGit) {
+        byte[] committed = RepoGit.showAtHead(top, headPath);
+        if (committed == null) {
+            return Optional.of("error: " + path + ": the rule's source is new since HEAD; rename-rule renames an"
+                    + " existing rule, so put its class back where HEAD has it and change only the id");
+        }
+        String expected = new String(committed, StandardCharsets.UTF_8).replace("\"" + from + "\"", "\"" + to + "\"");
+        if (!headPath.equals(path)) {
+            Matcher oldPackage = Detect.PACKAGE.matcher(expected);
+            Matcher newPackage = Detect.PACKAGE.matcher(now);
+            if (oldPackage.find() && newPackage.find()) {
+                expected = expected.substring(0, oldPackage.start(1)) + newPackage.group(1)
+                        + expected.substring(oldPackage.end(1));
+            }
+            expected = Pattern.compile("\\b" + Pattern.quote(simpleName(headPath)) + "\\b").matcher(expected)
+                    .replaceAll(Matcher.quoteReplacement(simpleName(path)));
+        }
+        if (expected.equals(now)) {
+            return Optional.empty();
+        }
+        List<String> restore = headPath.equals(path) ? List.of(path) : List.of(headPath, path);
+        return Optional.of("error: " + path + ": the rule's source changed beyond its id; run: "
+                + ChangedStore.restoreCommands(top.toString(), restore, knownToGit));
+    }
+
+    private static String simpleName(String path) {
+        String file = path.substring(path.lastIndexOf('/') + 1);
+        return file.substring(0, file.lastIndexOf('.'));
+    }
+
+    private static List<Path> sourceFiles(Path root) {
+        List<Path> found = new ArrayList<>();
+        try {
+            Files.walkFileTree(root, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    boolean skipped = !dir.equals(root) && (Marker.SKIPPED_DIRECTORIES
+                            .contains(dir.getFileName().toString()) || Files.exists(dir.resolve(".git")));
+                    return skipped ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    String name = file.getFileName().toString();
+                    if (attrs.isRegularFile() && (name.endsWith(".java") || name.endsWith(".kt"))) {
+                        found.add(file);
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            throw new SetupException("cannot scan " + root + ": " + e.getMessage());
+        }
+        Collections.sort(found);
+        return found;
     }
 }
 
