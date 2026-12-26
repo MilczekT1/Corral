@@ -59,4 +59,10 @@ class RenameTextTest {
         assertThat(exclusions("corral.exclude.acme.a=We ship a CLI.\ncorral.exclude.acme.a-b=x\n", "acme.a", "acme.z"))
                 .isEqualTo("corral.exclude.acme.z=We ship a CLI.\ncorral.exclude.acme.a-b=x\n");
     }
+
+    @Test
+    void exclusionsKeepAByteOrderMark() {
+        assertThat(exclusions("\uFEFFcorral.exclude.acme.a=x\n", "acme.a", "acme.z"))
+                .isEqualTo("\uFEFFcorral.exclude.acme.z=x\n");
+    }
 }

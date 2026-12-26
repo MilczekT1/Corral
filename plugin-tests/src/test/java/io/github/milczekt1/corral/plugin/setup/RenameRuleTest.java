@@ -1,0 +1,148 @@
+package io.github.milczekt1.corral.plugin.setup;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+class RenameRuleTest {
+
+    private static final String CORE_STORE = "core/archunit_store";
+    private static final String APP_STORE = "app/archunit_store";
+    private static final String APP_SETTINGS = "app/src/test/resources/corral.properties";
+    private static final String VIOLATIONS = "Class <com.acme.core.FooImpl> is named Impl in (FooImpl.java:0)\n"
+            + "Class <com.acme.core.BarImpl> is named Impl in (BarImpl.java:0)\n";
+
+    private static SetupProgram.Result rename(Path repo, String... options) {
+        String[] args = new String[options.length + 2];
+        args[0] = "rename-rule";
+        args[1] = repo.toString();
+        System.arraycopy(options, 0, args, 2, options.length);
+        return SetupProgram.run(args);
+    }
+
+    private static Path coreStore() {
+        return FixtureRepo.withTeamRuleStore("maven-shared", Map.of(CORE_STORE, "acme.a=acme.a\n"),
+                Map.of(CORE_STORE + "/acme.a", VIOLATIONS));
+    }
+
+    private static void assertRefused(Path repo, SetupProgram.Result result, String text) {
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("error: " + text);
+        assertThat(FixtureRepo.gitStatus(repo)).isEmpty();
+    }
+
+    @Test
+    void movesTheKeyAndRenamesTheFileNamedAfterIt() {
+        Path repo = coreStore();
+
+        SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains("moved: core " + CORE_STORE + " acme.a -> acme.z (2 violations)");
+        assertThat(FixtureRepo.read(repo.resolve(CORE_STORE + "/stored.rules"))).isEqualTo("acme.z=acme.z\n");
+        assertThat(FixtureRepo.read(repo.resolve(CORE_STORE + "/acme.z"))).isEqualTo(VIOLATIONS);
+        assertThat(repo.resolve(CORE_STORE + "/acme.a")).doesNotExist();
+    }
+
+    @Test
+    void movesEveryStoreAndTheExclusion() {
+        Path repo = FixtureRepo.withTeamRuleStore("maven-shared",
+                Map.of(CORE_STORE, "acme.a=acme.a\n", APP_STORE, "acme.a=0b1c-uuid\nacme.b=acme.b\n"),
+                Map.of(CORE_STORE + "/acme.a", VIOLATIONS, APP_STORE + "/0b1c-uuid", VIOLATIONS,
+                        APP_STORE + "/acme.b", VIOLATIONS,
+                        APP_SETTINGS, "corral.exclude.acme.a=We ship a CLI.\ncorral.exclude.acme.b=x\n"));
+
+        SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+        assertThat(result.lines()).contains(
+                "moved: core " + CORE_STORE + " acme.a -> acme.z (2 violations)",
+                "moved: app " + APP_STORE + " acme.a -> acme.z (2 violations)",
+                "excluded: app " + APP_SETTINGS);
+        assertThat(FixtureRepo.read(repo.resolve(APP_STORE + "/stored.rules")))
+                .isEqualTo("acme.z=0b1c-uuid\nacme.b=acme.b\n");
+        assertThat(FixtureRepo.read(repo.resolve(APP_STORE + "/0b1c-uuid"))).isEqualTo(VIOLATIONS);
+        assertThat(FixtureRepo.read(repo.resolve(APP_SETTINGS)))
+                .isEqualTo("corral.exclude.acme.z=We ship a CLI.\ncorral.exclude.acme.b=x\n");
+    }
+
+    @Test
+    void requiresBothIds() {
+        Path repo = coreStore();
+
+        assertRefused(repo, rename(repo, "--from", "acme.a"), "--from <id> and --to <id> are required");
+    }
+
+    @Test
+    void refusesACatalogId() {
+        Path repo = coreStore();
+
+        assertRefused(repo, rename(repo, "--from", "corral.logging.no-stdout", "--to", "acme.z"),
+                "corral.logging.no-stdout is a Corral catalog id; rename-rule renames a team's own rules");
+        assertRefused(repo, rename(repo, "--from", "acme.a", "--to", "corral.acme.z"),
+                "corral.acme.z is a Corral catalog id; rename-rule renames a team's own rules");
+    }
+
+    @Test
+    void refusesABadShape() {
+        Path repo = coreStore();
+
+        assertRefused(repo, rename(repo, "--from", "acme.a", "--to", "Acme.Z"),
+                "--to: 'Acme.Z' is not lower-case dot-separated kebab-case");
+    }
+
+    @Test
+    void refusesAnUnknownFrom() {
+        Path repo = coreStore();
+
+        assertRefused(repo, rename(repo, "--from", "acme.b", "--to", "acme.z"),
+                "acme.b is in no freeze store and in no corral.exclude entry");
+    }
+
+    @Test
+    void refusesATakenTo() {
+        Path repo = FixtureRepo.withTeamRuleStore("maven-shared",
+                Map.of(CORE_STORE, "acme.a=acme.a\nacme.b=acme.b\n"),
+                Map.of(CORE_STORE + "/acme.a", VIOLATIONS, CORE_STORE + "/acme.b", VIOLATIONS,
+                        CORE_STORE + "/acme.c", VIOLATIONS,
+                        APP_SETTINGS, "corral.exclude.acme.d=reason\n"));
+
+        assertRefused(repo, rename(repo, "--from", "acme.a", "--to", "acme.b"),
+                "acme.b is already in the freeze store " + CORE_STORE);
+        assertRefused(repo, rename(repo, "--from", "acme.a", "--to", "acme.d"),
+                "acme.d is already excluded in " + APP_SETTINGS);
+        assertRefused(repo, rename(repo, "--from", "acme.a", "--to", "acme.c"),
+                CORE_STORE + "/acme.c already exists");
+    }
+
+    @Test
+    void refusesAChangedStore() throws Exception {
+        Path repo = coreStore();
+        Path index = repo.resolve(CORE_STORE + "/stored.rules");
+        Files.writeString(index, "acme.a=acme.a\n#edited\n");
+        String status = FixtureRepo.gitStatus(repo);
+
+        SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
+
+        assertThat(result.exitCode()).as(result.output()).isEqualTo(2);
+        assertThat(result.output()).contains("error: " + CORE_STORE
+                + "/stored.rules changed since HEAD; commit or restore it before rename-rule moves it");
+        assertThat(FixtureRepo.gitStatus(repo)).isEqualTo(status);
+        assertThat(FixtureRepo.read(index)).isEqualTo("acme.a=acme.a\n#edited\n");
+        assertThat(repo.resolve(CORE_STORE + "/acme.a")).exists();
+    }
+
+    @Test
+    void allowsChangedSources() {
+        Path repo = coreStore();
+        FixtureRepo.edit(repo.resolve("core/src/main/java/com/acme/core/PriceCalculator.java"),
+                text -> text + "\n// edited\n");
+
+        SetupProgram.Result result = rename(repo, "--from", "acme.a", "--to", "acme.z");
+
+        assertThat(result.exitCode()).as(result.output()).isZero();
+    }
+}

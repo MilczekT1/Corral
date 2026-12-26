@@ -75,6 +75,8 @@ public final class CorralSetup {
             + " the whole test build green with store writes forbidden; --build, --timeout\n"
             + "  debt-rename  after renaming or moving classes, carry their frozen violations to the new names;"
             + " --build\n"
+            + "  rename-rule  move a team rule's freeze-store entries and corral.exclude entries to a new id;"
+            + " --from <id> --to <id>, --build\n"
             + "  upgrade-check  prove the clean tree green with store writes forbidden before a Corral upgrade;\n"
             + "             --build, --timeout\n"
             + "  upgrade    after the version bump, re-freeze only what the release changed and prove the store;\n"
@@ -128,6 +130,9 @@ public final class CorralSetup {
                 }
                 case "debt-rename" -> {
                     return DebtRename.run(parsed, out);
+                }
+                case "rename-rule" -> {
+                    return RenameRule.run(parsed, out);
                 }
                 case "upgrade-check" -> {
                     return UpgradeCheck.run(parsed, out);
@@ -7482,9 +7487,9 @@ final class RuleIds {
 
 final class RenameText {
 
-    /** One properties line: indent, key, separator, value, trailing blanks. Comment lines never match. */
+    /** One properties line: byte order mark and indent, key, separator, value, trailing blanks. Comments never match. */
     private static final Pattern ENTRY = Pattern.compile(
-            "^([ \\t\\f]*)([^\\s=:#!][^\\s=:]*)((?:[ \\t\\f]*[=:][ \\t\\f]*|[ \\t\\f]+)?)(.*?)([ \\t\\f]*)$",
+            "^(\\uFEFF?[ \\t\\f]*)([^\\s=:#!][^\\s=:]*)((?:[ \\t\\f]*[=:][ \\t\\f]*|[ \\t\\f]+)?)(.*?)([ \\t\\f]*)$",
             Pattern.MULTILINE);
     static final String EXCLUDE = "corral.exclude.";
 
@@ -7504,6 +7509,124 @@ final class RenameText {
         return ENTRY.matcher(text).replaceAll(entry -> Matcher.quoteReplacement(!entry.group(2).equals(key)
                 ? entry.group()
                 : entry.group(1) + newKey + entry.group(3) + value.apply(entry.group(4)) + entry.group(5)));
+    }
+}
+
+record RenameIds(String from, String to) {
+
+    static RenameIds of(Args args) {
+        String from = args.option("from");
+        String to = args.option("to");
+        if (from == null || to == null) {
+            throw new SetupException("--from <id> and --to <id> are required");
+        }
+        for (String id : List.of(from, to)) {
+            if (id.startsWith("corral.")) {
+                throw new SetupException(id + " is a Corral catalog id; rename-rule renames a team's own rules");
+            }
+        }
+        RuleIds.shapeProblem(to).ifPresent(problem -> {
+            throw new SetupException("--to: " + problem);
+        });
+        return new RenameIds(from, to);
+    }
+
+    static String where(StoreDir store) {
+        return store.owner() == null ? store.path() : store.owner().name() + " " + store.path();
+    }
+
+    static String violations(int count) {
+        return count + (count == 1 ? " violation" : " violations");
+    }
+}
+
+final class RenameRule {
+
+    private RenameRule() {
+    }
+
+    static int run(Args args, PrintStream out) {
+        RenameIds ids = RenameIds.of(args);
+        String from = ids.from();
+        String to = ids.to();
+        Marker.refuseLeftovers(args.repo());
+        Path top = RepoGit.topLevel(args.repo().toAbsolutePath().normalize());
+        Repo repo = Repo.load(args.repo(), args.option("build"));
+        List<String> changed = RepoGit.changedPaths(top);
+        Map<Module, String> settings = new LinkedHashMap<>();
+        for (Module module : repo.modules()) {
+            Path file = CorralSettings.file(module);
+            if (Files.isRegularFile(file) || changed.contains(RepoGit.relative(top, file))) {
+                settings.put(module, RepoGit.relative(top, file));
+            }
+        }
+        List<String> refusals = new ArrayList<>();
+        Set<String> guarded = new LinkedHashSet<>(RepoGit.storeFiles(top, changed));
+        changed.stream().filter(settings::containsValue).forEach(guarded::add);
+        guarded.forEach(path -> refusals.add("error: " + path
+                + " changed since HEAD; commit or restore it before rename-rule moves it"));
+        if (!refusals.isEmpty()) {
+            return Upgrade.finish(refusals, List.of(), 2, out);
+        }
+        List<StoreDir> moving = new ArrayList<>();
+        for (StoreDir store : StoreDir.all(repo, top)) {
+            Map<String, String> index = StoreSnapshot.of(top.resolve(store.path()).normalize()).index();
+            if (index.containsKey(to)) {
+                refusals.add("error: " + to + " is already in the freeze store " + store.path());
+            }
+            if (index.containsKey(from)) {
+                moving.add(store);
+                if (Files.exists(top.resolve(store.file(to)))) {
+                    refusals.add("error: " + store.file(to) + " already exists");
+                }
+            }
+        }
+        Map<Module, String> excluding = new LinkedHashMap<>();
+        settings.forEach((module, path) -> {
+            Path file = top.resolve(path);
+            Map<String, String> values = PropertiesText.values(ModuleScan.readToRewrite(file), path);
+            if (values.containsKey(RenameText.EXCLUDE + to)) {
+                refusals.add("error: " + to + " is already excluded in " + path);
+            }
+            if (values.containsKey(RenameText.EXCLUDE + from)) {
+                excluding.put(module, path);
+            }
+        });
+        if (moving.isEmpty() && excluding.isEmpty()) {
+            refusals.add(0, "error: " + from + " is in no freeze store and in no corral.exclude entry");
+        }
+        if (!refusals.isEmpty()) {
+            return Upgrade.finish(refusals, List.of(), 2, out);
+        }
+        List<String> written = new ArrayList<>();
+        try {
+            for (StoreDir store : moving) {
+                Path dir = top.resolve(store.path()).normalize();
+                StoreSnapshot snapshot = StoreSnapshot.of(dir);
+                if (snapshot.index().get(from).equals(from) && Files.isRegularFile(dir.resolve(from))) {
+                    written.add(store.file(from));
+                    written.add(store.file(to));
+                    Files.move(dir.resolve(from), dir.resolve(to));
+                }
+                Path index = dir.resolve(FreezeStores.INDEX);
+                written.add(store.file(FreezeStores.INDEX));
+                String text = new String(Files.readAllBytes(index), StandardCharsets.ISO_8859_1);
+                Files.write(index, RenameText.storedRules(text, from, to).getBytes(StandardCharsets.ISO_8859_1));
+                out.println("moved: " + RenameIds.where(store) + " " + from + " -> " + to + " ("
+                        + RenameIds.violations(snapshot.violations().get(from).size()) + ")");
+            }
+            for (Map.Entry<Module, String> exclusion : excluding.entrySet()) {
+                Path file = top.resolve(exclusion.getValue());
+                String text = ModuleScan.readToRewrite(file);
+                written.add(exclusion.getValue());
+                Files.writeString(file, RenameText.exclusions(text, from, to), StandardCharsets.UTF_8);
+                out.println("excluded: " + exclusion.getKey().name() + " " + exclusion.getValue());
+            }
+        } catch (IOException e) {
+            throw new SetupException("cannot finish the rename: " + e.getMessage() + "; run: "
+                    + ChangedStore.restoreCommands(top.toString(), written, path -> RepoGit.knownToGit(top, path)));
+        }
+        return 0;
     }
 }
 

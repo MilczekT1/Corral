@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -71,6 +72,18 @@ final class FixtureRepo {
         if (!Files.isRegularFile(installed) || !Files.isRegularFile(built) || !sha256(installed).equals(sha256(built))) {
             throw new AssertionError("run ./mvnw install first: the nested builds resolve Corral from the local repository");
         }
+    }
+
+    /**
+     * A copy of {@code fixture} with each {@code storedRules} entry (store directory to its stored.rules text) and
+     * each {@code files} entry (path to content) written and committed.
+     */
+    static Path withTeamRuleStore(String fixture, Map<String, String> storedRules, Map<String, String> files) {
+        Path repo = copy(fixture);
+        storedRules.forEach((store, index) -> write(repo.resolve(store).resolve("stored.rules"), index));
+        files.forEach((path, content) -> write(repo.resolve(path), content));
+        commit(repo);
+        return repo;
     }
 
     static void init(Path repo) {
