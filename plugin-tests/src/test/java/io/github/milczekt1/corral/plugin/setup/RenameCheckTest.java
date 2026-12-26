@@ -58,7 +58,6 @@ class RenameCheckTest {
         assertThat(result.output()).contains("error: " + text);
     }
 
-    /** The checks rename-check makes before its build; RenameCheckIT covers the build. */
     @SuppressWarnings("unchecked")
     private static List<String> refusals(Path repo) {
         Object loaded = SetupProgram.call("Repo", "load", new Class<?>[] {Path.class, String.class}, repo, null);
@@ -204,6 +203,34 @@ class RenameCheckTest {
         moveAndEditTheId(repo);
 
         assertThat(refusals(repo)).isEmpty();
+    }
+
+    @Test
+    void acceptsACheckoutWithCrlfLineEndings() {
+        Path repo = repo(true, "corral.exclude.acme.a=We ship a CLI.\n");
+        git(repo, "config", "core.autocrlf", "true");
+        git(repo, "rm", "-q", "-r", "--cached", ".");
+        git(repo, "reset", "-q", "--hard");
+        assertThat(FixtureRepo.read(repo.resolve(RULE))).contains("\r\n");
+        assertThat(FixtureRepo.read(repo.resolve(CORE_STORE + "/stored.rules"))).endsWith("\r\n");
+        moveAndEditTheId(repo);
+
+        assertThat(refusals(repo)).isEmpty();
+    }
+
+    private static void git(Path repo, String... args) {
+        List<String> command = new java.util.ArrayList<>(List.of("git"));
+        command.addAll(List.of(args));
+        try {
+            Process process = new ProcessBuilder(command).directory(repo.toFile()).redirectErrorStream(true).start();
+            String output = new String(process.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            assertThat(process.waitFor()).as(command + ": " + output).isZero();
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test

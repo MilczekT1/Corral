@@ -32,6 +32,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
@@ -5647,13 +5648,19 @@ final class Reports {
         return texts;
     }
 
-    /** Each test case's name in the module's reports; ArchUnit names one {@code <class> > ... > <field>}. */
+    /**
+     * Each test case's name in the module's reports, ArchUnit's {@code <class> > ... > <field>}, and the simple name of
+     * its {@code classname}, where Surefire may put the class that declares an ArchUnit test case.
+     */
     static List<String> testCaseNames(Repo repo, Module module) {
         List<String> names = new ArrayList<>();
         for (Path report : allReports(repo, module)) {
             NodeList testcases = Xml.parse(report).getElementsByTagName("testcase");
             for (int i = 0; i < testcases.getLength(); i++) {
-                names.add(((Element) testcases.item(i)).getAttribute("name"));
+                Element testcase = (Element) testcases.item(i);
+                String className = testcase.getAttribute("classname");
+                names.add(testcase.getAttribute("name"));
+                names.add(className.substring(className.lastIndexOf('.') + 1));
             }
         }
         return names;
@@ -6441,14 +6448,23 @@ record StoreSnapshot(Path dir, Map<String, byte[]> files) {
 
     /** HEAD's store in {@code dir}; empty when HEAD has no stored.rules there, whatever the working tree holds. */
     static StoreSnapshot atHead(Path top, Path dir) {
+        return atHead(top, dir, RepoGit::showAtHead);
+    }
+
+    /** {@link #atHead} as a checkout writes its files, so it compares byte for byte with the working tree. */
+    static StoreSnapshot checkedOutAtHead(Path top, Path dir) {
+        return atHead(top, dir, RepoGit::checkedOutAtHead);
+    }
+
+    private static StoreSnapshot atHead(Path top, Path dir, BiFunction<Path, String, byte[]> show) {
         String prefix = RepoGit.relative(top, dir);
         prefix = prefix.equals(".") ? "" : prefix + "/";
         Map<String, byte[]> files = new TreeMap<>();
-        byte[] index = RepoGit.showAtHead(top, prefix + FreezeStores.INDEX);
+        byte[] index = show.apply(top, prefix + FreezeStores.INDEX);
         if (index != null) {
             files.put(FreezeStores.INDEX, index);
             for (String name : new StoreSnapshot(dir, files).index().values()) {
-                byte[] content = RepoGit.showAtHead(top, prefix + name);
+                byte[] content = show.apply(top, prefix + name);
                 if (content != null) {
                     files.put(name, content);
                 }
@@ -6782,6 +6798,15 @@ final class RepoGit {
     /** The bytes of {@code path} in HEAD; null when git cannot show them, whether HEAD lacks the file or git failed. */
     static byte[] showAtHead(Path top, String path) {
         Output output = git(top, "show", "HEAD:" + path);
+        return output.exitCode() == 0 ? output.bytes() : null;
+    }
+
+    /**
+     * {@link #showAtHead} as a checkout writes the file: with the repository's line-ending conversion and other
+     * filters, such as {@code core.autocrlf}, applied.
+     */
+    static byte[] checkedOutAtHead(Path top, String path) {
+        Output output = git(top, "cat-file", "--filters", "HEAD:" + path);
         return output.exitCode() == 0 ? output.bytes() : null;
     }
 
@@ -7794,21 +7819,16 @@ final class RenameCheck {
         return failures;
     }
 
-    /**
-     * NONE when a test case of the module ran a class that declares {@code to}, else what the SDK's warning says. The
-     * warning is only read when no test case ran the class: it names nothing in a module that runs no Corral rule.
-     */
+    /** NONE when a test case of the module ran a class that declares {@code to}, else what the SDK's warning says. */
     private static UnclaimedId proof(Repo repo, Module module, List<Path> ruleFiles, String to) {
         List<String> testCases = Reports.testCaseNames(repo, module);
         if (ruleFiles.stream().anyMatch(file -> ranRule(testCases, simpleName(file.getFileName().toString())))) {
             return UnclaimedId.NONE;
         }
-        // Gradle's test discovery initialises every test class with @ArchTest fields, so the rule registers unwired
-        // and the SDK never names it: only a test case can prove the rule ran.
-        boolean registeredByDiscovery = repo.tool() == BuildTool.GRADLE
-                && ruleFiles.stream().anyMatch(file -> file.startsWith(module.dir()));
-        return registeredByDiscovery ? UnclaimedId.LISTED
-                : unclaimed(String.join("\n", Reports.testErr(repo, module)), to);
+        // Anything that initialises the rule's class registers its id, such as Gradle's test discovery or a test of the
+        // rule, and the SDK then never names it: a rule in this module is proven by a test case alone.
+        boolean ruleInModule = ruleFiles.stream().anyMatch(file -> file.startsWith(module.dir()));
+        return ruleInModule ? UnclaimedId.LISTED : unclaimed(String.join("\n", Reports.testErr(repo, module)), to);
     }
 
     static boolean ranRule(List<String> testCases, String ruleClass) {
@@ -7838,7 +7858,7 @@ final class RenameCheck {
         List<String> moved = new ArrayList<>();
         for (StoreDir store : StoreDir.all(repo, top)) {
             Path dir = top.resolve(store.path()).normalize();
-            StoreSnapshot head = StoreSnapshot.atHead(top, dir);
+            StoreSnapshot head = StoreSnapshot.checkedOutAtHead(top, dir);
             StoreSnapshot now = StoreSnapshot.of(dir);
             Map<String, byte[]> expected = renamed(head, from, to);
             Set<String> names = new TreeSet<>(List.of(FreezeStores.INDEX, from, to));
@@ -7859,7 +7879,7 @@ final class RenameCheck {
         for (Module module : repo.modules()) {
             Path file = CorralSettings.file(module);
             String path = RepoGit.relative(top, file);
-            byte[] committed = RepoGit.showAtHead(top, path);
+            byte[] committed = RepoGit.checkedOutAtHead(top, path);
             String head = committed == null ? null : new String(committed, StandardCharsets.UTF_8);
             String now = Files.isRegularFile(file) ? ModuleScan.readToRewrite(file) : null;
             if (!Objects.equals(head, now)) {
@@ -7945,7 +7965,7 @@ final class RenameCheck {
     /** Empty when {@code now} is HEAD's {@code headPath} with only the id, and the class name a rename gave, changed. */
     private static Optional<String> ruleChange(Path top, String path, String now, String headPath, String from,
             String to, Predicate<String> knownToGit) {
-        byte[] committed = RepoGit.showAtHead(top, headPath);
+        byte[] committed = RepoGit.checkedOutAtHead(top, headPath);
         if (committed == null) {
             return Optional.of("error: " + path + ": the rule's source is new since HEAD; rename-rule renames an"
                     + " existing rule, so put its class back where HEAD has it and change only the id");

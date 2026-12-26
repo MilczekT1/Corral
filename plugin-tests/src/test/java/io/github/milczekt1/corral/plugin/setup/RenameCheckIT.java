@@ -6,7 +6,9 @@ import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -19,6 +21,10 @@ class RenameCheckIT {
     private static final String MODULE_RULE = "core/src/test/java/com/acme/core/architecture/NoImplSuffixRule.java";
     private static final String CORE_TEST = "core/src/test/java/com/acme/core/architecture/ArchitectureTest.java";
     private static final String APP_TEST = "app/src/test/java/com/acme/app/architecture/ArchitectureTest.java";
+    private static final String MODULE_RULE_TEST =
+            "core/src/test/java/com/acme/core/architecture/NoImplSuffixRuleTest.java";
+    private static final String OLD_ID = "acme.no-impl-suffix";
+    private static final String NEW_ID = "acme.naming.no-impl-suffix";
     private static final String DEFINITION = "noClasses().should().resideInAPackage(\"com.acme..\")";
     private static final String NAMING_FIELD =
             "\n    @ArchTest\n    static final ArchTests naming = ArchTests.in(NoImplSuffixRule.class);\n";
@@ -69,16 +75,54 @@ class RenameCheckIT {
     }
 
     private static Result check(Path repo) {
+        return check(repo, "acme.a", "acme.z");
+    }
+
+    private static Result check(Path repo, String from, String to) {
         String status = FixtureRepo.gitStatus(repo);
-        Result result = SetupProgram.runProcess(repo, Map.of(), "rename-check", repo.toString(), "--from", "acme.a",
-                "--to", "acme.z");
+        Result result = SetupProgram.runProcess(repo, Map.of(), "rename-check", repo.toString(), "--from", from,
+                "--to", to);
         assertThat(FixtureRepo.gitStatus(repo)).as("rename-check writes nothing").isEqualTo(status);
         return result;
     }
 
+    /** An eval case's repository, seeded, with every "acme.no-impl-suffix" in its sources renamed and the store moved. */
+    private static Path renamedTeamRule(String evalCase, UnaryOperator<Path> change) {
+        Path repo = seeded(change.apply(FixtureRepo.copy(evalCase)));
+        for (String file : List.of(MODULE_RULE, MODULE_RULE_TEST, SHARED_RULE)) {
+            if (Files.exists(repo.resolve(file))) {
+                FixtureRepo.edit(repo.resolve(file), text -> text.replace("\"" + OLD_ID + "\"", "\"" + NEW_ID + "\""));
+            }
+        }
+        Result moved = SetupProgram.runProcess(repo, Map.of(), "rename-rule", repo.toString(), "--from", OLD_ID,
+                "--to", NEW_ID);
+        assertThat(moved.exitCode()).as(moved.output()).isZero();
+        return repo;
+    }
+
+    private static Path junitFirst(Path repo) {
+        String rules = """
+                    <dependency>
+                      <groupId>com.acme</groupId>
+                      <artifactId>architecture-rules</artifactId>
+                      <version>${project.version}</version>
+                      <scope>test</scope>
+                    </dependency>
+                """;
+        FixtureRepo.edit(repo.resolve("core/pom.xml"), pom -> pom.replace(rules, "")
+                .replace("    </dependency>\n  </dependencies>", "    </dependency>\n" + rules + "  </dependencies>"));
+        assertThat(FixtureRepo.read(repo.resolve("core/pom.xml"))).contains("junit-jupiter</artifactId>\n"
+                + "      <scope>test</scope>\n    </dependency>\n    <dependency>\n      <groupId>com.acme");
+        return repo;
+    }
+
     private static void assertVerified(Result result, String... modules) {
+        assertRenamed(result, "acme.a", "acme.z", modules);
+    }
+
+    private static void assertRenamed(Result result, String from, String to, String... modules) {
         assertThat(result.exitCode()).as(result.output()).isZero();
-        assertThat(result.lines()).contains("renamed: acme.a -> acme.z");
+        assertThat(result.lines()).contains("renamed: " + from + " -> " + to);
         for (String module : modules) {
             assertThat(result.lines()).contains("verified: " + module);
         }
@@ -86,9 +130,13 @@ class RenameCheckIT {
     }
 
     private static void assertUnwired(Result result, String module, String store) {
+        assertUnwired(result, module, store, "acme.z");
+    }
+
+    private static void assertUnwired(Result result, String module, String store, String id) {
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
-        assertThat(result.lines()).contains("failed: " + module + " " + store
-                + " acme.z is in the freeze store but no rule runs it in this module");
+        assertThat(result.lines()).contains("failed: " + module + " " + store + " " + id
+                + " is in the freeze store but no rule runs it in this module");
     }
 
     @Test
@@ -118,6 +166,42 @@ class RenameCheckIT {
         rename(repo, MODULE_RULE);
 
         assertVerified(check(repo), ":core", ":app");
+    }
+
+    @Test
+    void mavenModuleRuleIsVerified() {
+        Path repo = renamedTeamRule("rename-module-rule", RenameCheckIT::junitFirst);
+
+        assertRenamed(check(repo, OLD_ID, NEW_ID), OLD_ID, NEW_ID, "core", "app");
+    }
+
+    @Test
+    void mavenModuleRuleRunOnlyByItsOwnTestFails() {
+        Path repo = renamedTeamRule("rename-module-rule", RenameCheckIT::junitFirst);
+        unwire(repo, CORE_TEST);
+
+        assertUnwired(check(repo, OLD_ID, NEW_ID), "core", "core/archunit_store", NEW_ID);
+    }
+
+    @Test
+    void gradleSharedRuleWithAnExclusionIsVerified() {
+        Path repo = renamedTeamRule("rename-shared-rule-with-exclusion", UnaryOperator.identity());
+
+        assertRenamed(check(repo, OLD_ID, NEW_ID), OLD_ID, NEW_ID, ":core", ":app");
+        assertThat(FixtureRepo.read(repo.resolve("app/src/test/resources/corral.properties")))
+                .contains("corral.exclude." + NEW_ID + "=").doesNotContain(OLD_ID);
+    }
+
+    @Test
+    void gradleSharedRuleDroppedWiringFails() {
+        Path repo = renamedTeamRule("rename-shared-rule-with-exclusion", UnaryOperator.identity());
+        FixtureRepo.edit(repo.resolve(CORE_TEST), text -> text
+                .replace("import com.acme.architecture.ArchitectureRules;\n",
+                        "import io.github.milczekt1.corral.groups.LoggingRulesGroup;\n")
+                .replace("ArchTests rules = ArchTests.in(ArchitectureRules.class);",
+                        "ArchTests logging = ArchTests.in(LoggingRulesGroup.class);"));
+
+        assertUnwired(check(repo, OLD_ID, NEW_ID), ":core", "core/src/test/resources/archunit/frozen", NEW_ID);
     }
 
     @Test
