@@ -125,6 +125,36 @@ class RenameRuleTest {
     }
 
     @Test
+    void refusesAStoreKeyItCannotRewrite() {
+        Path repo = FixtureRepo.committedCopy("maven-shared",
+                Map.of(CORE_STORE + "/stored.rules", "acme\\.a=acme.a\n", CORE_STORE + "/acme.a", VIOLATIONS));
+
+        assertRefused(repo, rename(repo, "--from", "acme.a", "--to", "acme.z"), CORE_STORE
+                + "/stored.rules writes acme.a in a form rename-rule cannot rewrite; write the line as acme.a=<file>,"
+                + " commit it, and run rename-rule again");
+    }
+
+    @Test
+    void refusesAnExclusionKeyItCannotRewrite() {
+        Path repo = FixtureRepo.committedCopy("maven-shared", Map.of(CORE_STORE + "/stored.rules", "acme.a=acme.a\n",
+                CORE_STORE + "/acme.a", VIOLATIONS, APP_SETTINGS, "corral.exclude.acme\\.a=We ship a CLI.\n"));
+
+        assertRefused(repo, rename(repo, "--from", "acme.a", "--to", "acme.z"), APP_SETTINGS
+                + " writes corral.exclude.acme.a in a form rename-rule cannot rewrite; write the line as"
+                + " corral.exclude.acme.a=<reason>, commit it, and run rename-rule again");
+    }
+
+    @Test
+    void refusesANewFileGitIgnores() {
+        Path repo = FixtureRepo.committedCopy("maven-shared", Map.of(CORE_STORE + "/stored.rules", "acme.a=acme.a\n",
+                CORE_STORE + "/acme.a", VIOLATIONS, CORE_STORE + "/.gitignore", "acme.z\n"));
+
+        assertRefused(repo, rename(repo, "--from", "acme.a", "--to", "acme.z"), CORE_STORE
+                + "/acme.z is ignored by git, so the moved violations would not be committed; change the ignore rule"
+                + " that matches it, commit, and run rename-rule again");
+    }
+
+    @Test
     void refusesABadShape() {
         Path repo = coreStore();
 

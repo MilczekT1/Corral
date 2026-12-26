@@ -120,7 +120,8 @@ class RenameCheckIT {
     private static void assertUnwired(Result result, String module, String store) {
         assertThat(result.exitCode()).as(result.output()).isEqualTo(1);
         assertThat(result.lines()).contains("failed: " + module + " " + store + " " + NEW_ID
-                + " is in the freeze store but no rule runs it in this module");
+                + " is in the freeze store but no test case of this module ran NoImplSuffixRule; wire the rule with"
+                + " ArchTests.in(NoImplSuffixRule.class)");
     }
 
     @Test
@@ -132,16 +133,24 @@ class RenameCheckIT {
     }
 
     @Test
-    void mavenRuleWiredByAFieldIsVerified() {
+    void mavenRuleWiredByAFieldFails() {
         Path repo = mavenRepo(DEFINITION);
-        for (String test : new String[] {CORE_TEST, APP_TEST}) {
-            FixtureRepo.edit(repo.resolve(test), text -> text.replace(NAMING_FIELD,
-                    "\n    @ArchTest\n    static final com.tngtech.archunit.lang.ArchRule naming = NoImplSuffixRule.rule;\n"));
-        }
+        FixtureRepo.edit(repo.resolve(APP_TEST), text -> text.replace(NAMING_FIELD,
+                "\n    @ArchTest\n    static final com.tngtech.archunit.lang.ArchRule naming = NoImplSuffixRule.rule;\n"));
         FixtureRepo.commit(repo);
         rename(repo);
 
-        assertVerified(check(repo), "core", "app");
+        assertUnwired(check(repo), "app", "app/archunit_store");
+    }
+
+    @Test
+    void mavenSharedRuleOnlyReferencedFails() {
+        Path repo = mavenRepo(DEFINITION);
+        rename(repo);
+        FixtureRepo.edit(repo.resolve(APP_TEST), text -> text.replace(NAMING_FIELD,
+                "\n    static final String described = NoImplSuffixRule.rule.getDescription();\n"));
+
+        assertUnwired(check(repo), "app", "app/archunit_store");
     }
 
     @Test

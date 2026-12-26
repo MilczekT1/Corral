@@ -70,38 +70,6 @@ class RenameCheckTest {
                 top, loaded, "acme.a", "acme.z");
     }
 
-    private static final String WARNING = "WARNING: Corral \u2014 archunit_store/stored.rules: %s no rule that is"
-            + " registered and live in this run:\n%s\nIf you ran a single rule this is expected.\n";
-
-    private static String unclaimed(String testErr, String id) {
-        return SetupProgram.call("RenameCheck", "unclaimed", new Class<?>[] {String.class, String.class}, testErr, id)
-                .toString();
-    }
-
-    @Test
-    void unclaimedFindsTheIdInTheWarning() {
-        assertThat(unclaimed("SLF4J(W): x\n" + WARNING.formatted("2 entries name", "  acme.q\n  acme.z"), "acme.z"))
-                .isEqualTo("NOT_RUN");
-        assertThat(unclaimed(WARNING.formatted("1 entry names", "  acme.z (retired, replaced by acme.y)"), "acme.z"))
-                .isEqualTo("NOT_RUN");
-        assertThat(unclaimed(WARNING.formatted("1 entry names", "  acme.z").replace("\n", "\r\n"), "acme.z"))
-                .isEqualTo("NOT_RUN");
-    }
-
-    @Test
-    void unclaimedIgnoresOtherIdsAndOtherText() {
-        assertThat(unclaimed(WARNING.formatted("1 entry names", "  acme.z-b"), "acme.z")).isEqualTo("RUNS");
-        assertThat(unclaimed("  acme.z\n", "acme.z")).isEqualTo("RUNS");
-        assertThat(unclaimed("", "acme.z")).isEqualTo("RUNS");
-    }
-
-    @Test
-    void unclaimedCannotRuleOutAnIdTheWarningCutOff() {
-        String listed = "  acme.a\n  acme.b\n  acme.c\n  acme.d\n  acme.e\n  ... and 2 more";
-
-        assertThat(unclaimed(WARNING.formatted("7 entries name", listed), "acme.z")).isEqualTo("CANNOT_TELL");
-    }
-
     private static boolean ranRule(List<String> testCases, String ruleClass) {
         return (boolean) SetupProgram.call("RenameCheck", "ranRule", new Class<?>[] {List.class, String.class},
                 testCases, ruleClass);
@@ -190,6 +158,19 @@ class RenameCheckTest {
         FixtureRepo.write(repo.resolve(RULES + "NoImplNameRule.java"), renamed);
 
         assertThat(refusals(repo)).isEmpty();
+    }
+
+    @Test
+    void refusesAnotherRuleTakingTheNewId() throws IOException {
+        Path repo = repo();
+        FixtureRepo.write(repo.resolve(RULES + "NoImplNameRule.java"),
+                TeamRule.source(PACKAGE, "NoImplNameRule", "acme.z", DEFINITION));
+        FixtureRepo.commit(repo);
+        move(repo);
+        Files.delete(repo.resolve(RULE));
+
+        assertThat(refusals(repo)).contains("error: " + RULES + "NoImplNameRule.java: HEAD's version has no RuleDoc"
+                + " with the id acme.a; a rename changes one rule's id, not which rule holds it");
     }
 
     @Test

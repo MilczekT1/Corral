@@ -157,7 +157,8 @@ Run `rename-rule --from <old-id> --to <new-id>`. On exit 0 it prints:
 - `excluded: <module> <path>`: a `corral.properties` whose `corral.exclude.<old-id>` line now names the
   new id, with its reason kept.
 
-On exit 2 it wrote nothing. For each `error:` line:
+On exit 2 it wrote nothing, except after a `cannot finish the rename` line (below). For each `error:`
+line:
 
 - `<path> changed since HEAD; commit or restore it before rename-rule moves it`: a store or
   `corral.properties` changed after step 2. Put it back with `git restore -- <path>` from the top level,
@@ -168,7 +169,11 @@ On exit 2 it wrote nothing. For each `error:` line:
   with the person (step 4), change the sources to it (step 7), and run step 8 again;
 - `<old-id> is in no freeze store and in no corral.exclude entry`: the rule has never run in this
   repository's build. Check step 3 found the right id; if it did, report this and end;
-- `cannot finish the rename: ...; run: <commands>`: run the commands, report the error, and end.
+- `<path> writes <old-id> in a form rename-rule cannot rewrite; ...` or `<path> is ignored by git, ...`:
+  report the line and end. Changing that file, or the ignore rule, is the person's own commit, before the
+  rename;
+- `cannot finish the rename: ...; run: <commands>`: a write failed after others succeeded. Run the
+  commands, which put back what it wrote, report the error, and end.
 
 ## 9. Prove
 
@@ -188,6 +193,9 @@ On exit 2 it ran no build. For each `error:` line:
 - `<path>: the rule's source changed beyond its id; run: <commands>`: run the commands, which put the
   rule's file back as `HEAD` has it, then make step 7's change to it again, the id alone, and run step
   9 again;
+- `<path>: HEAD's version has no RuleDoc with the id <old-id>; ...`: that file held another rule in
+  `HEAD`. A rename changes the id of the rule that had the old one: put that rule's file back, and
+  change only its id (step 7);
 - `<path>: the rule's source is new since HEAD; ...`: git did not pair a renamed class with its old
   file. Put the old file back with `git restore -- <old path>`, delete the new one, and rename again
   changing less (step 7);
@@ -198,14 +206,11 @@ On exit 2 it ran no build. For each `error:` line:
 
 On exit 1:
 
-- `failed: <module> <directory> <new-id> is in the freeze store but no rule runs it in this module`:
-  the module's tests no longer run the rule, though its store holds it. Put back the wiring that ran
-  it, `ArchTests.in(<rule class>.class)` in the module's architecture test or in a class that wires,
-  and run step 9 again;
-- `failed: ... may be in the freeze store with no rule running it: ...`: the store holds more than five
-  entries no rule claims, so the build's warning cannot show whether the new id is among them. Report
-  it and end: those leftover entries are the person's to remove, in a commit of their own, before the
-  rename;
+- `failed: <module> <directory> <new-id> is in the freeze store but no test case of this module ran
+  <rule class>; ...`: the module's tests no longer run the rule, though its store holds it, or run it
+  through a plain field that no test case names. Wire it as the line says,
+  `ArchTests.in(<rule class>.class)`, in the module's architecture test or in a class that wires, and
+  run step 9 again;
 - `note: <new-id>'s violation text changed with the rename, ...`: the rule's violation message holds
   its own id, so its frozen violations no longer match. Report it, undo the rename as the note says,
   and end: renaming this rule needs its message changed first, in its own commit;

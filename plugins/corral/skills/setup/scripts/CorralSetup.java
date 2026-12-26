@@ -5634,49 +5634,25 @@ final class Reports {
     }
 
     static void deleteAll(Repo repo, Module module) {
-        deleteFiles(repo, testFiles(repo, module));
-    }
-
-    record TestOutput(List<String> testCases, String stderr) {
+        deleteFiles(repo, allReports(repo, module));
     }
 
     /**
-     * Each test case's name in the module's reports, ArchUnit's {@code <class> > ... > <field>}, with the simple name of
-     * its {@code classname}, where Surefire may put the class that declares an ArchUnit test case; and what the test
-     * JVMs wrote to stderr. Surefire keeps that in each test case's {@code system-err}, Gradle in the suite's, and
-     * Surefire's {@code redirectTestOutputToFile} in {@code -output.txt} files. Do not read the build log instead:
-     * Gradle never shows a test JVM's stderr there.
+     * Each test case's name in the module's reports, ArchUnit's {@code <class> > ... > <field>}, and the simple name of
+     * its {@code classname}, where Surefire may put the class that declares an ArchUnit test case.
      */
-    static TestOutput testOutput(Repo repo, Module module) {
-        List<String> testCases = new ArrayList<>();
-        List<String> stderr = new ArrayList<>();
-        for (Path file : testFiles(repo, module)) {
-            if (isOutputFile(file.getFileName().toString())) {
-                stderr.add(ModuleScan.read(file));
-                continue;
-            }
-            Element report = Xml.parse(file);
-            NodeList cases = report.getElementsByTagName("testcase");
-            for (int i = 0; i < cases.getLength(); i++) {
-                Element testcase = (Element) cases.item(i);
+    static List<String> testCaseNames(Repo repo, Module module) {
+        List<String> names = new ArrayList<>();
+        for (Path report : allReports(repo, module)) {
+            NodeList testcases = Xml.parse(report).getElementsByTagName("testcase");
+            for (int i = 0; i < testcases.getLength(); i++) {
+                Element testcase = (Element) testcases.item(i);
                 String className = testcase.getAttribute("classname");
-                testCases.add(testcase.getAttribute("name"));
-                testCases.add(className.substring(className.lastIndexOf('.') + 1));
-            }
-            NodeList errs = report.getElementsByTagName("system-err");
-            for (int i = 0; i < errs.getLength(); i++) {
-                stderr.add(errs.item(i).getTextContent());
+                names.add(testcase.getAttribute("name"));
+                names.add(className.substring(className.lastIndexOf('.') + 1));
             }
         }
-        return new TestOutput(testCases, String.join("\n", stderr));
-    }
-
-    private static boolean isOutputFile(String name) {
-        return name.endsWith("-output.txt");
-    }
-
-    private static List<Path> testFiles(Repo repo, Module module) {
-        return reportFiles(repo, module, name -> isReport(name) || isOutputFile(name), "test reports");
+        return names;
     }
 
     /** Each failure is named by its suite, then its test case: {@code <suite> > <test case>}. */
@@ -6881,6 +6857,10 @@ final class RepoGit {
         return declaration.find() ? declaration.group(1) + "." + simpleName : simpleName;
     }
 
+    static boolean ignored(Path top, String path) {
+        return git(top, "check-ignore", "-q", "--", path).exitCode() == 0;
+    }
+
     static boolean knownToGit(Path top, String path) {
         return git(top, "ls-files", "--error-unmatch", "--", path).exitCode() == 0
                 || git(top, "cat-file", "-e", "HEAD:" + path).exitCode() == 0;
@@ -7704,8 +7684,18 @@ final class RenameRule {
             }
             if (index.containsKey(from)) {
                 stores.put(store, snapshot);
+                Map<String, byte[]> after = RenameMove.renamed(snapshot, from, to);
+                Map<String, String> renamedIndex = StoreSnapshot.parseIndex(
+                        new String(after.get(FreezeStores.INDEX), StandardCharsets.ISO_8859_1));
                 if (Files.exists(top.resolve(store.file(to)))) {
                     refusals.add("error: " + store.file(to) + " already exists");
+                } else if (renamedIndex.containsKey(from) || !renamedIndex.containsKey(to)) {
+                    refusals.add("error: " + store.file(FreezeStores.INDEX) + " writes " + from + " in a form"
+                            + " rename-rule cannot rewrite; write the line as " + from + "=<file>, commit it, and run"
+                            + " rename-rule again");
+                } else if (after.containsKey(to) && RepoGit.ignored(top, store.file(to))) {
+                    refusals.add("error: " + store.file(to) + " is ignored by git, so the moved violations would not"
+                            + " be committed; change the ignore rule that matches it, commit, and run rename-rule again");
                 }
             }
         }
@@ -7721,6 +7711,12 @@ final class RenameRule {
                 }
                 if (values.containsKey(CorralSettings.EXCLUDE_PREFIX + from)) {
                     settings.put(module, text);
+                    Map<String, String> renamed = PropertiesText.values(RenameText.exclusions(text, from, to), path);
+                    if (renamed.containsKey(CorralSettings.EXCLUDE_PREFIX + from)) {
+                        refusals.add("error: " + path + " writes " + CorralSettings.EXCLUDE_PREFIX + from + " in a form"
+                                + " rename-rule cannot rewrite; write the line as " + CorralSettings.EXCLUDE_PREFIX
+                                + from + "=<reason>, commit it, and run rename-rule again");
+                    }
                 }
             }
         }
@@ -7761,21 +7757,10 @@ final class RenameRule {
     }
 }
 
-enum RuleRun { RUNS, NOT_RUN, CANNOT_TELL }
-
 final class RenameCheck {
 
     private static final Pattern ID_CALL = Pattern.compile("\\.id\\(\\s*\"([^\"]+)\"\\s*\\)");
     private static final String RULE_DOC_BUILDER = "RuleDoc.builder()";
-    /**
-     * The SDK's warning about store entries no live rule claims: the header, then one indented line per id, at most
-     * five, then {@code ... and N more}. Matched without its {@code WARNING: Corral — } prefix: a test JVM whose
-     * stderr is not UTF-8 mangles the dash.
-     */
-    private static final Pattern UNCLAIMED = Pattern.compile(
-            "stored\\.rules: (?:1 entry names|\\d+ entries name) no rule that is registered and live in this run:"
-                    + "\\R((?:  [^\\r\\n]*\\R?)*)");
-    private static final Pattern MORE = Pattern.compile("\\.\\.\\. and \\d+ more");
 
     private RenameCheck() {
     }
@@ -7827,75 +7812,47 @@ final class RenameCheck {
                 path -> RepoGit.knownToGit(top, path));
     }
 
-    /** Every store that holds {@code to} needs a module that reads it and runs the rule. */
+    /**
+     * Every store that holds {@code to} needs a module that reads it and has a test case that ran a class declaring
+     * {@code to}. Do not accept the SDK's unclaimed-entry warning's silence instead: anything that initialises the
+     * rule's class registers its id without running it, such as Gradle's test discovery, a test of the rule, or a
+     * plain reference to one of its fields.
+     */
     private static List<String> unenforced(Path top, Repo repo, List<ArchitectureTest> tests, ClasspathQuery query,
             Map<StoreDir, StoreSnapshot> stores, String to) {
         List<StoreDir> holding = stores.entrySet().stream().filter(entry -> entry.getValue().index().containsKey(to))
                 .map(Map.Entry::getKey).toList();
+        if (holding.isEmpty()) {
+            return List.of();
+        }
+        List<String> ruleClasses = sourceFiles(repo.root()).stream().filter(file -> declaresRule(ModuleScan.read(file), to))
+                .map(file -> RepoGit.simpleName(file.getFileName().toString())).distinct().toList();
         Set<String> holdingPaths = holding.stream().map(StoreDir::path).collect(Collectors.toSet());
-        List<Path> ruleFiles = holding.isEmpty() ? List.of()
-                : sourceFiles(repo.root()).stream().filter(file -> declaresRule(ModuleScan.read(file), to)).toList();
         EffectiveConfigs configs = EffectiveConfigs.of(query);
         List<String> failures = new ArrayList<>();
-        Map<String, List<RuleRun>> byStore = new HashMap<>();
+        Set<String> run = new HashSet<>();
         for (Module module : tests.stream().map(ArchitectureTest::module).distinct().toList()) {
             try {
                 String store = RepoGit.relative(top, configs.of(module).storeDir());
-                if (holdingPaths.contains(store)) {
-                    byStore.computeIfAbsent(store, path -> new ArrayList<>()).add(ruleRun(repo, module, ruleFiles, to));
+                if (holdingPaths.contains(store) && !run.contains(store)) {
+                    List<String> testCases = Reports.testCaseNames(repo, module);
+                    if (ruleClasses.stream().anyMatch(rule -> ranRule(testCases, rule))) {
+                        run.add(store);
+                    }
                 }
             } catch (SetupException e) {
                 failures.add("failed: " + e.getMessage());
             }
         }
-        for (StoreDir store : holding) {
-            List<RuleRun> readers = byStore.getOrDefault(store.path(), List.of());
-            if (!readers.contains(RuleRun.RUNS)) {
-                failures.add("failed: " + store.labelAndPath() + " " + to + (readers.contains(RuleRun.CANNOT_TELL)
-                        ? " may be in the freeze store with no rule running it: the build's warning lists only five of"
-                        + " the entries no rule claims; remove those leftovers in a commit of their own before the"
-                        + " rename"
-                        : " is in the freeze store but no rule runs it in this module"));
-            }
-        }
+        String rule = ruleClasses.isEmpty() ? "the rule" : ruleClasses.get(0);
+        holding.stream().filter(store -> !run.contains(store.path())).forEach(store -> failures.add("failed: "
+                + store.labelAndPath() + " " + to + " is in the freeze store but no test case of this module ran "
+                + rule + "; wire the rule with ArchTests.in(" + rule + ".class)"));
         return failures;
-    }
-
-    /**
-     * RUNS when a test case of the module ran a class that declares {@code to}, or, for a rule outside the module, when
-     * the SDK's warning does not name {@code to}.
-     */
-    private static RuleRun ruleRun(Repo repo, Module module, List<Path> ruleFiles, String to) {
-        Reports.TestOutput output = Reports.testOutput(repo, module);
-        if (ruleFiles.stream().anyMatch(file -> ranRule(output.testCases(), RepoGit.simpleName(file.getFileName().toString())))) {
-            return RuleRun.RUNS;
-        }
-        // Anything that initialises the rule's class registers its id, such as Gradle's test discovery or a test of the
-        // rule, and the SDK then never names it: a rule in this module is proven by a test case alone.
-        if (ruleFiles.stream().anyMatch(file -> file.startsWith(module.dir()))) {
-            return RuleRun.NOT_RUN;
-        }
-        return unclaimed(output.stderr(), to);
     }
 
     static boolean ranRule(List<String> testCases, String ruleClass) {
         return testCases.stream().anyMatch(name -> Arrays.asList(name.split(" > ")).contains(ruleClass));
-    }
-
-    /** NOT_RUN when the SDK's warning in {@code testErr} lists {@code id}, CANNOT_TELL when it cut its list short. */
-    static RuleRun unclaimed(String testErr, String id) {
-        boolean hidden = false;
-        Matcher warning = UNCLAIMED.matcher(testErr);
-        while (warning.find()) {
-            for (String line : warning.group(1).split("\\R")) {
-                String listed = line.strip();
-                if (listed.equals(id) || listed.startsWith(id + " (retired, replaced by ")) {
-                    return RuleRun.NOT_RUN;
-                }
-                hidden |= MORE.matcher(listed).matches();
-            }
-        }
-        return hidden ? RuleRun.CANNOT_TELL : RuleRun.RUNS;
     }
 
     /** Every way the working tree differs from HEAD by more than renaming {@code from} to {@code to}. */
@@ -7993,7 +7950,12 @@ final class RenameCheck {
             return Optional.of("error: " + path + ": the rule's source is new since HEAD; rename-rule renames an"
                     + " existing rule, so put its class back where HEAD has it and change only the id");
         }
-        String expected = new String(committed, StandardCharsets.UTF_8).replace("\"" + from + "\"", "\"" + to + "\"");
+        String head = new String(committed, StandardCharsets.UTF_8);
+        if (!declaresRule(head, from)) {
+            return Optional.of("error: " + path + ": HEAD's version has no RuleDoc with the id " + from
+                    + "; a rename changes one rule's id, not which rule holds it");
+        }
+        String expected = head.replace("\"" + from + "\"", "\"" + to + "\"");
         if (!headPath.equals(path)) {
             Matcher oldPackage = Detect.PACKAGE.matcher(expected);
             Matcher newPackage = Detect.PACKAGE.matcher(now);
