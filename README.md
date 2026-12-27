@@ -170,15 +170,19 @@ wire each rule from exactly one of them, since a rule id is a freeze-store key.
 [`corral-example`](corral-example) is laid out that way.
 
 **3. Configure ArchUnit** — `src/test/resources/archunit.properties`. Without the second line, none
-of the output above is printed.
+of the output above is printed. Without the third, ArchUnit names each violation file with a random
+UUID and adds an empty one for every clean rule. Set it before step 4: a file keeps its first name.
 
 ```properties
 freeze.store.default.path=archunit_store
 failureDisplayFormat=io.github.milczekt1.corral.format.AgentFriendlyFailureDisplayFormat
+freeze.store=io.github.milczekt1.corral.store.EmptyOmittingViolationStore
 ```
 
 `archunit_store` is ArchUnit's own default, in the module directory. If the module already has a freeze
 store, name its directory instead, so Corral's rules are recorded beside the ones already frozen.
+If `freeze.store` already names a store of your own, keep that line: with a different store, step 4
+re-freezes every rule and hides what the old one would have caught.
 ArchUnit reads only the first `archunit.properties` on the test classpath: when one is shared from
 another module, such as a `testFixtures` module, add these keys to that file rather than writing a
 second one that hides it.
