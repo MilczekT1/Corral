@@ -26,6 +26,16 @@ a later phase, such as Maven Failsafe's integration tests, are not part of that 
 code and store changes are left uncommitted, for one commit. When it holds lines a renamed class
 moved, the commit check below asks about them; that is expected.
 
+Its `rename-rule` skill gives one of the team's own rules a new id, in one module's tests or in the
+rules module. The person confirms the new id, the agent changes it in the sources, and the program
+moves the rule's frozen violations and `corral.exclude` lines to the new id, unchanged. It then proves
+that the stores and settings changed by the rename only, that the rule's source changed only in its id,
+and that the tests of every module's standard test phase pass with freeze-store writes forbidden, with
+the new id run in every module whose store holds it. When other repositories depend on the rules
+module, the skill also leaves a `DeprecatedRule.supersededBy` signpost, so their builds name the new
+id. The changes are left uncommitted, for one commit; the commit check below asks about the removed
+store entry and any moved exclusion, and that is expected.
+
 How to install the plugin and run the skills is described in the plugin section of the
 [root README](../../README.md).
 

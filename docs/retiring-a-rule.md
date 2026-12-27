@@ -40,6 +40,14 @@ Consumers' `stored.rules` entries for the retired id stay behind, along with the
 The run-wide warning about store entries no rule claims lists each one as
 `<id> (retired, replaced by <replacement>)`, so they know to delete the line and the file.
 
+## With the plugin
+
+For a rule your own repository defines, the Claude Code plugin's `rename-rule` skill makes the rename
+safe there: it moves the rule's frozen violations and `corral.exclude` lines to the new id, unchanged,
+and proves the build green with store writes forbidden and the new id run wherever a store holds it.
+When other repositories depend on your rules module, it also adds the signpost above, so their builds
+name the new id.
+
 ## What else to update
 
 Whatever pins your published id set. If you have a golden file or a test asserting exact ids, the

@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -73,38 +74,30 @@ final class FixtureRepo {
         }
     }
 
+    /** A copy of {@code fixture} with {@code files}, path to content, written and committed. */
+    static Path committedCopy(String fixture, Map<String, String> files) {
+        Path repo = copy(fixture);
+        files.forEach((path, content) -> write(repo.resolve(path), content));
+        commit(repo);
+        return repo;
+    }
+
     static void init(Path repo) {
-        try {
-            git(repo, "init", "-q");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        git(repo, "init", "-q");
         commit(repo);
     }
 
     static String head(Path repo) {
-        try {
-            return git(repo, "rev-parse", "HEAD").strip();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return git(repo, "rev-parse", "HEAD").strip();
     }
 
     static void commit(Path repo) {
-        try {
-            git(repo, "add", "-A");
-            git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        git(repo, "add", "-A");
+        git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture");
     }
 
     static String gitStatus(Path repo) {
-        try {
-            return git(repo, "status", "--porcelain");
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
+        return git(repo, "status", "--porcelain");
     }
 
     static String read(Path file) {
@@ -285,19 +278,21 @@ final class FixtureRepo {
         }
     }
 
-    private static String git(Path dir, String... args) throws IOException {
+    static String git(Path dir, String... args) {
         List<String> command = new ArrayList<>(List.of("git"));
         command.addAll(List.of(args));
-        Process process = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true).start();
         try {
+            Process process = new ProcessBuilder(command).directory(dir.toFile()).redirectErrorStream(true).start();
             String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             if (!process.waitFor(2, TimeUnit.MINUTES) || process.exitValue() != 0) {
-                throw new IOException("git failed: " + command + "\n" + output);
+                throw new IllegalStateException("git failed: " + command + "\n" + output);
             }
             return output;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IOException(e);
+            throw new IllegalStateException(e);
         }
     }
 }

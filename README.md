@@ -208,6 +208,8 @@ with `enforce` or by asking your agent.
 The `enforce` skill turns a behaviour your team wants into a rule, proven to fire, with its debt frozen.
 The `upgrade` skill raises your Corral version in one commit, re-freezing only what the release changed.
 The `reduce-debt` skill pays down one rule's frozen debt and proves the freeze store only shrank.
+The `rename-rule` skill gives one of your team's own rules a new id, moving its frozen debt and exclusions
+with it.
 
 Install the plugin as [Quick start](#quick-start) shows. For other agents that read `SKILL.md` folders, copy
 `plugins/corral/skills` whole, since the skills share one program, and `plugins/corral/agents` beside it,
