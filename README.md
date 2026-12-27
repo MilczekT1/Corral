@@ -181,6 +181,8 @@ freeze.store=io.github.milczekt1.corral.store.EmptyOmittingViolationStore
 
 `archunit_store` is ArchUnit's own default, in the module directory. If the module already has a freeze
 store, name its directory instead, so Corral's rules are recorded beside the ones already frozen.
+If `freeze.store` already names a store of your own, keep that line: with a different store, step 4
+re-freezes every rule and hides what the old one would have caught.
 ArchUnit reads only the first `archunit.properties` on the test classpath: when one is shared from
 another module, such as a `testFixtures` module, add these keys to that file rather than writing a
 second one that hides it.
