@@ -104,7 +104,8 @@ Then one verdict:
 Check the written rule against the approved proposal, and record a pass or a finding for each.
 
 1. **Unchanged.** The id, Why, How to fix and How NOT to fix in the `RuleDoc` are the approved
-   text, and `DEFINITION` is the approved one, or the caller says what the person accepted instead.
+   text. `DEFINITION`, and every constant, word list and custom predicate or condition it uses, are the
+   approved ones, or the caller says what the person accepted instead.
 2. **Class.** A `public final class` implementing `DocumentedRule`, `public` because it is wired
    from other packages, with a private constructor. `DOC` sits above `DEFINITION`, and the
    `@ArchTest` field, built with `guard()`, is declared last; helper fields may sit anywhere above

@@ -138,9 +138,10 @@ Draft the proposal in the conversation, never in a file in the repository:
   from a repository-specific one and says what each may name. A name the person used only to illustrate
   the idea stays out. The id's vendor prefix and the rule's own package are no such names.
 
-Then **check the names**: search the whole draft for the repository's packages, modules, class names,
-endpoint paths and resource names. Replace every hit that Names from this repository does not list, and
-walk the definition over the examples again, since a new name can change the verdict.
+Then **check the names**: search the sentence, the definition, the failure text and the examples for the
+repository's packages, modules, class names, endpoint paths and resource names. Where and Catalog are
+left out: they name modules and rules on purpose. Replace every hit that Names from this repository does
+not list, and walk the definition over the examples again, since a new name can change the verdict.
 
 Then give a fresh reviewer the plugin's `agents/review-rule.md`
 (`<this skill's folder>/../../agents/review-rule.md`) as its instructions: as an agent if your tool
@@ -213,9 +214,10 @@ name. It wires the rule for one test run against a throwaway store, removes the 
 It exits 1 on a `failed:` or `no-store:` line: fix the cause from the log and run it again. A wiring
 module with no `hits:` line for the id did not run the rule under that id: check the id and `guard()`.
 
-For a team rule, show the person its `DEFINITION` again, whole, in a `java` block copied from the
-written class, with what changed since they approved it, or that nothing did. Under it, or on its own for
-a catalog rule, show the counts and the hits. A `self-hit:` line, or a hit the person calls wrong, sends
+For a team rule, show the person the definition again, whole, in a `java` block copied from the written
+files: `DEFINITION` with every constant, word list and custom predicate or condition it uses. Say what
+changed since they approved it, or that nothing did. Under it, or on its own for a catalog rule, show
+the counts and the hits. A `self-hit:` line, or a hit the person calls wrong, sends
 the proposal back to step 5. Wire nothing until the person accepts the hits.
 
 ## 9. Prove
