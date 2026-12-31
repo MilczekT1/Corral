@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -277,6 +278,7 @@ class DebtCheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void aBuildThatWritesTheStoreFails() {
         Path repo = seededRepo("gradle-kts-per-module");
         FixtureRepo.edit(repo.resolve("core/build.gradle.kts"), script -> script.replace("    useJUnitPlatform()\n",
@@ -294,6 +296,7 @@ class DebtCheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void aBuildThatDeletesTheStoreFails() {
         Path repo = seededRepo("gradle-kts-per-module");
         FixtureRepo.edit(repo.resolve("core/build.gradle.kts"), script -> script.replace("    useJUnitPlatform()\n",
@@ -333,6 +336,7 @@ class DebtCheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void aTeamsOwnFrozenTestRunsWithStoreWritesForbidden() {
         Path repo = teamRuleFrozen();
         FixtureRepo.edit(repo.resolve(INVENTORY), source -> source.replace(RECEIVING_CALL, ""));
@@ -348,6 +352,7 @@ class DebtCheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void aTeamsOwnFrozenTestIsVerified() {
         Path repo = teamRuleFrozen();
         String file = FixtureRepo.storeFile(repo, CORE_STORE, TEAM_RULE_KEY);

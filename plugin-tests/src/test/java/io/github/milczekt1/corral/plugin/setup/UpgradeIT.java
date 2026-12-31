@@ -16,6 +16,7 @@ import java.util.Properties;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 class UpgradeIT {
@@ -122,6 +123,7 @@ class UpgradeIT {
     }
 
     @Test
+    @Tag("gradle")
     void upgradesAGradleVersionCatalogWithoutStoreChanges() {
         Path repo = FixtureRepo.copy("upgrade-gradle-catalog");
         succeeds(repo, "seed");
@@ -183,6 +185,7 @@ class UpgradeIT {
     }
 
     @Test
+    @Tag("gradle")
     void refusesAModuleLeftOnTheOldVersionAndRestoresTheStore() {
         Path repo = seededGradleRepo();
         succeeds(repo, "upgrade-check");

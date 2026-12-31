@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 class DetectIT {
@@ -41,6 +42,7 @@ class DetectIT {
     }
 
     @Test
+    @Tag("gradle")
     void gradleKotlinMultiModuleFacts() {
         Result result = detect(FixtureRepo.copy("gradle-kts-multi"));
 
@@ -288,6 +290,7 @@ class DetectIT {
     }
 
     @Test
+    @Tag("gradle")
     void moduleWithoutTestsGetsANote() {
         Result result = detect(FixtureRepo.copy("gradle-kts-multi"));
 
@@ -296,6 +299,7 @@ class DetectIT {
     }
 
     @Test
+    @Tag("gradle")
     void integrationTestSourceSetIsUnchecked() {
         Result result = detect(FixtureRepo.copy("gradle-kts-multi"));
 
@@ -311,6 +315,7 @@ class DetectIT {
     }
 
     @Test
+    @Tag("gradle")
     void groovyDslIsRecognised() {
         Result result = detect(FixtureRepo.copy("gradle-groovy-single"));
 

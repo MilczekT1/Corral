@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 class RenameCheckIT {
@@ -176,6 +177,7 @@ class RenameCheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void gradleRenamedRuleIsVerified() {
         Path repo = gradleRepo();
         rename(repo);
@@ -199,6 +201,7 @@ class RenameCheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void gradleSharedRuleWithAnExclusionIsVerified() {
         Path repo = renamedEvalCase("rename-shared-rule-with-exclusion", UnaryOperator.identity());
 
@@ -208,6 +211,7 @@ class RenameCheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void gradleSharedRuleDroppedWiringFails() {
         Path repo = renamedEvalCase("rename-shared-rule-with-exclusion", UnaryOperator.identity());
         FixtureRepo.edit(repo.resolve(CORE_TEST), text -> text
@@ -229,6 +233,7 @@ class RenameCheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void gradleDroppedWiringFails() {
         Path repo = gradleRepo();
         rename(repo);

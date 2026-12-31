@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 class CheckIT {
@@ -200,6 +201,7 @@ class CheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void seededGradleRepositoryPassesEveryLine() {
         Path repo = seeded("gradle-kts-per-module");
 
@@ -300,6 +302,7 @@ class CheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void gradleCachesDoNotHideTests() {
         Path repo = seeded("gradle-kts-per-module");
         FixtureRepo.write(repo.resolve("gradle.properties"),
@@ -465,6 +468,7 @@ class CheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void gradleSharedWiringPassesEveryLine() {
         Path repo = seeded("gradle-kts-per-module", CheckIT::shareTheRules);
 
@@ -476,6 +480,7 @@ class CheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void gradleSharedWiringMissingStoreEntryFailsLine4() {
         Path repo = seeded("gradle-kts-per-module", CheckIT::shareTheRules);
         dropStoreEntry(repo, "core", "corral.logging.no-system-out");
@@ -488,6 +493,7 @@ class CheckIT {
     }
 
     @Test
+    @Tag("gradle")
     void gradleSharedWiringSkippedRulesFailLine5() {
         Path repo = seeded("gradle-kts-per-module", CheckIT::shareTheRules);
         ignoreTheSharedLoggingRules(repo);

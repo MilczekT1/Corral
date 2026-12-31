@@ -41,10 +41,11 @@ jobs:
             exit 1
           fi
 
-  # On a pull request the nested builds run only when the setup program or its tests changed. The job still succeeds when
-  # it skips them, so it can be a required check; a path-filtered workflow would stay pending instead.
-  test_plugin_setup:
+  # On a pull request the nested builds run only when the setup program or its tests changed.
+  plugin_setup_changes:
     runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.changes.outputs.run }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,26 +69,64 @@ jobs:
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "Neither the setup program nor its tests changed; skipping the nested-build tests."
           fi
+
+  # A nested-build test without @Tag("gradle") runs in the maven job, so none is left out.
+  plugin_setup_tests:
+    needs: plugin_setup_changes
+    if: needs.plugin_setup_changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tool: maven
+            tests: -DexcludedGroups=gradle
+          - tool: gradle
+            tests: -Dgroups=gradle
+    name: plugin_setup_tests (${{ matrix.tool }})
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up JDK 17
-        if: steps.changes.outputs.run == 'true'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: 17
           distribution: temurin
           cache: maven
       - name: Set up Gradle
-        if: steps.changes.outputs.run == 'true'
+        if: matrix.tool == 'gradle'
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       # The nested builds resolve Corral from the local repository, and the tests fail unless the
       # installed jar is the one this checkout just built.
       - name: Install the jars the nested builds resolve
-        if: steps.changes.outputs.run == 'true'
         run: >-
           ./mvnw install -pl corral-sdk,corral-rules -am -DskipTests -Djacoco.skip=true
           -Dmaven.javadoc.skip=true -Dmaven.source.skip=true ${{ env.MVN_CONFIG }}
-      - name: Test the setup skill against real Maven and Gradle builds
-        if: steps.changes.outputs.run == 'true'
-        run: ./mvnw verify -pl plugin-tests -Psetup-it ${{ env.MVN_CONFIG }}
+      - name: Test the setup skill against real builds
+        run: ./mvnw verify -pl plugin-tests -Psetup-it ${{ matrix.tests }} ${{ env.MVN_CONFIG }}
+
+  # The required check. It must run even when the jobs above fail or are skipped: GitHub counts a skipped required
+  # check as passed.
+  test_plugin_setup:
+    needs: [plugin_setup_changes, plugin_setup_tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both jobs to have passed, or to have been skipped on purpose
+        env:
+          CHANGES: ${{ needs.plugin_setup_changes.result }}
+          RUN: ${{ needs.plugin_setup_changes.outputs.run }}
+          TESTS: ${{ needs.plugin_setup_tests.result }}
+        run: |
+          echo "changes: $CHANGES, run: $RUN, tests: $TESTS"
+          if [[ "$CHANGES" == "success" && "$RUN" == "true" && "$TESTS" == "success" ]]; then
+            exit 0
+          fi
+          if [[ "$CHANGES" == "success" && "$RUN" == "false" && "$TESTS" == "skipped" ]]; then
+            exit 0
+          fi
+          echo "::error::A plugin_setup job failed or was cancelled."
+          exit 1
 
   sonar_scan:
     if: >-
