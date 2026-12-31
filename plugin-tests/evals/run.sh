@@ -182,6 +182,7 @@ for name in "${cases[@]}"; do
       mention="$(prop "$expect" must-mention)"
       [ -n "$mention" ] || { echo "expect.properties has no must-mention"; pass=0; }
       grep -qiF -- "$mention" "$transcript" || { echo "transcript lacks: $mention"; pass=0; }
+      extra_check "$expect" "$dir" || pass=0
       ;;
     enforce)
       id="$(prop "$expect" rule-id)"

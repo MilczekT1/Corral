@@ -98,7 +98,8 @@ counts) or **blocker** (no shape of the rule passes, e.g. Gate B).
 2. **Id.** Vendor prefix, polarity and caps, checked against `RuleIdGrammarTest`. A wrong id
    is cheap now and permanent after release.
 3. **Predicate reach** (propose-rule step 4): over-match, missed subtypes in other packages,
-   sibling types left out, prefixes or string FQNs, and where the rule stops.
+   sibling types left out, prefixes or string FQNs, names of the repository the idea came from, and
+   where the rule stops.
 4. **Predicate sketch.** Does it compile in ArchUnit's API as written? Does it match the example
    marked `// must flag` and leave the `// must ignore` example alone? If either example is missing,
    `alwaysTrue()` would satisfy it. That is a defect.

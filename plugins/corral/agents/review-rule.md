@@ -10,8 +10,8 @@ written from it. You report; you never fix.
 
 ## Inputs
 
-- The proposal: Id, In one sentence, Where, Why, How to fix, How NOT to fix, Examples, Predicate
-  sketch, Catalog.
+- The proposal: Id, In one sentence, Where, Why, How to fix, How NOT to fix, Examples, Definition,
+  Names from this repository, Catalog.
 - For the implementation pass, also the written files and the output the caller pasted: the
   `rule-dry-run`, `prove` and `seed` lines of Corral's setup program (`CorralSetup.java`), and the
   example test's result when there is one.
@@ -21,8 +21,9 @@ written from it. You report; you never fix.
 - When mutation is asked for, the `prove` command the caller ran.
 
 Before reviewing, read `docs/creating-a-rule.md`; its section
-`docs/creating-a-rule.md#where-a-teams-rules-live` covers team rules. When the repository's version
-of the doc has no such section, read that section at the plugin's URL. The doc is the contract:
+`docs/creating-a-rule.md#where-a-teams-rules-live` covers team rules, and
+`docs/creating-a-rule.md#keep-the-rule-portable` what a rule may name. When the repository's version
+of the doc lacks one of them, read that section at the plugin's URL. The doc is the contract:
 quote it in findings rather than paraphrasing from memory. When an input is missing, say which at
 the top of the report and review the rest.
 
@@ -37,8 +38,9 @@ enough, especially for a rule the team argued about.
 
 Mark every defect **material** or **minor**. Material: the rule would enforce nothing or the wrong
 thing (a predicate that over-matches, under-matches or matches nothing; a missing example), the id
-is wrong or taken, or the text printed on failure would lead an agent to a wrong fix. Everything
-else is minor.
+is wrong or taken, the rule is tied to code of the repository that its behaviour is not about, the
+definition hides a condition, or the text printed on failure would lead an agent to a wrong fix.
+Everything else is minor.
 
 ## Proposal pass
 
@@ -64,17 +66,27 @@ Run these checks in order and record a pass or a defect for each.
    strings there too. No project setting value or count appears in the description or violation
    text. A custom condition's violation line has one fixed shape and ends with `in ` plus the source
    location, `(<Name>.java:<line>)`: the proof finds each example by that location.
-5. **Examples.** The must-flag example holds only the violation. Every clause of the predicate has
+5. **Portable.** Take the repository's names out of the one sentence. When it still says what the
+   team wants, Names from this repository is `none`; otherwise it lists only names the sentence cannot
+   do without. Then search the definition, the text and the examples for the repository's packages,
+   modules, class names, endpoint paths and resource names: a hit the field does not list is a defect,
+   and so is a predicate that lets a named place off, that selects code by how this repository
+   produces it, or an example that uses the repository's classes. The id's vendor prefix and the rule's
+   own package are allowed.
+6. **Readable definition.** The Definition field holds the whole `DEFINITION` and everything it uses.
+   Every condition shows, under a name that says what it checks: the person approves the rule by
+   reading it.
+7. **Examples.** The must-flag example holds only the violation. Every clause of the predicate has
    its own must-ignore example, a near miss that only that clause rejects, so dropping any clause,
    or a predicate that matches everything, gets a must-ignore example flagged. Each example says
-   whether it is production or test code, matching what the rule selects. Walk the sketch over every
+   whether it is production or test code, matching what the rule selects. Walk the definition over every
    example: it is valid ArchUnit, flags the must-flag example and flags no must-ignore one. For
    each alternative the predicate lists (a package, a type or member name, an overload), confirm it
    names something on the repository's classpath: one must-flag example cannot show that an
    alternative is dead.
-6. **How NOT to fix.** Each dodge it names is caught by the predicate, or the text says it is not.
+8. **How NOT to fix.** Each dodge it names is caught by the predicate, or the text says it is not.
    The section is optional; leaving it out is not a defect.
-7. **Text.** Why, How to fix and How NOT to fix print on every failure, for the agent fixing the
+9. **Text.** Why, How to fix and How NOT to fix print on every failure, for the agent fixing the
    violation first. From them alone, can it fix the violation correctly? A gap or a false claim is
    material. Brevity is never a defect; padding is, a minor one.
 
@@ -92,13 +104,15 @@ Then one verdict:
 Check the written rule against the approved proposal, and record a pass or a finding for each.
 
 1. **Unchanged.** The id, Why, How to fix and How NOT to fix in the `RuleDoc` are the approved
-   text, and the predicate does what the approved sketch does.
+   text. `DEFINITION`, and every constant, word list and custom predicate or condition it uses, are the
+   approved ones, or the caller says what the person accepted instead.
 2. **Class.** A `public final class` implementing `DocumentedRule`, `public` because it is wired
    from other packages, with a private constructor. `DOC` sits above `DEFINITION`, and the
    `@ArchTest` field, built with `guard()`, is declared last; helper fields may sit anywhere above
    it.
-3. **Strings and settings.** In a shared rule, other libraries' types are fully-qualified strings.
-   Every setting the rule reads is declared with `requiredSetting`.
+3. **Strings, settings and names.** In a shared rule, other libraries' types are fully-qualified
+   strings. Every setting the rule reads is declared with `requiredSetting`. The written files,
+   comments, test names and fixtures included, hold no name of the repository beyond the approved ones.
 4. **Placement.** A module rule sits in its module's test sources, a shared rule in the rules
    module's main sources. No example sits in an application module's test sources.
 5. **Wiring.** Exactly the agreed modules: a module rule only in its module's architecture test; a
@@ -125,8 +139,8 @@ Check the written rule against the approved proposal, and record a pass or a fin
     When a rules module was added for this rule, the new module and the build entries that add it
     and depend on it are allowed too.
 
-Material here also covers a changed id or text, a class that is not `public` or has its fields out
-of order, wiring in the wrong modules, a store without the id, a failed or missing proof, a
+Material here also covers a changed id, text or definition, a class that is not `public` or has its
+fields out of order, wiring in the wrong modules, a store without the id, a failed or missing proof, a
 self-hit, and anything left behind.
 
 ## Mutation, only when asked

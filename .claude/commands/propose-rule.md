@@ -105,6 +105,9 @@ old violations in every consumer's build. Decide what it matches before writing 
   (`java.text.DateFormat` also matches `DateFormatSymbols`): put each near-miss type into the
   must-ignore examples. A misspelled string matches nothing, so **Examples** names the real types
   the fixture is built from.
+- **Keep it portable** (`docs/creating-a-rule.md § Keep the rule portable`). A catalog rule is always
+  portable: when the idea came from one repository, none of its names reach the predicate, the text or
+  the examples.
 - **One fixed shape per violation line.** Only the line number in `(File.java:N)` may vary between
   runs; the rest of a frozen line is compared as text. A violation's text holds only what
   identifies it — no optional clause, count, sibling member or hash-ordered list — or an edit

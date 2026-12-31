@@ -43,9 +43,9 @@ Then note:
 - **The repository's Corral version**, `corral=<version>` on the `module:` lines (the oldest, when
   they differ). Its docs are at `https://github.com/MilczekT1/Corral/blob/v<version>/`, or
   `https://github.com/MilczekT1/Corral/blob/main/` for a `-SNAPSHOT`. Read `docs/rules.md` and
-  `docs/creating-a-rule.md` there; when that `docs/creating-a-rule.md` has no "Where a team's rules
-  live" section, read that section at the plugin's docs URL. Doc paths below are relative to the
-  repository's docs URL.
+  `docs/creating-a-rule.md` there; when that `docs/creating-a-rule.md` has no "Keep the rule portable"
+  or no "Where a team's rules live" section, read the missing one at the plugin's docs URL. Doc paths
+  below are relative to the repository's docs URL.
 - **The rules module** (`rules-module=yes`), if any, and the other modules with code (`code=yes`).
 - **The team's rule ids and prefix:** the id of every `RuleDoc.builder()` in the sources, and every id
   in a module's `stored.rules` that does not start with `corral.`.
@@ -117,7 +117,8 @@ Draft the proposal in the conversation, never in a file in the repository:
 | How to fix | what to do instead |
 | How NOT to fix | optional; the tempting dodges, each marked if the predicate does not catch it |
 | Examples | Java: one must-flag class holding only the violation, and one must-ignore class per predicate clause, holding the near miss only that clause rejects |
-| Predicate sketch | ArchUnit's fluent API, or the custom condition with its violation message |
+| Definition | Java: the whole `DEFINITION`, with every constant, word list and custom predicate or condition it uses, violation messages included |
+| Names from this repository | `none` for a portable rule; for a repository-specific one, each name the rule uses and the words of the behaviour that need it |
 | Catalog | the catalog rule considered and why it does not fit, or none found |
 
 - **Id:** the vendor is the team's prefix from step 1; when there is none, ask the person once. Never
@@ -128,10 +129,19 @@ Draft the proposal in the conversation, never in a file in the repository:
   not inside another example's name. A second top-level type's compiled class stays behind after the
   proof and can be frozen as debt. Dropping any predicate clause, or a predicate matching everything,
   must get a must-ignore example flagged.
-- **Predicate sketch:** other libraries' types are fully-qualified strings, and a module rule names
-  other types as fully-qualified strings too, so it does not match its own class. A custom violation
-  line has one fixed shape and ends with `in ` plus `getSourceCodeLocation()`, or the proof cannot
-  find the example.
+- **Definition:** one condition per line, each under a name that says what it checks, so the person can
+  approve the rule by reading it. Other libraries' types are fully-qualified strings, and a module rule
+  names other types as fully-qualified strings too, so it does not match its own class. A custom
+  violation line has one fixed shape and ends with `in ` plus `getSourceCodeLocation()`, or the proof
+  cannot find the example.
+- **Names from this repository:** `docs/creating-a-rule.md#keep-the-rule-portable` tells a portable rule
+  from a repository-specific one and says what each may name. A name the person used only to illustrate
+  the idea stays out. The id's vendor prefix and the rule's own package are no such names.
+
+Then **check the names**: search the sentence, the definition, the failure text and the examples for the
+repository's packages, modules, class names, endpoint paths and resource names. Where and Catalog are
+left out: they name modules and rules on purpose. Replace every hit that Names from this repository does
+not list, and walk the definition over the examples again, since a new name can change the verdict.
 
 Then give a fresh reviewer the plugin's `agents/review-rule.md`
 (`<this skill's folder>/../../agents/review-rule.md`) as its instructions: as an agent if your tool
@@ -147,10 +157,23 @@ is still running. Its verdict:
 
 ## 6. Approval
 
-The person approves the proposal, or it goes back to step 5. For a shared rule, ask whether to commit
-its examples, and propose yes. Do not offer it for a rule that selects production classes through
-`TestScope`: every fixture compiles into test output, so the rule could never flag its committed
-must-flag example. Tell the person so, and that `prove` (step 9) proves the rule instead.
+The person approves the rule by reading its definition, so the message that asks for approval holds, in
+this order:
+
+1. The id and the rule in one sentence.
+2. The Definition field, whole, in a `java` block, copied and not summarised.
+3. What a name in it checks beyond what it says, what the rule misses, and what it can flag wrongly.
+4. Names from this repository.
+5. Where, Why, How to fix, How NOT to fix, the examples and the Catalog field.
+6. The question: approve, or change what?
+
+A proposal the person does not approve goes back to step 5. When the person gave the approval in
+advance, send items 1 to 5 all the same, before step 7.
+
+For a shared rule, ask too whether to commit its examples, and propose yes. Do not offer it for a rule
+that selects production classes through `TestScope`: every fixture compiles into test output, so the
+rule could never flag its committed must-flag example. Tell the person so, and that `prove` (step 9)
+proves the rule instead.
 
 ## 7. Write it, unwired
 
@@ -162,8 +185,11 @@ rules module with no class yet, in the package the wiring modules' architecture 
 step 4 added one.
 
 - A `public final class` implementing `DocumentedRule`, with a private constructor: `DOC`, then
-  `DEFINITION`, then the `@ArchTest` field built with `guard()`, last. The id and text as approved.
-- Types named as strings, and violation lines shaped, as step 5's sketch says.
+  `DEFINITION`, then the `@ArchTest` field built with `guard()`, last. The id, the text and the
+  definition as approved.
+- Types named as strings, and violation lines shaped, as step 5 says of the Definition field.
+- Comments, test names and fixtures included, no name of the repository beyond those approved: check the
+  names in the written files as in step 5.
 
 A shared rule with committed examples also gets, in the rules module's test sources, one top-level
 class per example in a `fixtures` package beside the rule's test, and that test, in the rule's
@@ -188,7 +214,10 @@ name. It wires the rule for one test run against a throwaway store, removes the 
 It exits 1 on a `failed:` or `no-store:` line: fix the cause from the log and run it again. A wiring
 module with no `hits:` line for the id did not run the rule under that id: check the id and `guard()`.
 
-Show the person the counts and the hits. A `self-hit:` line, or a hit the person calls wrong, sends
+For a team rule, show the person the definition again, whole, in a `java` block copied from the written
+files: `DEFINITION` with every constant, word list and custom predicate or condition it uses. Say what
+changed since they approved it, or that nothing did. Under it, or on its own for a catalog rule, show
+the counts and the hits. A `self-hit:` line, or a hit the person calls wrong, sends
 the proposal back to step 5. Wire nothing until the person accepts the hits.
 
 ## 9. Prove
