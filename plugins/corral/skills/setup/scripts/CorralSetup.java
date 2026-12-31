@@ -53,7 +53,7 @@ import org.xml.sax.SAXException;
 
 public final class CorralSetup {
 
-    static final String VERSION = "0.7.5-SNAPSHOT";
+    static final String VERSION = "0.7.5";
 
     /** Refreshing the marketplace alone leaves an installed plugin at its old version. */
     static final String UPDATE_PLUGIN = "update the plugin: claude plugin marketplace update corral, then "
