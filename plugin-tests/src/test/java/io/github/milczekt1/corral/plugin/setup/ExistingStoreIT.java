@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 class ExistingStoreIT {
@@ -67,6 +68,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void detectReportsTheSharedFileAndTheTeamStore() {
         Result result = program(FixtureRepo.copy("gradle-shared-fixtures"), "detect");
 
@@ -80,6 +82,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void configureAsksWhatToDoWithTheSharedFile() {
         Path repo = sharedFixturesWithCorral();
 
@@ -93,6 +96,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void extendingTheSharedFileKeepsTheTeamStoreAndPassesEveryLine() throws IOException {
         Path repo = sharedFixturesWithCorral();
         String violations = FixtureRepo.read(repo.resolve(CORE_STORE).resolve(TEAM_FILE));
@@ -120,6 +124,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void shadowingWritesAFilePerModuleThatKeepsTheTeamKeys() {
         Path repo = sharedFixturesWithCorral();
 
@@ -136,6 +141,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void anOwnFileThatAlreadyHidesTheSharedOneIsReportedAsShadowing() {
         Path repo = sharedFixturesWithCorral();
         FixtureRepo.write(repo.resolve("core/src/test/resources/archunit.properties"), SHARED_TEXT);
@@ -152,6 +158,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void seedReportsTheViolationFileOfARuleWithNoViolationsLeft() throws IOException {
         Path repo = sharedFixturesWithCorral();
         succeeds(program(repo, "configure", "--select", SELECTION, "--inherited-config", "extend"));
@@ -172,6 +179,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void shadowRefusesAStorePathOtherThanTheSharedOne() {
         Path repo = sharedFixturesWithCorral();
 
@@ -186,6 +194,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void movingTheSharedStorePathMovesTheTeamStore() {
         Path repo = sharedFixturesWithCorral();
 
@@ -201,6 +210,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void perModuleFilesWithAnotherStorePathFailLines12And13AndSeedReportsTheReFreeze() {
         Path repo = sharedFixturesWithCorral();
         succeeds(program(repo, "configure", "--select", SELECTION, "--inherited-config", "shadow"));
@@ -251,6 +261,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void storePathThatResolvesOutsideTheModuleIsRefused() {
         Path repo = sharedFixturesWithCorral();
         FixtureRepo.write(repo.resolve("app/src/test/resources/archunit_store/stored.rules"), "app.rule=app-uuid\n");
@@ -272,6 +283,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void storePathThatReusesAStoreAboveTheWorkingDirectoryIsAccepted() {
         Path repo = sharedFixturesWithCorral();
         for (String module : List.of("core", "app")) {
@@ -297,6 +309,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void storePathInTheBuildOutputOrThroughALinkOutOfTheModuleIsRefused() throws IOException {
         Path repo = sharedFixturesWithCorral();
         FixtureRepo.edit(repo.resolve("core/build.gradle.kts"),
@@ -322,6 +335,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void aFileTheBuildLeavesOutOfTheTestResourcesIsNotRead() {
         Path repo = FixtureRepo.copy("gradle-shared-fixtures");
         FixtureRepo.write(repo.resolve("core/src/test/resources/archunit.properties"), "freeze.store.default.path=x\n");
@@ -407,6 +421,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void aFailedWritePutsBackEveryStoreAndFile() throws IOException {
         Path repo = sharedFixturesWithCorral();
         FixtureRepo.write(repo.resolve("core/src/test/java/com/acme/core/architecture"), "a file where configure needs"
@@ -425,6 +440,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void shadowingAFileTheBuildLeavesOutIsRefused() {
         Path repo = sharedFixturesWithCorral();
         FixtureRepo.write(repo.resolve("core/src/test/resources/archunit.properties"), "freeze.store.default.path=x\n");
@@ -441,6 +457,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void aStoreCopyInACustomBuildDirectoryIsNotASecondStore() {
         Path repo = sharedFixturesWithCorral();
         FixtureRepo.edit(repo.resolve("core/build.gradle.kts"),
@@ -536,6 +553,7 @@ class ExistingStoreIT {
     }
 
     @Test
+    @Tag("gradle")
     void aStoreHoldingAFileConfigureWritesIsNotMoved() throws IOException {
         Path repo = sharedFixturesWithCorral();
         try (Stream<Path> files = Files.list(repo.resolve(CORE_STORE))) {

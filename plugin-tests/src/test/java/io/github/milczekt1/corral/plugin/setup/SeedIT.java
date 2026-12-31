@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 class SeedIT {
@@ -44,6 +45,7 @@ class SeedIT {
     }
 
     @Test
+    @Tag("gradle")
     void seedsEveryModuleOnGradle() {
         Path repo = FixtureRepo.copy("gradle-kts-per-module");
 

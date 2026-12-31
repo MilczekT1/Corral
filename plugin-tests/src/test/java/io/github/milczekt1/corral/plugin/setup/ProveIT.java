@@ -6,6 +6,7 @@ import io.github.milczekt1.corral.plugin.setup.SetupProgram.Result;
 import java.nio.file.Path;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -112,6 +113,7 @@ class ProveIT {
     }
 
     @Test
+    @Tag("gradle")
     void aModuleRuleProvesTestExamplesOnGradle() {
         Path repo = FixtureRepo.copy("gradle-kts-per-module");
         FixtureRepo.write(repo.resolve("core/src/test/java/com/acme/core/rules/NoHelperSuffixRule.java"),
