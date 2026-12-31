@@ -40,6 +40,37 @@ generated classes therefore checks nothing through `guard()`. It runs
 at class init and dereferences `DOC` and `DEFINITION`, so an `@ArchTest` field declared above either
 fails class initialisation.
 
+**`DEFINITION` reads as the whole rule.** One condition per line, each under a name that says what it
+checks, with ArchUnit's own predicates before custom ones. Whoever approves the rule reads this, so a
+condition hidden in a helper with a vaguer name is one nobody agreed to.
+
+### Keep the rule portable
+
+A rule outlives the code it was written next to. Classes are renamed, endpoints are deleted, and a good
+rule is copied to the next repository. Take the repository's own names out of the sentence that states
+the behaviour. If the sentence still says what you want, the rule is **portable**: it can be copied to
+another repository unchanged.
+
+- **Name nothing of the repository** beyond the id's vendor segment and the rule's own package: no class,
+  package, module, path, file or resource of it, in the predicate, a word list, the `RuleDoc`, a comment,
+  a test name or an example. When the named code goes, its clause matches nothing and the build stays
+  green.
+- **Select code by what it is, not by how this repository produces it.** Use an annotation, a type or a
+  modifier that any project of that kind has. A rule about HTTP endpoints selects `@RestController`
+  classes and gives the same verdict whether a controller is written by hand or implements a generated
+  interface.
+- **Name no place the rule lets off.** The rule checks that package, class or path like any other, and
+  what it finds there is frozen as debt, where the store shows it. What a predicate can leave out is a
+  kind of code, told by an annotation, a type or a modifier.
+- **Take a project fact from a setting**, as [below](#reading-a-project-setting).
+- **Take examples from a neutral domain** the repository does not have, such as projects, boards and
+  cards. Each example uses only types declared beside it and the library the rule is about; one that
+  uses the repository's classes stops compiling when they go.
+
+If the sentence no longer says what you want, the rule is **repository-specific**, such as "nothing in
+`com.acme.shop.api` depends on `com.acme.shop.db`". It names what that sentence names and nothing else
+of the repository; the rest of the list still applies.
+
 ### Targeting a library you don't depend on
 
 Most rules are about somebody else's annotation — `@Entity`, `@Disabled`, `@MockBean`. Name it as a

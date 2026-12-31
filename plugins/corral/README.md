@@ -6,7 +6,9 @@ which inspects the repository, writes the architecture tests and configuration, 
 Setup wires one rule group, `LoggingRulesGroup` unless the person picks another rule or group, so the
 team sees Corral work first; more rules come later through `enforce` or the team's own agent.
 Its `enforce` skill drives the same program to turn a team's idea into a rule of its own, proven to fire
-and wired with its debt frozen, and has each proposal and rule checked by the `review-rule` agent.
+and wired with its debt frozen, and has each proposal and rule checked by the `review-rule` agent. The
+person approves a rule by its `DEFINITION`, shown whole, and a rule names nothing of the repository
+unless the behaviour itself is about it, so it can be copied to the next one.
 
 Its `upgrade` skill raises a repository's Corral version to the plugin's in one commit. The program
 first proves the clean tree green with freeze-store writes forbidden. After the version bump, and only
